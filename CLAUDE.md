@@ -1,0 +1,255 @@
+# DooB-E 프로젝트 컨텍스트 (Claude Code용)
+
+## 프로젝트 개요
+
+**프로젝트명**: Industrial Cleanup Robot "DooB-E" (두비)  
+**로봇**: Doosan Robotics M0609 (6-DOF) + OnRobot RG2 그리퍼  
+**목적**: 음성 명령으로 산업 현장 정리정돈, 불량품 분류, FOD 제거, 재고 관리를 수행하는 자율 로봇 시스템  
+**웨이크워드**: "두비", "두비야"
+
+---
+
+## 기술 스택
+
+| 분류 | 기술 |
+|------|------|
+| 로봇 미들웨어 | ROS2 Humble (rclpy) |
+| 로봇 제어 | DRL (Doosan Robot Language, Python) |
+| 음성 인식 | OpenAI `gpt-4o-transcribe` API |
+| 자연어 처리 | OpenAI GPT-4o API |
+| 웨이크워드 | openWakeWord + GradientBoostingClassifier (커스텀 학습) |
+| 객체 감지 | YOLO (yoloe-26l-seg) |
+| 3D 위치 추정 | Intel RealSense (depth + camera_info) |
+| 통신 포맷 | JSON (std_msgs/String 래핑) |
+| 그리퍼 제어 | Modbus TCP (pymodbus) |
+| 대시보드 | Python HTTP Server + Three.js + MediaPipe |
+
+---
+
+## 전체 플로우
+
+```
+[robot_web/server.py]
+  웨이크워드 감지 ("두비야")
+  → STT (gpt-4o-transcribe)
+  → 명령 파싱 (GPT-4o)
+  → /system/command 발행
+  → 웹 대시보드 표시 (ROS2 토픽 구독)
+
+[integration/task_executor.py]
+  /system/command 수신
+  → /vision/detected_objects에서 대상 물체 선택
+  → 좌표 변환 (camera_link → robot base, coord_transform.py)
+  → pick/place 실행 (motion.py + gripper.py)
+  → /robot/status 발행
+
+[robot_web/server.py ROS2 bridge]
+  /vision/detected_objects 구독 → YOLO + RealSense로 실시간 생성
+  /robot/status 구독 → 대시보드에 표시
+```
+
+---
+
+## 패키지 구조
+
+ROS2 워크스페이스 루트는 `~/doobE/`이며, 소스 코드는 `src/` 아래에 있습니다.
+
+```
+~/doobE/                             ← ROS2 워크스페이스 루트 (colcon 빌드 위치)
+├── src/                             ← git 저장소 루트
+│   ├── CLAUDE.md                    ← 이 파일
+│   ├── robot_web/                   ← 웹 대시보드 + 메인 실행 서버
+│   │   ├── server.py                (웨이크워드·STT·명령파싱·ROS2 bridge·HTTP 서버 통합)
+│   │   ├── index.html               (Three.js + MediaPipe 손 추적 대시보드)
+│   │   ├── app.js
+│   │   └── style.css
+│   ├── integration/                 ← ROS2 패키지: 실행 제어
+│   │   └── integration/
+│   │       ├── task_executor.py     (명령 수신 → pick/place 실행 → 상태 발행)
+│   │       ├── coord_transform.py   (camera_link → robot base 좌표 변환)
+│   │       ├── motion.py            (DRL SDK pick/place/go_home)
+│   │       └── gripper.py           (Modbus TCP로 OnRobot RG2 제어)
+│   ├── stt/                         ← ROS2 패키지: 음성 인식 + 명령 파싱
+│   │   └── stt/
+│   │       ├── stt_runner.py        (음성 녹음 → gpt-4o-transcribe 전사)
+│   │       └── command_parser.py    (GPT-4o로 텍스트 → /system/command JSON)
+│   └── wake_word_training/          ← 웨이크워드 학습 스크립트 (ROS2 패키지 아님)
+│       ├── wakeup_word.py           (WakeupWord 클래스 — server.py에서 import)
+│       ├── publish_wake_word.py     (ROS2 토픽으로 웨이크워드 이벤트 발행, 선택적 사용)
+│       ├── train_wakeword.py
+│       ├── collect_samples.py
+│       ├── generate_tts.py
+│       ├── generate_negatives.py
+│       ├── data/positive/ · negative/
+│       └── models/doobE.pkl         (학습된 분류기)
+├── build/
+└── install/
+```
+
+---
+
+## ROS2 토픽 인터페이스 (실제 사용)
+
+| 토픽 | 타입 | 발행자 | 구독자 | 설명 |
+|------|------|--------|--------|------|
+| `/system/command` | `std_msgs/String` | `server.py` (command_parser) | `task_executor.py` | 파싱된 작업 명령 JSON |
+| `/vision/detected_objects` | `std_msgs/String` | `server.py` (YOLO bridge) | `task_executor.py` | YOLO 감지 결과 + 3D 좌표 JSON |
+| `/robot/status` | `std_msgs/String` | `task_executor.py` | `server.py` (웹 표시용) | 작업 진행 상태 JSON |
+| `/voice/wake_word` | `std_msgs/String` | `server.py` 또는 `publish_wake_word.py` | `server.py` (bridge 모드) | 웨이크워드 감지 이벤트 |
+| `/camera/camera/color/image_raw` | `sensor_msgs/Image` | RealSense 드라이버 | `server.py` | RGB 이미지 (MJPEG 스트리밍) |
+| `/camera/camera/aligned_depth_to_color/image_raw` | `sensor_msgs/Image` | RealSense 드라이버 | `server.py` | Depth 이미지 |
+| `/camera/camera/color/camera_info` | `sensor_msgs/CameraInfo` | RealSense 드라이버 | `server.py` | 카메라 내부 파라미터 (3D 변환용) |
+
+---
+
+## JSON 포맷 명세
+
+### /system/command
+```json
+{
+  "topic": "/system/command",
+  "command_id": "cmd_a1b2",
+  "raw_text": "모양에 따라 볼트와 너트를 정리해줘",
+  "action": "sort",
+  "primary_criteria": "shape",
+  "targets": ["bolt", "nut"],
+  "destinations": {
+    "square":   "box_A",
+    "triangle": "box_B",
+    "hexagon":  "box_C",
+    "cross":    "box_D",
+    "tool":     "toolbox_main"
+  }
+}
+```
+
+- `action`: `"sort"` (분류/정리) | `"clear"` (특정 물건 치우기) | `"stop"` (작업 중지)
+- `primary_criteria`: `"shape"` | `"color"` | `null`
+- `destinations` color 기준일 때: `{"red": "box_A", "blue": "box_B", "green": "box_C", "yellow": "box_D", "tool": "toolbox_main"}`
+
+### /vision/detected_objects
+```json
+{
+  "topic": "/vision/detected_objects",
+  "timestamp": "2026-05-02T10:00:00Z",
+  "frame_id": "camera_depth_optical_frame",
+  "total_count": 2,
+  "objects": [
+    {
+      "id": "bolt_001",
+      "category": "bolt",
+      "color": "red",
+      "shape": "hexagon",
+      "confidence": 0.92,
+      "bbox": {"x_min": 100, "y_min": 200, "x_max": 150, "y_max": 250, "cx": 125, "cy": 225},
+      "depth_mm": 580.0,
+      "coordinates": {"x": 0.035, "y": -0.012, "z": 0.58}
+    }
+  ]
+}
+```
+
+- `coordinates`: camera_link 기준, **meter** 단위 — `coord_transform.cam_to_base_mm()`으로 변환 후 DRL에 전달
+
+### /robot/status
+```json
+{
+  "topic": "/robot/status",
+  "timestamp": "2026-05-02T10:00:05Z",
+  "state": "moving",
+  "current_target_id": "bolt_001",
+  "task_progress": {"current": 1, "total": 3},
+  "message": "빨간색 육각 볼트 → box_C 이동 중",
+  "raw_text": "모양에 따라 볼트 정리해줘"
+}
+```
+
+- `state`: `"executing"` | `"moving"` | `"done"` | `"stopped"` | `"error"`
+
+---
+
+## task_executor — 실행 흐름
+
+```
+/system/command 수신
+  │
+  ├─ action == "stop" → go_home() → 종료
+  │
+  └─ action == "sort" / "clear"
+       │
+       ├─ /vision/detected_objects 대기 (최대 5초)
+       │
+       ├─ targets 필터링 (command.targets ∩ vision.objects)
+       │
+       └─ 물체별 반복:
+            1. _get_destination() → shape/color 기준으로 목적지 결정
+            2. cam_to_base_mm(coordinates) → robot base 좌표 변환
+            3. pick(x_mm, y_mm, z_mm)
+            4. place(dest_key)
+            5. /robot/status 발행
+       │
+       └─ go_home() → "done" 발행
+```
+
+**목적지 결정 규칙:**
+- `tool` 카테고리 → 항상 `destinations["tool"]` (toolbox_main)
+- `primary_criteria == "shape"` → `destinations[object.shape]`
+- `primary_criteria == "color"` → `destinations[object.color]`
+
+---
+
+## 구현 현황
+
+| 모듈 | 상태 | 비고 |
+|------|------|------|
+| `robot_web/server.py` | 구현 완료 | 웨이크워드·STT·YOLO·ROS2 bridge·HTTP 서버 통합 |
+| `stt/stt_runner.py` | 구현 완료 | gpt-4o-transcribe |
+| `stt/command_parser.py` | 구현 완료 | GPT-4o → /system/command JSON |
+| `wake_word_training/wakeup_word.py` | 구현 완료 | openWakeWord + GBClassifier |
+| `integration/task_executor.py` | 구현 완료 | /system/command → pick/place → /robot/status |
+| `integration/coord_transform.py` | 구현 완료 | `T_CAM_TO_BASE` 행렬 교체 필요 |
+| `integration/motion.py` | 구현 완료 | DRL SDK, DESTINATIONS 좌표 티칭 필요 |
+| `integration/gripper.py` | 구현 완료 | Modbus TCP, `GRIPPER_IP` 및 레지스터 확인 필요 |
+
+---
+
+## 실행 방법
+
+```bash
+# 1. ROS2 소싱
+source /opt/ros/humble/setup.bash
+source ~/doobE/install/setup.bash
+
+# 2. RealSense 드라이버 실행 (별도 터미널)
+ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true
+
+# 3. task_executor 실행 (별도 터미널)
+cd ~/doobE/src/integration/integration
+python task_executor.py
+
+# 4. 웹 서버 실행 (메인)
+cd ~/doobE/src/robot_web
+python server.py
+# → http://localhost:8000 접속
+```
+
+### 환경 변수 (robot_web 실행 시)
+
+```bash
+OPENAI_API_KEY=sk-...              # STT + GPT-4o 공용
+ROBOT_WAKE_WORD_DEVICE=10          # 마이크 device index
+ROBOT_WAKE_WORD_THRESHOLD=0.5      # 웨이크워드 감지 민감도
+ROBOT_STT_RECORD_SECONDS=5         # 명령 녹음 시간(초)
+ROBOT_YOLO_MODEL=~/.config/Ultralytics/yoloe-26l-seg.pt
+```
+
+---
+
+## TODO (실행 전 필수)
+
+| 항목 | 파일 | 내용 |
+|------|------|------|
+| 캘리브레이션 행렬 입력 | `integration/coord_transform.py:5` | `T_CAM_TO_BASE = np.eye(4)` → 실제 행렬로 교체 |
+| 그리퍼 IP 설정 | `integration/gripper.py:13` | `GRIPPER_IP = "192.168.1.1"` → 실제 IP로 교체 |
+| 그리퍼 레지스터 확인 | `integration/gripper.py:18-20` | OnRobot RG2 매뉴얼 기준, 펌웨어에 따라 다를 수 있음 |
+| 목적지 좌표 티칭 | `integration/motion.py:5-11` | `DESTINATIONS` 딕셔너리의 posx() 값을 실제 티칭 좌표로 교체 |

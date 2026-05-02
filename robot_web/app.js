@@ -1,0 +1,1170 @@
+// --- Configuration ---
+const PARTICLE_COUNT = 15000;
+const AUTO_ADMIN_MODE = false;
+const ADMIN_AUTO_DELAY_MS = 500;
+const AUTO_HAND_TRACKING = true;
+const STATUS_POLL_INTERVAL_MS = 700;
+const ACTIVE_HAND_TIMEOUT_MS = 3000;
+const ACTIVE_HAND_MATCH_THRESHOLD = 0.26;
+const DWELL_CLICK_MS = 800; //한국인의 빨리빨리가 필요하다면 더 줄이세요~~
+const DWELL_COOLDOWN_MS = 900;
+const FIREWORK_RADIUS = 1.85;
+const MOBIUS_RADIUS = 2.15;
+const MOBIUS_HEIGHT = 0.78;
+const MOBIUS_WIDTH = 0.58;
+const WAKE_LISTENING_MS = 5000;
+const DEFAULT_MORPH_SPEED = 0.1;
+const WAKE_MORPH_SPEED = 0.018;
+const MOBIUS_FLOW_SPEED = 0.42;
+let currentTemplate = 'fireworks';
+let targetColor = new THREE.Color(0x00ffff);
+let handExpansion = 1.0; // Controlled by hand tension
+let handScale = 1.0;     // Controlled by hand distance/closing
+let handMoveX = 0.0;     // Controlled by palm movement
+let handMoveY = 0.0;
+let wakePulseUntil = 0;
+let wakeRestoreTimer = null;
+let lastWakeEventId = 0;
+let morphSpeed = DEFAULT_MORPH_SPEED;
+let adminMode = false;
+let handTrackingStarted = false;
+let handTrackingStarting = false;
+let cameraUtils = null;
+let activeHand = null;
+let activeHandStatus = "searching";
+let hoverTarget = null;
+let hoverStartedAt = 0;
+let lastDwellClickAt = 0;
+let debugWindow = null;
+let debugCanvas = null;
+let debugCtx = null;
+let debugAnimationFrame = null;
+let lastHandDebugResults = null;
+const handConnectionsFallback = [
+    [0, 1], [1, 2], [2, 3], [3, 4],
+    [0, 5], [5, 6], [6, 7], [7, 8],
+    [5, 9], [9, 10], [10, 11], [11, 12],
+    [9, 13], [13, 14], [14, 15], [15, 16],
+    [13, 17], [0, 17], [17, 18], [18, 19], [19, 20]
+];
+
+const mockVisionData = {
+    topic: "/vision/detected_objects",
+    timestamp: "2026-04-30T15:00:00Z",
+    total_count: 3,
+    objects: [
+        {
+            id: "obj_001",
+            category: "bolt",
+            color: "red",
+            shape: "hexagon",
+            coordinates: { x: 125.5, y: 340.2, z: 15.0 }
+        },
+        {
+            id: "obj_002",
+            category: "nut",
+            color: "yellow",
+            shape: "square",
+            coordinates: { x: 260.8, y: 211.4, z: 18.0 }
+        },
+        {
+            id: "obj_003",
+            category: "tool",
+            name: "wrench",
+            color: null,
+            shape: null,
+            coordinates: { x: 400.1, y: 120.5, z: 20.0 }
+        }
+    ]
+};
+
+const mockCommandData = {
+    topic: "/system/command",
+    command_id: "cmd_1001",
+    raw_text: "모양에 따라 볼트, 너트를 각각 정리해주고 공구 또한 공구통에 정리해줘.",
+    action: "sort",
+    primary_criteria: "shape",
+    targets: ["bolt", "nut", "tool"],
+    destinations: {
+        square: "box_A",
+        triangle: "box_B",
+        hexagon: "box_C",
+        cross: "box_D",
+        tool: "toolbox_main"
+    }
+};
+
+const mockRobotStatus = {
+    topic: "/robot/status",
+    timestamp: "2026-04-30T15:00:05Z",
+    state: "moving",
+    current_target_id: "obj_001",
+    task_progress: { current: 1, total: 8 },
+    message: "빨간색 육각 볼트를 box_C로 이동 중입니다.",
+    raw_text: "빨간색 육각 볼트 잡아서 C 상자에 넣어줘"
+};
+
+let appState = normalizeAppState({
+    vision: mockVisionData,
+    command: mockCommandData,
+    robot: mockRobotStatus
+});
+
+function normalizeVisionData(rawVision) {
+    const objects = Array.isArray(rawVision?.objects) ? rawVision.objects : [];
+    const imageWidth = rawVision?.image_width || rawVision?.width || rawVision?.frame_width || 640;
+    const imageHeight = rawVision?.image_height || rawVision?.height || rawVision?.frame_height || 480;
+    return {
+        topic: rawVision?.topic || "/vision/detected_objects",
+        timestamp: rawVision?.timestamp || new Date().toISOString(),
+        frame_id: rawVision?.frame_id || "camera_depth_optical_frame",
+        image_width: imageWidth,
+        image_height: imageHeight,
+        total_count: Number.isFinite(rawVision?.total_count) ? rawVision.total_count : objects.length,
+        objects: objects.map((object, index) => normalizeVisionObject(object, index, imageWidth, imageHeight))
+    };
+}
+
+function normalizeVisionObject(object, index, imageWidth, imageHeight) {
+    const bbox = normalizeBbox(object.bbox, object.bbox_mode || object.bbox_format, imageWidth, imageHeight);
+    const pixel = object.pixel || {};
+    return {
+        id: object.id || object.track_id || `obj_${String(index + 1).padStart(3, "0")}`,
+        category: object.category || object.class_name || object.label || "unknown",
+        name: object.name || null,
+        color: object.color ?? null,
+        shape: object.shape ?? null,
+        confidence: object.confidence ?? object.conf ?? object.score ?? null,
+        bbox,
+        coordinates: {
+            x: object.coordinates?.x ?? object.x ?? object.center_x ?? pixel.x ?? bbox?.cx ?? 0,
+            y: object.coordinates?.y ?? object.y ?? object.center_y ?? pixel.y ?? bbox?.cy ?? 0,
+            z: object.coordinates?.z ?? object.z ?? object.depth ?? object.depth_mm ?? 0
+        }
+    };
+}
+
+function normalizeBbox(rawBbox, rawMode, imageWidth, imageHeight) {
+    if (!rawBbox) return null;
+    const mode = String(rawMode || "").toLowerCase();
+    let xMin;
+    let yMin;
+    let xMax;
+    let yMax;
+
+    if (Array.isArray(rawBbox)) {
+        const [a, b, c, d] = rawBbox.map(Number);
+        if (mode.includes("xywh") || mode.includes("width")) {
+            xMin = a;
+            yMin = b;
+            xMax = a + c;
+            yMax = b + d;
+        } else {
+            xMin = a;
+            yMin = b;
+            xMax = c;
+            yMax = d;
+        }
+    } else {
+        const box = rawBbox;
+        xMin = Number(box.x_min ?? box.x1 ?? box.left ?? box.x ?? 0);
+        yMin = Number(box.y_min ?? box.y1 ?? box.top ?? box.y ?? 0);
+        xMax = Number(box.x_max ?? box.x2 ?? box.right ?? (xMin + Number(box.width ?? box.w ?? 0)));
+        yMax = Number(box.y_max ?? box.y2 ?? box.bottom ?? (yMin + Number(box.height ?? box.h ?? 0)));
+        if ((box.cx ?? box.center_x) != null && (box.width ?? box.w) != null) {
+            const cx = Number(box.cx ?? box.center_x);
+            const width = Number(box.width ?? box.w);
+            xMin = cx - width / 2;
+            xMax = cx + width / 2;
+        }
+        if ((box.cy ?? box.center_y) != null && (box.height ?? box.h) != null) {
+            const cy = Number(box.cy ?? box.center_y);
+            const height = Number(box.height ?? box.h);
+            yMin = cy - height / 2;
+            yMax = cy + height / 2;
+        }
+    }
+
+    if ([xMin, yMin, xMax, yMax].some((value) => !Number.isFinite(value))) return null;
+    if (xMax <= 1 && yMax <= 1) {
+        xMin *= imageWidth;
+        xMax *= imageWidth;
+        yMin *= imageHeight;
+        yMax *= imageHeight;
+    }
+    xMin = Math.max(0, Math.min(imageWidth, xMin));
+    xMax = Math.max(0, Math.min(imageWidth, xMax));
+    yMin = Math.max(0, Math.min(imageHeight, yMin));
+    yMax = Math.max(0, Math.min(imageHeight, yMax));
+    return {
+        x: xMin,
+        y: yMin,
+        width: Math.max(0, xMax - xMin),
+        height: Math.max(0, yMax - yMin),
+        cx: xMin + Math.max(0, xMax - xMin) / 2,
+        cy: yMin + Math.max(0, yMax - yMin) / 2
+    };
+}
+
+function normalizeCommandData(rawCommand) {
+    return {
+        topic: rawCommand?.topic || "/system/command",
+        command_id: rawCommand?.command_id || "cmd_unknown",
+        raw_text: rawCommand?.raw_text || "",
+        action: rawCommand?.action || "sort",
+        primary_criteria: rawCommand?.primary_criteria ?? "shape",
+        targets: Array.isArray(rawCommand?.targets) ? rawCommand.targets : ["bolt", "nut", "tool"],
+        destinations: rawCommand?.destinations || {}
+    };
+}
+
+function normalizeRobotStatus(rawRobot) {
+    const progress = rawRobot?.task_progress || {};
+    return {
+        topic: rawRobot?.topic || "/robot/status",
+        timestamp: rawRobot?.timestamp || new Date().toISOString(),
+        state: rawRobot?.state || rawRobot?.robot_state || "idle",
+        current_target_id: rawRobot?.current_target_id || rawRobot?.target_id || null,
+        task_progress: {
+            current: Number.isFinite(progress.current) ? progress.current : 0,
+            total: Number.isFinite(progress.total) ? progress.total : 0
+        },
+        message: rawRobot?.message || "",
+        raw_text: rawRobot?.raw_text || ""
+    };
+}
+
+function normalizeVoiceState(rawVoice) {
+    return {
+        topic: rawVoice?.topic || "/voice/wake_word",
+        timestamp: rawVoice?.timestamp || null,
+        state: rawVoice?.state || "idle",
+        event_id: Number.isFinite(Number(rawVoice?.event_id)) ? Number(rawVoice.event_id) : 0,
+        wake_word: rawVoice?.wake_word || null,
+        confidence: rawVoice?.confidence ?? null
+    };
+}
+
+function normalizeAppState(rawState) {
+    return {
+        vision: normalizeVisionData(rawState?.vision),
+        command: normalizeCommandData(rawState?.command),
+        robot: normalizeRobotStatus(rawState?.robot),
+        voice: normalizeVoiceState(rawState?.voice)
+    };
+}
+
+function applyAppState(nextState) {
+    const normalizedState = normalizeAppState(nextState);
+    const wakeEventId = normalizedState.voice.event_id;
+    if (wakeEventId && wakeEventId !== lastWakeEventId) {
+        lastWakeEventId = wakeEventId;
+        onWakeWordDetected(normalizedState.voice);
+    }
+    appState = normalizedState;
+    if (adminMode) renderAdminHud();
+}
+
+async function pollStatusOnce() {
+    try {
+        const response = await fetch("/api/status", { cache: "no-store" });
+        if (!response.ok) return;
+        const nextState = await response.json();
+        applyAppState(nextState);
+    } catch (error) {
+        // Static-file mode has no /api/status. Keep the local mock state.
+    }
+}
+
+// --- Three.js Setup ---
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+camera.position.z = 5;
+
+// Particles
+const geometry = new THREE.BufferGeometry();
+const positions = new Float32Array(PARTICLE_COUNT * 3);
+const originalPositions = new Float32Array(PARTICLE_COUNT * 3);
+const velocities = new Float32Array(PARTICLE_COUNT * 3);
+
+for (let i = 0; i < PARTICLE_COUNT; i++) {
+    positions[i * 3] = (Math.random() - 0.5) * 10;
+    positions[i * 3 + 1] = (Math.random() - 0.5) * 10;
+    positions[i * 3 + 2] = (Math.random() - 0.5) * 10;
+}
+
+geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+const material = new THREE.PointsMaterial({
+    size: 0.02,
+    color: targetColor,
+    transparent: true,
+    opacity: 0.8,
+    blending: THREE.AdditiveBlending
+});
+
+const particleSystem = new THREE.Points(geometry, material);
+scene.add(particleSystem);
+
+// --- Template Generators ---
+function setTemplate(name) {
+    currentTemplate = name;
+    document.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+    const activeButton = document.getElementById('btn-' + name);
+    if (activeButton) activeButton.classList.add('active');
+    
+    const pos = geometry.attributes.position.array;
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+        let x, y, z;
+        const t = Math.random() * Math.PI * 2;
+        const u = Math.random() * Math.PI * 2;
+
+        if (name === 'hearts') {
+            // Parametric Heart
+            const r = 0.15;
+            x = 16 * Math.pow(Math.sin(t), 3) * r;
+            y = (13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t)) * r;
+            z = (Math.random() - 0.5) * 0.5;
+        } else if (name === 'flowers') {
+            // Rose Curve
+            const k = 5;
+            const r = Math.cos(k * t) * 2;
+            x = r * Math.cos(t);
+            y = r * Math.sin(t);
+            z = (Math.random() - 0.5) * 0.5;
+        } else if (name === 'saturn') {
+            if (i < PARTICLE_COUNT * 0.3) {
+                // Planet
+                const r = 1.0;
+                const phi = Math.acos(-1 + (2 * i) / (PARTICLE_COUNT * 0.3));
+                const theta = Math.sqrt(PARTICLE_COUNT * 0.3 * Math.PI) * phi;
+                x = r * Math.sin(phi) * Math.cos(theta);
+                y = r * Math.sin(phi) * Math.sin(theta);
+                z = r * Math.cos(phi);
+            } else {
+                // Rings
+                const innerR = 1.5, outerR = 2.5;
+                const r = innerR + Math.random() * (outerR - innerR);
+                x = r * Math.cos(t);
+                y = r * Math.sin(t) * 0.2; // Tilt
+                z = r * Math.sin(t);
+            }
+        } else if (name === 'fireworks') {
+            const r = Math.random() * FIREWORK_RADIUS;
+            x = r * Math.sin(u) * Math.cos(t);
+            y = r * Math.sin(u) * Math.sin(t);
+            z = r * Math.cos(u);
+        } else if (name === 'mobius') {
+            const strip = (Math.random() - 0.5) * MOBIUS_WIDTH;
+            const point = getMobiusPoint(t, strip);
+            x = point.x;
+            y = point.y;
+            z = point.z;
+        } else if (name === 'hud') {
+            const lane = i % 7;
+            const p = Math.random();
+            if (lane === 0) {
+                x = -3.8 + p * 7.6;
+                y = 2.0 + (Math.random() - 0.5) * 0.08;
+                z = (Math.random() - 0.5) * 0.1;
+            } else if (lane === 1) {
+                x = -3.8 + p * 7.6;
+                y = -2.0 + (Math.random() - 0.5) * 0.08;
+                z = (Math.random() - 0.5) * 0.1;
+            } else if (lane === 2) {
+                x = -3.15 + (Math.random() - 0.5) * 0.08;
+                y = -1.5 + p * 2.8;
+                z = (Math.random() - 0.5) * 0.1;
+            } else if (lane === 3) {
+                x = 3.15 + (Math.random() - 0.5) * 0.08;
+                y = -1.5 + p * 2.8;
+                z = (Math.random() - 0.5) * 0.1;
+            } else {
+                const radius = 0.65 + Math.random() * 0.9;
+                x = Math.cos(t) * radius;
+                y = Math.sin(t) * radius;
+                z = (Math.random() - 0.5) * 0.22;
+            }
+        } else { // Blackhole
+            const r = 2.0 / (Math.random() + 0.1);
+            x = r * Math.cos(t);
+            y = r * Math.sin(t);
+            z = (Math.random() - 0.5) * 0.1;
+        }
+
+        originalPositions[i * 3] = x;
+        originalPositions[i * 3 + 1] = y;
+        originalPositions[i * 3 + 2] = z;
+    }
+}
+
+function updateColor(hex) {
+    targetColor.set(hex);
+    material.color.copy(targetColor);
+}
+
+function getBrightenedColor(hex) {
+    const color = new THREE.Color(hex || "#00ffff");
+    const hsl = {};
+    color.getHSL(hsl);
+    color.setHSL(hsl.h, Math.min(1, hsl.s * 1.18), Math.min(0.78, hsl.l * 1.6 + 0.18));
+    return `#${color.getHexString()}`;
+}
+
+function getMobiusPoint(t, strip) {
+    const centerX = MOBIUS_RADIUS * Math.sin(t);
+    const centerY = MOBIUS_HEIGHT * Math.sin(t) * Math.cos(t);
+    const tangentX = MOBIUS_RADIUS * Math.cos(t);
+    const tangentY = MOBIUS_HEIGHT * Math.cos(2 * t);
+    const normalLength = Math.max(0.001, Math.sqrt(tangentX * tangentX + tangentY * tangentY));
+    const normalX = -tangentY / normalLength;
+    const normalY = tangentX / normalLength;
+    const twist = Math.cos(t / 2);
+    return {
+        x: centerX + strip * normalX * twist,
+        y: centerY + strip * normalY * twist * 0.72,
+        z: strip * Math.sin(t / 2) + Math.cos(t) * 0.16
+    };
+}
+
+function onWakeWordDetected(voiceEvent = {}) {
+    const colorInput = document.getElementById("colorInput");
+    const previousColor = colorInput?.value || "#00ffff";
+    const voiceStatus = document.getElementById("voiceStatus");
+    if (voiceStatus) voiceStatus.textContent = "listening";
+    document.body.classList.add("voice-awake");
+    updateColor(getBrightenedColor(previousColor));
+    wakePulseUntil = performance.now() + WAKE_LISTENING_MS;
+    handExpansion = 1.0;
+    handScale = 1.0;
+    morphSpeed = WAKE_MORPH_SPEED;
+    setTemplate("mobius");
+    particleSystem.visible = true;
+
+    if (wakeRestoreTimer) window.clearTimeout(wakeRestoreTimer);
+    wakeRestoreTimer = window.setTimeout(() => {
+        document.body.classList.remove("voice-awake");
+        wakeRestoreTimer = null;
+        if (adminMode) particleSystem.visible = false;
+        if (voiceStatus) voiceStatus.textContent = voiceEvent.state === "detected" ? "heard" : "idle";
+        updateColor(previousColor);
+        setTemplate("fireworks");
+        window.setTimeout(() => {
+            morphSpeed = DEFAULT_MORPH_SPEED;
+        }, 1800);
+        window.setTimeout(() => {
+            if (voiceStatus && voiceStatus.textContent === "heard") voiceStatus.textContent = "idle";
+        }, 900);
+    }, WAKE_LISTENING_MS);
+}
+
+function getWakePulseMultiplier(now) {
+    if (now >= wakePulseUntil) return 1.0;
+    return 1.0;
+}
+
+function syncVoiceStatus() {
+    const voiceStatus = document.getElementById("voiceStatus");
+    if (!voiceStatus || !appState?.voice) return;
+    if (performance.now() < wakePulseUntil) return;
+    voiceStatus.textContent = appState.voice.state || "idle";
+}
+
+function getDestination(object, command) {
+    if (!object || !command) return null;
+    if (object.category === "tool") return command.destinations.tool;
+    const criteria = command.primary_criteria;
+    if (!criteria) return null;
+    return command.destinations[object[criteria]] || null;
+}
+
+function getCurrentObject() {
+    return appState.vision.objects.find(object => object.id === appState.robot.current_target_id);
+}
+
+function getProgressPercent() {
+    const current = appState.robot.task_progress.current;
+    const total = appState.robot.task_progress.total;
+    return total ? Math.round((current / total) * 100) : 0;
+}
+
+function summarizeRemainingObjects() {
+    return appState.vision.objects.reduce((summary, object) => {
+        if (!appState.command.targets.includes(object.category)) return summary;
+        summary[object.category] = (summary[object.category] || 0) + 1;
+        summary.total += 1;
+        return summary;
+    }, { bolt: 0, nut: 0, tool: 0, total: 0 });
+}
+
+function formatObjectLabel(object) {
+    if (!object) return "None";
+    if (object.name) return object.name;
+    return `${object.color || "-"} ${object.shape || "-"} ${object.category}`.trim();
+}
+
+function formatCoordinates(coordinates) {
+    return `x ${coordinates.x}, y ${coordinates.y}, z ${coordinates.z}`;
+}
+
+function formatConfidence(confidence) {
+    return Number.isFinite(Number(confidence)) ? Number(confidence).toFixed(2) : "-";
+}
+
+function escapeHtml(value) {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+}
+
+function renderDetectionMap() {
+    const currentId = appState.robot.current_target_id;
+    const imageWidth = appState.vision.image_width || 640;
+    const imageHeight = appState.vision.image_height || 480;
+    const bboxOverlays = appState.vision.objects.filter((object) => object.bbox).map((object) => {
+        const { x, y, width, height } = object.bbox;
+        const destination = getDestination(object, appState.command) || "-";
+        const currentClass = object.id === currentId ? " current" : "";
+        const label = `${object.name || formatObjectLabel(object)} ${formatConfidence(object.confidence)} -> ${destination}`;
+        return `
+            <g class="camera-bbox${currentClass}">
+                <rect x="${x}" y="${y}" width="${width}" height="${height}" rx="0" />
+                <text x="${x}" y="${Math.max(16, y - 8)}">${escapeHtml(label)}</text>
+            </g>
+        `;
+    }).join("");
+    const objectMarkers = appState.vision.objects.filter((object) => !object.bbox).map((object) => {
+        const left = Math.max(8, Math.min(92, (object.coordinates.x / 500) * 100));
+        const top = Math.max(10, Math.min(90, (object.coordinates.y / 420) * 100));
+        const destination = getDestination(object, appState.command) || "-";
+        const currentClass = object.id === currentId ? " current" : "";
+        return `
+            <div class="camera-object${currentClass}" style="left:${left}%; top:${top}%;">
+                <strong>${object.id}</strong>
+                ${formatObjectLabel(object)}<br>
+                target ${destination}
+            </div>
+        `;
+    }).join("");
+    const detectionMap = document.getElementById("detectionMap");
+    if (!detectionMap.querySelector(".camera-stream")) {
+        detectionMap.innerHTML =
+            `<img class="camera-stream" src="/api/camera/color.mjpg" alt="RealSense color stream with YOLO detections">
+             <div class="camera-grid"></div>
+             <div class="camera-crosshair"></div>
+             <svg class="camera-bbox-layer" preserveAspectRatio="xMidYMid meet" aria-hidden="true"></svg>
+             <div class="camera-marker-layer"></div>`;
+    }
+
+    const bboxLayer = detectionMap.querySelector(".camera-bbox-layer");
+    const markerLayer = detectionMap.querySelector(".camera-marker-layer");
+    bboxLayer.setAttribute("viewBox", `0 0 ${imageWidth} ${imageHeight}`);
+    bboxLayer.innerHTML = bboxOverlays;
+    markerLayer.innerHTML = objectMarkers;
+}
+
+function renderObjectQueue() {
+    document.getElementById("objectQueue").innerHTML = appState.vision.objects.map((object) => {
+        const destination = getDestination(object, appState.command) || "-";
+        const currentClass = object.id === appState.robot.current_target_id ? " class=\"current-row\"" : "";
+        return `
+            <tr${currentClass}>
+                <td>${object.id}</td>
+                <td>${object.category}</td>
+                <td>${object.color || "-"}</td>
+                <td>${object.shape || "-"}</td>
+                <td>${formatConfidence(object.confidence)}</td>
+                <td>${destination}</td>
+                <td>${formatCoordinates(object.coordinates)}</td>
+            </tr>
+        `;
+    }).join("");
+}
+
+function renderAdminHud() {
+    const currentObject = getCurrentObject();
+    const destination = getDestination(currentObject, appState.command);
+    const progressPercent = getProgressPercent();
+    const remaining = summarizeRemainingObjects();
+    const state = appState.robot.state;
+    const stateColors = {
+        idle: "#8affb6",
+        moving: "#00ffff",
+        picking: "#ffcc66",
+        placing: "#66a3ff",
+        error: "#ff4d4d"
+    };
+    const stateColor = stateColors[state] || "#ffffff";
+
+    document.getElementById("hudState").textContent = state;
+    document.getElementById("hudAction").textContent = appState.command.action;
+    document.getElementById("hudProgressText").textContent =
+        `${appState.robot.task_progress.current}/${appState.robot.task_progress.total} (${progressPercent}%)`;
+    document.getElementById("progressFill").style.width = `${progressPercent}%`;
+    document.getElementById("stateDot").style.background = stateColor;
+    document.getElementById("stateDot").style.boxShadow = `0 0 16px ${stateColor}`;
+    document.getElementById("visionTimestamp").textContent = `Vision timestamp: ${appState.vision.timestamp}`;
+    syncVoiceStatus();
+
+    if (currentObject) {
+        document.getElementById("currentObjectTitle").textContent = formatObjectLabel(currentObject);
+        document.getElementById("currentObjectDetails").innerHTML = `
+            <dt>ID</dt><dd>${currentObject.id}</dd>
+            <dt>Category</dt><dd>${currentObject.category}</dd>
+            <dt>Color</dt><dd>${currentObject.color || "-"}</dd>
+            <dt>Shape</dt><dd>${currentObject.shape || "-"}</dd>
+            <dt>Destination</dt><dd>${destination || "unassigned"}</dd>
+            <dt>Coordinate</dt><dd>${formatCoordinates(currentObject.coordinates)}</dd>
+        `;
+    } else {
+        document.getElementById("currentObjectTitle").textContent = "None";
+        document.getElementById("currentObjectDetails").innerHTML = `
+            <dt>Status</dt><dd>Waiting for target object</dd>
+        `;
+    }
+
+    document.getElementById("remainingList").innerHTML = [
+        ["Bolt", remaining.bolt],
+        ["Nut", remaining.nut],
+        ["Tool", remaining.tool],
+        ["Total", remaining.total]
+    ].map(([label, value]) => `<div class="summary-card"><span>${label}</span><strong>${value}</strong></div>`).join("");
+
+    document.getElementById("robotMessage").textContent = appState.robot.message;
+    document.getElementById("commandText").textContent = appState.command.raw_text;
+    renderDetectionMap();
+    renderObjectQueue();
+}
+
+function enterAdminMode() {
+    adminMode = true;
+    renderAdminHud();
+    document.body.classList.add("admin-mode");
+    document.getElementById("adminHud").classList.add("visible");
+    document.getElementById("adminHud").setAttribute("aria-hidden", "false");
+    particleSystem.visible = performance.now() < wakePulseUntil;
+}
+
+function exitAdminMode() {
+    adminMode = false;
+    document.body.classList.remove("admin-mode");
+    document.getElementById("adminHud").classList.remove("visible");
+    document.getElementById("adminHud").setAttribute("aria-hidden", "true");
+    particleSystem.visible = true;
+    updateColor(document.getElementById("colorInput").value);
+    setTemplate("fireworks");
+}
+
+function toggleAdminMode() {
+    if (adminMode) {
+        exitAdminMode();
+    } else {
+        enterAdminMode();
+    }
+}
+
+function getPalmCenter(landmarks) {
+    const palmIndices = [0, 5, 9, 13, 17];
+    return palmIndices.reduce((center, index) => {
+        center.x += landmarks[index].x / palmIndices.length;
+        center.y += landmarks[index].y / palmIndices.length;
+        center.z += landmarks[index].z / palmIndices.length;
+        return center;
+    }, { x: 0, y: 0, z: 0 });
+}
+
+function getCenterDistance(a, b) {
+    if (!a || !b) return Number.POSITIVE_INFINITY;
+    return Math.sqrt(
+        Math.pow(a.x - b.x, 2) +
+        Math.pow(a.y - b.y, 2) +
+        Math.pow((a.z || 0) - (b.z || 0), 2)
+    );
+}
+
+function chooseInitialHand(hands) {
+    if (!hands.length) return null;
+    let bestHand = null;
+    let bestScore = Number.POSITIVE_INFINITY;
+
+    hands.forEach((landmarks, index) => {
+        const center = getPalmCenter(landmarks);
+        const screenCenterDistance = Math.sqrt(Math.pow(center.x - 0.5, 2) + Math.pow(center.y - 0.5, 2));
+        if (screenCenterDistance < bestScore) {
+            bestScore = screenCenterDistance;
+            bestHand = { index, landmarks, center };
+        }
+    });
+
+    return bestHand;
+}
+
+function getActiveHandSelection(hands) {
+    const now = performance.now();
+
+    if (!hands.length) {
+        if (activeHand && now - activeHand.lastSeenAt <= ACTIVE_HAND_TIMEOUT_MS) {
+            activeHandStatus = `lost ${Math.ceil((ACTIVE_HAND_TIMEOUT_MS - (now - activeHand.lastSeenAt)) / 1000)}s`;
+            return null;
+        }
+
+        activeHand = null;
+        activeHandStatus = "searching";
+        return null;
+    }
+
+    if (!activeHand) {
+        const selected = chooseInitialHand(hands);
+        if (!selected) return null;
+        activeHand = {
+            center: selected.center,
+            lastSeenAt: now,
+            lockedAt: now
+        };
+        activeHandStatus = `locked hand ${selected.index + 1}`;
+        return selected;
+    }
+
+    let nearest = null;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+
+    hands.forEach((landmarks, index) => {
+        const center = getPalmCenter(landmarks);
+        const distance = getCenterDistance(center, activeHand.center);
+        if (distance < nearestDistance) {
+            nearestDistance = distance;
+            nearest = { index, landmarks, center };
+        }
+    });
+
+    if (nearest && nearestDistance <= ACTIVE_HAND_MATCH_THRESHOLD) {
+        activeHand.center = nearest.center;
+        activeHand.lastSeenAt = now;
+        activeHandStatus = `locked hand ${nearest.index + 1}`;
+        return nearest;
+    }
+
+    if (now - activeHand.lastSeenAt <= ACTIVE_HAND_TIMEOUT_MS) {
+        activeHandStatus = `locked, waiting ${Math.ceil((ACTIVE_HAND_TIMEOUT_MS - (now - activeHand.lastSeenAt)) / 1000)}s`;
+        return null;
+    }
+
+    activeHand = null;
+    activeHandStatus = "searching";
+    return getActiveHandSelection(hands);
+}
+
+function updateActiveHandStatus() {
+    const statusElement = document.getElementById("activeHandStatus");
+    if (statusElement) statusElement.textContent = activeHandStatus;
+}
+
+function resetDwellClick() {
+    hoverTarget = null;
+    hoverStartedAt = 0;
+    const cursor = document.getElementById("handCursor");
+    if (cursor) {
+        cursor.classList.remove("visible", "dwelling");
+        cursor.style.setProperty("--dwell-progress", "0%");
+    }
+}
+
+function updateHandCursor(indexTip) {
+    const cursor = document.getElementById("handCursor");
+    if (!cursor) return;
+
+    const x = (1 - indexTip.x) * window.innerWidth;
+    const y = indexTip.y * window.innerHeight;
+    cursor.style.left = `${x}px`;
+    cursor.style.top = `${y}px`;
+    cursor.classList.add("visible");
+}
+
+function getDwellTarget(x, y) {
+    const cursor = document.getElementById("handCursor");
+    const previousVisibility = cursor ? cursor.style.visibility : "";
+    if (cursor) cursor.style.visibility = "hidden";
+    const element = document.elementFromPoint(x, y);
+    if (cursor) cursor.style.visibility = previousVisibility;
+    return element?.closest("button, [data-dwell-click]");
+}
+
+function updateDwellClick(indexTip) {
+    updateHandCursor(indexTip);
+
+    const cursor = document.getElementById("handCursor");
+    const x = (1 - indexTip.x) * window.innerWidth;
+    const y = indexTip.y * window.innerHeight;
+    const target = getDwellTarget(x, y);
+    const now = performance.now();
+
+    if (!target || target.disabled) {
+        hoverTarget = null;
+        hoverStartedAt = 0;
+        if (cursor) {
+            cursor.classList.remove("dwelling");
+            cursor.style.setProperty("--dwell-progress", "0%");
+        }
+        return;
+    }
+
+    if (hoverTarget !== target) {
+        hoverTarget = target;
+        hoverStartedAt = now;
+    }
+
+    const elapsed = now - hoverStartedAt;
+    const progress = Math.min(100, (elapsed / DWELL_CLICK_MS) * 100);
+    if (cursor) {
+        cursor.classList.add("dwelling");
+        cursor.style.setProperty("--dwell-progress", `${progress}%`);
+    }
+
+    if (elapsed >= DWELL_CLICK_MS && now - lastDwellClickAt >= DWELL_COOLDOWN_MS) {
+        lastDwellClickAt = now;
+        hoverStartedAt = now;
+        target.click();
+        if (cursor) cursor.style.setProperty("--dwell-progress", "0%");
+    }
+}
+
+function openDebugWindow() {
+    if (debugWindow && !debugWindow.closed) {
+        debugWindow.focus();
+        startHandTracking();
+        return;
+    }
+
+    debugWindow = window.open('', 'mediapipe-hand-debug', 'width=760,height=620');
+    if (!debugWindow) {
+        document.getElementById('status').innerText = 'Popup blocked. Allow popups, then click Hand Debug again.';
+        return;
+    }
+
+    debugWindow.document.write(`
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <title>MediaPipe Hand Debug</title>
+            <style>
+                * { box-sizing: border-box; }
+                body {
+                    margin: 0;
+                    background: #101014;
+                    color: white;
+                    font-family: 'Segoe UI', sans-serif;
+                    display: grid;
+                    grid-template-rows: auto 1fr;
+                    min-height: 100vh;
+                }
+                header {
+                    padding: 14px 18px;
+                    background: rgba(255,255,255,0.08);
+                    border-bottom: 1px solid rgba(255,255,255,0.14);
+                    display: flex;
+                    justify-content: space-between;
+                    align-items: center;
+                    gap: 16px;
+                }
+                h1 { margin: 0; font-size: 16px; font-weight: 500; }
+                #debugMeta { color: rgba(255,255,255,0.65); font-size: 13px; }
+                main {
+                    display: grid;
+                    place-items: center;
+                    padding: 18px;
+                }
+                canvas {
+                    width: min(100%, 720px);
+                    aspect-ratio: 4 / 3;
+                    background: #050505;
+                    border: 1px solid rgba(255,255,255,0.16);
+                    border-radius: 8px;
+                }
+            </style>
+        </head>
+        <body>
+            <header>
+                <h1>MediaPipe Hand Debug</h1>
+                <div id="debugMeta">Waiting for camera...</div>
+            </header>
+            <main>
+                <canvas id="handDebugCanvas" width="640" height="480"></canvas>
+            </main>
+        </body>
+        </html>
+    `);
+    debugWindow.document.close();
+    debugCanvas = debugWindow.document.getElementById('handDebugCanvas');
+    debugCtx = debugCanvas.getContext('2d');
+    startDebugVideoLoop();
+    startHandTracking();
+}
+
+function drawDebugResults(results, activeSelection) {
+    lastHandDebugResults = { results, activeSelection };
+    if (!debugWindow || debugWindow.closed || !debugCtx) return;
+
+    const width = debugCanvas.width;
+    const height = debugCanvas.height;
+    debugCtx.clearRect(0, 0, width, height);
+
+    if (results.image) {
+        debugCtx.save();
+        debugCtx.translate(width, 0);
+        debugCtx.scale(-1, 1);
+        debugCtx.drawImage(results.image, 0, 0, width, height);
+        debugCtx.restore();
+    }
+
+    const hands = results.multiHandLandmarks || [];
+    const meta = debugWindow.document.getElementById('debugMeta');
+    meta.textContent = hands.length
+        ? `Hands detected: ${hands.length} | Active: ${activeHandStatus}`
+        : `No hands detected | Active: ${activeHandStatus}`;
+
+    hands.forEach((landmarks, handIndex) => {
+        const isActive = activeSelection && handIndex === activeSelection.index;
+        const hue = isActive ? '#ffcc66' : 'rgba(255,255,255,0.32)';
+        debugCtx.lineWidth = isActive ? 4 : 2;
+        debugCtx.strokeStyle = hue;
+        debugCtx.fillStyle = hue;
+
+        const connections = window.HAND_CONNECTIONS || handConnectionsFallback;
+        connections.forEach(([start, end]) => {
+            const a = landmarks[start];
+            const b = landmarks[end];
+            debugCtx.beginPath();
+            debugCtx.moveTo((1 - a.x) * width, a.y * height);
+            debugCtx.lineTo((1 - b.x) * width, b.y * height);
+            debugCtx.stroke();
+        });
+
+        landmarks.forEach((point, index) => {
+            const x = (1 - point.x) * width;
+            const y = point.y * height;
+            debugCtx.beginPath();
+            debugCtx.arc(x, y, index === 0 ? 6 : 4, 0, Math.PI * 2);
+            debugCtx.fill();
+        });
+
+        const palmCenter = getPalmCenter(landmarks);
+        debugCtx.beginPath();
+        debugCtx.fillStyle = isActive ? '#ffcc66' : 'rgba(255,255,255,0.5)';
+        debugCtx.arc((1 - palmCenter.x) * width, palmCenter.y * height, isActive ? 12 : 8, 0, Math.PI * 2);
+        debugCtx.fill();
+
+        if (isActive) {
+            const labelX = (1 - palmCenter.x) * width + 14;
+            const labelY = palmCenter.y * height - 14;
+            debugCtx.font = '700 14px Segoe UI, sans-serif';
+            debugCtx.fillStyle = '#ffcc66';
+            debugCtx.fillText('ACTIVE HAND', labelX, labelY);
+        }
+    });
+}
+
+function updateDebugMeta(message) {
+    if (!debugWindow || debugWindow.closed) return;
+    const meta = debugWindow.document.getElementById('debugMeta');
+    if (meta) meta.textContent = message;
+}
+
+function drawDebugVideoFrame() {
+    if (!debugWindow || debugWindow.closed || !debugCtx || !debugCanvas) {
+        debugAnimationFrame = null;
+        return;
+    }
+
+    if (lastHandDebugResults) {
+        debugAnimationFrame = debugWindow.requestAnimationFrame(drawDebugVideoFrame);
+        return;
+    }
+
+    const width = debugCanvas.width;
+    const height = debugCanvas.height;
+    debugCtx.clearRect(0, 0, width, height);
+
+    if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+        debugCtx.save();
+        debugCtx.translate(width, 0);
+        debugCtx.scale(-1, 1);
+        debugCtx.drawImage(video, 0, 0, width, height);
+        debugCtx.restore();
+        updateDebugMeta(handTrackingStarted ? 'Camera active. Waiting for hand model...' : 'Camera preview active. Starting hand model...');
+    } else {
+        updateDebugMeta(handTrackingStarting ? 'Requesting camera permission...' : 'Waiting for camera...');
+    }
+
+    debugAnimationFrame = debugWindow.requestAnimationFrame(drawDebugVideoFrame);
+}
+
+function startDebugVideoLoop() {
+    lastHandDebugResults = null;
+    if (debugAnimationFrame || !debugWindow || debugWindow.closed) return;
+    debugAnimationFrame = debugWindow.requestAnimationFrame(drawDebugVideoFrame);
+}
+
+// --- Hand Tracking (MediaPipe) ---
+const video = document.createElement('video');
+video.autoplay = true;
+video.muted = true;
+video.playsInline = true;
+
+const hands = new Hands({
+    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+});
+
+hands.setOptions({
+    maxNumHands: 2,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.5,
+    minTrackingConfidence: 0.5
+});
+
+hands.onResults((results) => {
+    const detectedHands = results.multiHandLandmarks || [];
+    const activeSelection = getActiveHandSelection(detectedHands);
+    updateActiveHandStatus();
+    drawDebugResults(results, activeSelection);
+
+    if (activeSelection) {
+        document.getElementById('status').innerText = `Active hand detected: ${activeHandStatus}`;
+
+        const landmarks = activeSelection.landmarks;
+        const wrist = landmarks[0];
+        const indexTip = landmarks[8];
+        const dist = Math.sqrt(
+            Math.pow(indexTip.x - wrist.x, 2) +
+            Math.pow(indexTip.y - wrist.y, 2)
+        );
+        const thumbTip = landmarks[4];
+        const pinchDist = Math.sqrt(
+            Math.pow(indexTip.x - thumbTip.x, 2) +
+            Math.pow(indexTip.y - thumbTip.y, 2)
+        );
+        const palmCenter = getPalmCenter(landmarks);
+        updateDwellClick(indexTip);
+
+        handExpansion = THREE.MathUtils.lerp(handExpansion, Math.max(0.5, (dist - 0.1) * 10), 0.2);
+        handScale = THREE.MathUtils.lerp(handScale, Math.max(0.2, pinchDist * 5), 0.2);
+        handMoveX = THREE.MathUtils.lerp(handMoveX, (0.5 - palmCenter.x) * 6, 0.25);
+        handMoveY = THREE.MathUtils.lerp(handMoveY, (0.5 - palmCenter.y) * 4, 0.25);
+    } else {
+        document.getElementById('status').innerText = `No active hand input. ${activeHandStatus}`;
+        resetDwellClick();
+        handExpansion = THREE.MathUtils.lerp(handExpansion, 1.0, 0.05);
+        handScale = THREE.MathUtils.lerp(handScale, 1.0, 0.05);
+        handMoveX = THREE.MathUtils.lerp(handMoveX, 0.0, 0.05);
+        handMoveY = THREE.MathUtils.lerp(handMoveY, 0.0, 0.05);
+    }
+});
+
+function startHandTracking() {
+    if (handTrackingStarted || handTrackingStarting) return;
+    if (typeof Camera === "undefined") {
+        document.getElementById('status').innerText = "MediaPipe camera library is not loaded.";
+        updateDebugMeta("MediaPipe camera library is not loaded.");
+        return;
+    }
+
+    handTrackingStarting = true;
+    document.getElementById('status').innerText = "Starting hand tracking camera...";
+    updateDebugMeta("Requesting camera permission...");
+
+    cameraUtils = new Camera(video, {
+        onFrame: async () => { await hands.send({image: video}); },
+        width: 640,
+        height: 480
+    });
+
+    Promise.resolve(cameraUtils.start())
+        .then(() => {
+            handTrackingStarted = true;
+            handTrackingStarting = false;
+            document.getElementById('status').innerText = "Hand tracking camera started.";
+            updateDebugMeta("Camera active. Waiting for hands...");
+        })
+        .catch((error) => {
+            handTrackingStarted = false;
+            handTrackingStarting = false;
+            cameraUtils = null;
+            const message = error?.message || String(error);
+            document.getElementById('status').innerText = `Hand camera failed: ${message}`;
+            updateDebugMeta(`Camera failed: ${message}`);
+        });
+}
+
+if (AUTO_HAND_TRACKING) {
+    startHandTracking();
+}
+
+pollStatusOnce();
+window.setInterval(pollStatusOnce, STATUS_POLL_INTERVAL_MS);
+
+// --- Animation Loop ---
+setTemplate('fireworks');
+
+if (AUTO_ADMIN_MODE) {
+    window.setTimeout(() => {
+        if (!adminMode) enterAdminMode();
+    }, ADMIN_AUTO_DELAY_MS);
+}
+
+function animate() {
+    requestAnimationFrame(animate);
+
+    const posAttr = geometry.attributes.position;
+    const time = Date.now() * 0.001;
+
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const i3 = i * 3;
+        
+        // Reaction Logic:
+        // original position * handScale (fist vs open) * handExpansion (spread)
+        const wakePulse = getWakePulseMultiplier(performance.now());
+        const visualExpansion = (adminMode ? 1.0 : handExpansion) * wakePulse;
+        const visualScale = (adminMode ? 1.0 : handScale) * wakePulse;
+        const noise = Math.sin(time + i) * 0.02 * visualExpansion;
+        let targetX = originalPositions[i3] * visualExpansion * visualScale + noise;
+        let targetY = originalPositions[i3 + 1] * visualExpansion * visualScale + noise;
+        let targetZ = originalPositions[i3 + 2] * visualExpansion * visualScale;
+
+        if (currentTemplate === "mobius") {
+            const baseT = ((i * 0.61803398875) % 1) * Math.PI * 2;
+            const stripSeed = ((i * 37) % 1000) / 999 - 0.5;
+            const point = getMobiusPoint(baseT + time * MOBIUS_FLOW_SPEED, stripSeed * MOBIUS_WIDTH);
+            targetX = point.x * visualExpansion * visualScale;
+            targetY = point.y * visualExpansion * visualScale;
+            targetZ = point.z * visualExpansion * visualScale;
+        }
+        
+        posAttr.array[i3] = THREE.MathUtils.lerp(posAttr.array[i3], targetX, morphSpeed);
+        posAttr.array[i3+1] = THREE.MathUtils.lerp(posAttr.array[i3+1], targetY, morphSpeed);
+        posAttr.array[i3+2] = THREE.MathUtils.lerp(posAttr.array[i3+2], targetZ, morphSpeed);
+    }
+
+    const wakeActive = performance.now() < wakePulseUntil;
+    particleSystem.rotation.y += wakeActive ? 0.0004 : 0.002;
+    particleSystem.rotation.x = THREE.MathUtils.lerp(particleSystem.rotation.x, wakeActive ? 0.12 : 0, 0.05);
+    material.opacity = wakeActive ? 0.96 : 0.8;
+    material.size = wakeActive ? 0.028 : 0.02;
+    particleSystem.position.x = THREE.MathUtils.lerp(particleSystem.position.x, adminMode ? 0 : handMoveX, 0.12);
+    particleSystem.position.y = THREE.MathUtils.lerp(particleSystem.position.y, adminMode ? 0 : handMoveY, 0.12);
+    posAttr.needsUpdate = true;
+    renderer.render(scene, camera);
+}
+
+animate();
+
+// Resize Handler
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+});

@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Doob-E Control Management System</title>
+    <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+
+<div id="ui">
+    <h2>Controls</h2>
+    <div class="controls">
+        <button onclick="toggleAdminMode()" id="btn-hud">Admin Mode</button>
+        <button onclick="onWakeWordDetected()" class="full-width">Mock Wake Word</button>
+        <button onclick="openDebugWindow()" class="full-width">Hand Debug</button>
+    </div>
+    <div class="color-picker">
+        <span>Particle Color:</span>
+        <input type="color" id="colorInput" value="#00ffff" onchange="updateColor(this.value)">
+    </div>
+</div>
+
+<div id="adminHud" aria-hidden="true">
+    <div class="dashboard">
+        <header class="dashboard-header">
+            <div>
+                <h1 class="dashboard-title">Doob-E Control Management System</h1>
+                <div class="dashboard-meta">
+                    <span class="status-pill"><span class="state-dot" id="stateDot"></span>State: <strong id="hudState">idle</strong></span>
+                    <span class="status-pill">Robot: Connected</span>
+                    <span class="status-pill">Depth Camera: Online</span>
+                    <span class="status-pill">Task: <strong id="hudAction">sort</strong></span>
+                    <span class="status-pill voice-pill" id="voiceStatusPill">Voice: <strong id="voiceStatus">idle</strong></span>
+                    <span class="status-pill">Active Hand: <strong id="activeHandStatus">searching</strong></span>
+                </div>
+            </div>
+            <div class="header-progress">
+                <div class="progress-head">
+                    <span>Task Progress</span>
+                    <strong id="hudProgressText">0/0 (0%)</strong>
+                </div>
+                <div class="progress-track">
+                    <div class="progress-fill" id="progressFill"></div>
+                </div>
+            </div>
+            <button class="hud-back-button" onclick="exitAdminMode()">Back</button>
+        </header>
+
+        <main class="dashboard-main">
+            <section class="panel camera-panel">
+                <h3>Depth Camera Detection Map</h3>
+                <div class="camera-feed" id="detectionMap">
+                    <div class="camera-crosshair"></div>
+                </div>
+                <div class="camera-footer">
+                    <span id="visionTimestamp">Vision timestamp: -</span>
+                    <span>Frame: camera_depth_optical_frame</span>
+                </div>
+            </section>
+
+            <section class="panel target-panel">
+                <h3>Current Target</h3>
+                <div class="target-title" id="currentObjectTitle">None</div>
+                <dl class="detail-grid" id="currentObjectDetails"></dl>
+            </section>
+
+            <section class="panel">
+                <h3>Remaining Objects</h3>
+                <div class="summary-grid" id="remainingList"></div>
+            </section>
+
+            <section class="panel queue-panel">
+                <h3>Work Queue</h3>
+                <table class="object-table">
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>Type</th>
+                            <th>Color</th>
+                            <th>Shape</th>
+                            <th>Conf.</th>
+                            <th>Destination</th>
+                            <th>Coordinate</th>
+                        </tr>
+                    </thead>
+                    <tbody id="objectQueue"></tbody>
+                </table>
+            </section>
+        </main>
+
+        <footer class="dashboard-footer">
+            <div class="message-block">
+                <span>Robot Message</span>
+                <div id="robotMessage">Robot status message will appear here.</div>
+            </div>
+            <div class="message-block">
+                <span>Operator Command</span>
+                <div id="commandText">Command text will appear here.</div>
+            </div>
+        </footer>
+    </div>
+</div>
+
+<div id="status">Waiting for camera... Move hands to expand/scale</div>
+<div id="handCursor" aria-hidden="true">
+    <div id="handCursorProgress"></div>
+</div>
+
+<!-- Load Libraries -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+<script src="./app.js?v=20260430-hand-debug"></script>
+</body>
+</html>
