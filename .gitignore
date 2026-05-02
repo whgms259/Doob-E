@@ -1,0 +1,21 @@
+.env
+*.env
+**/.env
+**/*.env
+
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+.vscode/
+.idea/
+.claude/
+.codex
+
+.DS_Store
+
+# Large local model artifacts
+mobileclip2_b.ts
+*.pt
+*.onnx
+*.engine
