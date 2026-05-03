@@ -10,14 +10,30 @@ install/
 log/
 
 # IDE
-.vscode/settings.json
+.vscode/
 .idea/
 *.swp
 *.swo
+*.orig
+
+# Project-specific (not for team use)
+.devcontainer/
+.github/
 
 # OS
 .DS_Store
 Thumbs.db
+*~
 
-# Environment
+# Environment / secrets
 .env
+.env.*
+*.pem
+*.key
+*.cert
+*.secret
+config/secrets.yaml
+
+# Logs & debug
+*.log
+core
