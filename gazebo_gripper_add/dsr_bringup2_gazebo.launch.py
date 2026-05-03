@@ -238,7 +238,7 @@ def generate_launch_description():
     
     # Delay control_node so run_emulator has time to reach STANDBY state
     # DRHWInterface requires AUTHORITY_GRANTED + STATE_STANDBY within 10s
-    control_node_delayed = TimerAction(period=8.0, actions=[control_node])
+    control_node_delayed = TimerAction(period=5.0, actions=[control_node])
 
     nodes = [
         set_use_sim_time,
