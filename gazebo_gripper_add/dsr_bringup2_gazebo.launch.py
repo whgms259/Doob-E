@@ -18,7 +18,7 @@ from launch_ros.actions import Node, SetRemap
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 from ament_index_python.packages import get_package_share_directory
-from launch.actions import IncludeLaunchDescription, SetLaunchConfiguration, GroupAction
+from launch.actions import IncludeLaunchDescription, SetLaunchConfiguration, GroupAction, TimerAction
 
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.actions import OpaqueFunction
@@ -83,7 +83,7 @@ def generate_launch_description():
         ]
     )
 
-    robot_description = {"robot_description": robot_description_content}
+    robot_description = {"robot_description": ParameterValue(robot_description_content, value_type=str)}
 
     robot_controllers = PathJoinSubstitution(
         [
@@ -236,6 +236,10 @@ def generate_launch_description():
         )
     )
     
+    # Delay control_node so run_emulator has time to reach STANDBY state
+    # DRHWInterface requires AUTHORITY_GRANTED + STATE_STANDBY within 10s
+    control_node_delayed = TimerAction(period=8.0, actions=[control_node])
+
     nodes = [
         set_use_sim_time,
         run_emulator_node,
@@ -245,7 +249,7 @@ def generate_launch_description():
         robot_controller_spawner,
         joint_state_broadcaster_spawner,
         included_launch_after_robot_controller_spawner,
-        control_node,
+        control_node_delayed,
     ]
 
     return LaunchDescription(ARGUMENTS + nodes)

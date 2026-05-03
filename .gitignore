@@ -11,3 +11,7 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
+
+# 환경 변수 / API 키
+.env
+*.env
