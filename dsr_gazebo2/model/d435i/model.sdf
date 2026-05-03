@@ -1,0 +1,53 @@
+<?xml version="1.0"?>
+<!-- Local copy of OpenRobotics/Intel RealSense D435 from Ignition Fuel.
+     Mesh URIs changed from online Fuel URLs to local model:// paths. -->
+<sdf version="1.7">
+  <model name="realsense_d435">
+    <link name="link">
+      <inertial>
+        <mass>0.0615752</mass>
+        <inertia>
+          <ixx>9.108e-05</ixx><ixy>0</ixy><ixz>0</ixz>
+          <iyy>2.51e-06</iyy><iyz>0</iyz>
+          <izz>8.931e-05</izz>
+        </inertia>
+        <pose>0 0 0 0 0 0</pose>
+      </inertial>
+      <collision name="collision">
+        <geometry>
+          <mesh>
+            <uri>model://d435i/meshes/realsense.dae</uri>
+          </mesh>
+        </geometry>
+      </collision>
+      <visual name="visual">
+        <geometry>
+          <mesh>
+            <uri>model://d435i/meshes/realsense.dae</uri>
+            <submesh>
+              <name>RealSense</name>
+              <center>false</center>
+            </submesh>
+          </mesh>
+        </geometry>
+        <material>
+          <diffuse>1.0 1.0 1.0</diffuse>
+          <specular>1.0 1.0 1.0</specular>
+          <pbr>
+            <metal>
+              <albedo_map>model://d435i/materials/textures/RealSense_Albedo.png</albedo_map>
+              <normal_map>model://d435i/materials/textures/RealSense_Normal.png</normal_map>
+              <metalness_map>model://d435i/materials/textures/RealSense_Metalness.png</metalness_map>
+              <roughness_map>model://d435i/materials/textures/RealSense_Roughness.png</roughness_map>
+            </metal>
+          </pbr>
+          <script>
+            <uri>model://d435i/materials/scripts/</uri>
+            <uri>model://d435i/materials/textures/</uri>
+            <name>UrbanTile/RealSense_Diffuse</name>
+          </script>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>

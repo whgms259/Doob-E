@@ -1,0 +1,96 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!--
+    Intel RealSense D435i — RGB camera for Ignition Gazebo (Fortress).
+    Mesh: OpenRobotics/Intel RealSense D435 from Ignition Fuel (local copy).
+
+    Mounting: parent link is link_6 of m0609.
+    At home pose (0,0,90,0,90,0)°, link_6 R6 = [[-1,0,0],[0,1,0],[0,0,-1]].
+    RGB lens target in base frame: (+12mm, +80mm, 0) from joint_6 origin.
+    In link_6 frame: R6^T × (0.012, 0.080, 0) = (-0.012, 0.080, 0.0).
+
+    Ignition Gazebo camera sensor looks along parent link's +Z axis.
+    rpy="0 0 0" → camera +Z aligns with link_6 +Z (downward at home) ✓
+    User-confirmed correction: removed the erroneous Ry(π/2) offset.
+  -->
+
+  <xacro:macro name="d435i" params="parent namespace:=''">
+
+    <joint name="d435i_joint" type="fixed">
+      <parent link="${parent}"/>
+      <child link="d435i_link"/>
+      <!-- RGB lens at link_6-frame (-0.012, 0.080, 0.0); camera +Z = link_6 +Z (down) -->
+      <origin xyz="-0.012 0.080 0.0" rpy="0 0 0"/>
+    </joint>
+
+    <link name="d435i_link">
+      <inertial>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <mass value="0.0616"/>
+        <!-- Inertia from Fuel model (mass=0.0616kg, body ~99x20x23mm) -->
+        <inertia ixx="9.108e-5" ixy="0" ixz="0" iyy="2.51e-6" iyz="0" izz="8.931e-5"/>
+      </inertial>
+      <!-- Real D435i mesh from Ignition Fuel (OpenRobotics) -->
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry>
+          <mesh filename="package://dsr_description2/meshes/d435i/realsense.dae"/>
+        </geometry>
+      </visual>
+      <!-- Simplified box collision (99mm × 23mm × 20mm) -->
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry>
+          <box size="0.099 0.023 0.020"/>
+        </geometry>
+      </collision>
+    </link>
+
+    <!-- Sensor frame for Ignition Gazebo (at lens position, same orientation as d435i_link) -->
+    <joint name="d435i_color_frame_joint" type="fixed">
+      <parent link="d435i_link"/>
+      <child link="d435i_color_frame"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+    </joint>
+    <link name="d435i_color_frame"/>
+
+    <!-- ROS optical frame convention: Z forward, X right, Y down -->
+    <joint name="d435i_color_optical_joint" type="fixed">
+      <parent link="d435i_color_frame"/>
+      <child link="d435i_color_optical_frame"/>
+      <origin xyz="0 0 0" rpy="-1.5707963 0 -1.5707963"/>
+    </joint>
+    <link name="d435i_color_optical_frame"/>
+
+    <!-- Ignition Gazebo sensor (camera looks along parent link's +Z) -->
+    <gazebo reference="d435i_color_frame">
+      <sensor name="d435i_color" type="camera">
+        <always_on>1</always_on>
+        <update_rate>30</update_rate>
+        <visualize>false</visualize>
+        <topic>/d435i/color/image_raw</topic>
+        <camera name="d435i_color">
+          <!-- RGB D435i: H-FOV 69° (1.2043 rad), 640×480 -->
+          <horizontal_fov>1.2043</horizontal_fov>
+          <image>
+            <width>640</width>
+            <height>480</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.05</near>
+            <far>10.0</far>
+          </clip>
+          <noise>
+            <type>gaussian</type>
+            <mean>0.0</mean>
+            <stddev>0.007</stddev>
+          </noise>
+        </camera>
+      </sensor>
+    </gazebo>
+
+  </xacro:macro>
+
+</robot>

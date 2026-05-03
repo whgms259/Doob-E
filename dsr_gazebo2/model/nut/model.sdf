@@ -1,0 +1,62 @@
+<?xml version="1.0"?>
+<sdf version="1.7">
+  <model name="nut">
+    <static>false</static>
+    <link name="link">
+      <pose>0 0 0 0 0 0</pose>
+      <inertial>
+        <!-- CoM at center of flat cylinder -->
+        <pose>0 0 0.0065 0 0 0</pose>
+        <mass>0.030</mass>
+        <inertia>
+          <!-- Flat cylinder: r=21.5mm, h=13mm -->
+          <ixx>5.5e-6</ixx>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyy>5.5e-6</iyy>
+          <iyz>0</iyz>
+          <izz>6.9e-6</izz>
+        </inertia>
+      </inertial>
+
+      <!-- Flat cylinder: r=21.5mm, h=13mm, bottom at z=0 -->
+      <collision name="collision">
+        <pose>0 0 0.0065 0 0 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.0215</radius>
+            <length>0.013</length>
+          </cylinder>
+        </geometry>
+        <surface>
+          <friction>
+            <ode>
+              <mu>0.8</mu>
+              <mu2>0.8</mu2>
+            </ode>
+          </friction>
+          <contact>
+            <ode>
+              <kp>1e6</kp>
+              <kd>100</kd>
+            </ode>
+          </contact>
+        </surface>
+      </collision>
+      <visual name="visual">
+        <pose>0 0 0.0065 0 0 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.0215</radius>
+            <length>0.013</length>
+          </cylinder>
+        </geometry>
+        <material>
+          <ambient>0.9 0.8 0.1 1</ambient>
+          <diffuse>0.9 0.8 0.1 1</diffuse>
+          <specular>0.4 0.4 0.4 1</specular>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>

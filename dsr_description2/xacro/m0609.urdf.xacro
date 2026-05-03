@@ -37,6 +37,18 @@
 
   <xacro:m0609 namespace="$(arg namespace)" simple="$(arg simple)"/>
 
+  <!-- RG2 gripper -->
+  <xacro:if value="${gr == 'rg2'}">
+    <xacro:include filename="$(find dsr_description2)/xacro/rg2_fixed.xacro"/>
+    <xacro:rg2_fixed parent="link_6"/>
+  </xacro:if>
+
+  <!-- Intel RealSense D435i (always attached in Gazebo simulation) -->
+  <xacro:if value="${gz}">
+    <xacro:include filename="$(find dsr_description2)/xacro/d435i.xacro"/>
+    <xacro:d435i parent="link_6" namespace="$(arg namespace)"/>
+  </xacro:if>
+
   <xacro:unless value="$(arg simple)">
   <!-- World -->
   <link name="world"/>
@@ -49,7 +61,7 @@
   <!-- Gazebo -->
   <xacro:if value="${gz}">
     <xacro:include filename="$(find dsr_description2)/ros2_control/m0609.gz_ros2_control.xacro"/>
-    <xacro:m0609_gz_ros2_control namespace="$(arg namespace)"/>
+    <xacro:m0609_gz_ros2_control namespace="$(arg namespace)" update_rate="$(arg update_rate)"/>
   </xacro:if>
 
   <!-- Mujoco -->

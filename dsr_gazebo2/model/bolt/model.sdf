@@ -1,0 +1,95 @@
+<?xml version="1.0"?>
+<sdf version="1.7">
+  <model name="bolt">
+    <static>false</static>
+    <link name="link">
+      <pose>0 0 0 0 0 0</pose>
+      <inertial>
+        <!-- CoM at shaft center (heavier shaft dominates) -->
+        <pose>0 0 0.0285 0 0 0</pose>
+        <mass>0.045</mass>
+        <inertia>
+          <!-- Rough combined inertia for shaft + head cylinders -->
+          <ixx>2.8e-5</ixx>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyy>2.8e-5</iyy>
+          <iyz>0</iyz>
+          <izz>6.5e-6</izz>
+        </inertia>
+      </inertial>
+
+      <!-- Shaft: r=10mm, h=43mm, bottom at z=0 -->
+      <collision name="shaft_collision">
+        <pose>0 0 0.0215 0 0 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.010</radius>
+            <length>0.043</length>
+          </cylinder>
+        </geometry>
+        <surface>
+          <friction>
+            <ode>
+              <mu>0.8</mu>
+              <mu2>0.8</mu2>
+            </ode>
+          </friction>
+          <contact>
+            <ode>
+              <kp>1e6</kp>
+              <kd>100</kd>
+            </ode>
+          </contact>
+        </surface>
+      </collision>
+      <visual name="shaft_visual">
+        <pose>0 0 0.0215 0 0 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.010</radius>
+            <length>0.043</length>
+          </cylinder>
+        </geometry>
+        <material>
+          <ambient>0.8 0.1 0.1 1</ambient>
+          <diffuse>0.8 0.1 0.1 1</diffuse>
+          <specular>0.3 0.3 0.3 1</specular>
+        </material>
+      </visual>
+
+      <!-- Head: r=20mm, h=14mm, sits on top of shaft -->
+      <collision name="head_collision">
+        <pose>0 0 0.050 0 0 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.020</radius>
+            <length>0.014</length>
+          </cylinder>
+        </geometry>
+        <surface>
+          <friction>
+            <ode>
+              <mu>0.8</mu>
+              <mu2>0.8</mu2>
+            </ode>
+          </friction>
+        </surface>
+      </collision>
+      <visual name="head_visual">
+        <pose>0 0 0.050 0 0 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.020</radius>
+            <length>0.014</length>
+          </cylinder>
+        </geometry>
+        <material>
+          <ambient>0.9 0.2 0.1 1</ambient>
+          <diffuse>0.9 0.2 0.1 1</diffuse>
+          <specular>0.4 0.4 0.4 1</specular>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>

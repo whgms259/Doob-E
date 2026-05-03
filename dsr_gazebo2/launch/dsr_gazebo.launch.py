@@ -9,7 +9,7 @@
 import os
 
 from launch import LaunchDescription
-from launch.actions import RegisterEventHandler,DeclareLaunchArgument, IncludeLaunchDescription, TimerAction, GroupAction
+from launch.actions import RegisterEventHandler,DeclareLaunchArgument, IncludeLaunchDescription, TimerAction, GroupAction, SetEnvironmentVariable
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.conditions import IfCondition, LaunchConfigurationEquals, UnlessCondition
 
@@ -17,8 +17,10 @@ from launch.event_handlers import OnProcessExit
 from launch.substitutions import Command, FindExecutable, PathJoinSubstitution, LaunchConfiguration, PythonExpression
 
 from launch_ros.actions import Node, SetRemap
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 from ament_index_python.packages import get_package_share_directory
+from dsr_bringup2.utils import read_update_rate
 
 
 ARGUMENTS =[ 
@@ -36,11 +38,20 @@ ARGUMENTS =[
     DeclareLaunchArgument('Y',   default_value = '0',     description = 'Location Yaw on Gazebo'    ),
     DeclareLaunchArgument('use_sim_time', default_value='true', description='Use simulation time'),
     DeclareLaunchArgument('remap_tf',   default_value = 'false',     description = 'REMAP TF'    ),
+    DeclareLaunchArgument('gripper',    default_value = 'none',      description = 'GRIPPER MODEL'),
 ]
 
 def generate_launch_description():
     # Initialize Arguments
     gui = LaunchConfiguration("gui")
+    update_rate = str(read_update_rate())
+
+    # Make dsr_gazebo2 model directory visible to Ignition Gazebo
+    gazebo2_model_dir = os.path.join(get_package_share_directory('dsr_gazebo2'), 'model')
+    set_ign_resource_path = SetEnvironmentVariable(
+        name='IGN_GAZEBO_RESOURCE_PATH',
+        value=gazebo2_model_dir
+    )
 
     # gazebo
     gazebo = IncludeLaunchDescription(
@@ -98,11 +109,13 @@ def generate_launch_description():
             LaunchConfiguration('color'),
             " ",
             "namespace:=",
-            PathJoinSubstitution([LaunchConfiguration('name'), "gz"])
+            PathJoinSubstitution([LaunchConfiguration('name'), "gz"]),
+            " update_rate:=", update_rate,
+            " gripper:=", LaunchConfiguration('gripper'),
         ]
     )
     
-    robot_description = {"robot_description": robot_description_content}
+    robot_description = {"robot_description": ParameterValue(robot_description_content, value_type=str)}
     rviz_config_file = PathJoinSubstitution(
         [FindPackageShare("dsr_description2"), "rviz", "default.rviz"]
     )
@@ -182,12 +195,26 @@ def generate_launch_description():
     #     )
     # )
 
+    # ros_gz_bridge: bridge Ignition camera topic → ROS2
+    camera_bridge = Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        name='camera_bridge',
+        arguments=[
+            '/d435i/color/image_raw@sensor_msgs/msg/Image[ignition.msgs.Image',
+            '/d435i/color/camera_info@sensor_msgs/msg/CameraInfo[ignition.msgs.CameraInfo',
+        ],
+        output='log',
+    )
+
     nodes = [
+        set_ign_resource_path,
         gazebo,
         original_tf_nodes,
         remapped_tf_nodes,
         gz_spawn_entity,
         dsr_position_controller_spawner_action,
+        camera_bridge,
         # delay_dsr_position_controller_spawner_after_joint_state_broadcaster_spawner
     ]
 

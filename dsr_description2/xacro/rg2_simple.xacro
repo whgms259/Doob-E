@@ -1,0 +1,94 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!--
+    OnRobot RG2 simplified geometry for RViz visualization.
+    Attach to parent link (link_6) via fixed joint.
+
+    Approximate dimensions based on RG2 datasheet:
+      Body:    68 x 68 x 100 mm
+      Fingers: 12 x 25 x 80 mm, offset ±27 mm from center
+      TCP:     ~210 mm from mounting face
+  -->
+
+  <xacro:macro name="rg2_gripper" params="parent">
+
+    <!-- Body -->
+    <joint name="rg2_base_joint" type="fixed">
+      <parent link="${parent}"/>
+      <child link="rg2_base_link"/>
+      <origin xyz="0 0 0.034" rpy="0 0 0"/>
+    </joint>
+    <link name="rg2_base_link">
+      <visual>
+        <origin xyz="0 0 0.050" rpy="0 0 0"/>
+        <geometry><box size="0.068 0.068 0.100"/></geometry>
+        <material name="rg2_gray"><color rgba="0.35 0.35 0.35 1.0"/></material>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0.050" rpy="0 0 0"/>
+        <geometry><box size="0.068 0.068 0.100"/></geometry>
+      </collision>
+      <inertial>
+        <mass value="0.760"/>
+        <origin xyz="0 0 0.050"/>
+        <inertia ixx="0.002" ixy="0" ixz="0" iyy="0.002" iyz="0" izz="0.001"/>
+      </inertial>
+    </link>
+
+    <!-- Left finger -->
+    <joint name="rg2_left_finger_joint" type="fixed">
+      <parent link="rg2_base_link"/>
+      <child link="rg2_left_finger"/>
+      <origin xyz="-0.027 0 0.125" rpy="0 0 0"/>
+    </joint>
+    <link name="rg2_left_finger">
+      <visual>
+        <origin xyz="0 0 0.040" rpy="0 0 0"/>
+        <geometry><box size="0.012 0.025 0.080"/></geometry>
+        <material name="rg2_dark"><color rgba="0.15 0.15 0.15 1.0"/></material>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0.040" rpy="0 0 0"/>
+        <geometry><box size="0.012 0.025 0.080"/></geometry>
+      </collision>
+      <inertial>
+        <mass value="0.050"/>
+        <origin xyz="0 0 0.040"/>
+        <inertia ixx="0.0001" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.0001"/>
+      </inertial>
+    </link>
+
+    <!-- Right finger -->
+    <joint name="rg2_right_finger_joint" type="fixed">
+      <parent link="rg2_base_link"/>
+      <child link="rg2_right_finger"/>
+      <origin xyz="0.027 0 0.125" rpy="0 0 0"/>
+    </joint>
+    <link name="rg2_right_finger">
+      <visual>
+        <origin xyz="0 0 0.040" rpy="0 0 0"/>
+        <geometry><box size="0.012 0.025 0.080"/></geometry>
+        <material name="rg2_dark"><color rgba="0.15 0.15 0.15 1.0"/></material>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0.040" rpy="0 0 0"/>
+        <geometry><box size="0.012 0.025 0.080"/></geometry>
+      </collision>
+      <inertial>
+        <mass value="0.050"/>
+        <origin xyz="0 0 0.040"/>
+        <inertia ixx="0.0001" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.0001"/>
+      </inertial>
+    </link>
+
+    <!-- Tool Center Point (TCP) -->
+    <joint name="rg2_tcp_joint" type="fixed">
+      <parent link="rg2_base_link"/>
+      <child link="rg2_tcp"/>
+      <origin xyz="0 0 0.205" rpy="0 0 0"/>
+    </joint>
+    <link name="rg2_tcp"/>
+
+  </xacro:macro>
+</robot>

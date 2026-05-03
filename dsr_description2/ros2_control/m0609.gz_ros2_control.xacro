@@ -28,10 +28,15 @@
         <command_interface name="position">
           <param name="min">{-2*pi}</param>
           <param name="max">{2*pi}</param>
+          <param name="pos_kp">500.0</param>
+          <param name="pos_ki">0.0</param>
+          <param name="pos_kd">50.0</param>
+          <param name="pos_cmd_max">163.0</param>
+          <param name="pos_cmd_min">-163.0</param>
         </command_interface>
         <command_interface name="velocity">
-          <param name="min">-3.15</param>
-          <param name="max">3.15</param>
+          <param name="min">-2.618</param>
+          <param name="max">2.618</param>
         </command_interface>
         <state_interface name="position">
           <param name="initial_value">0.0</param>
@@ -43,10 +48,15 @@
         <command_interface name="position">
           <param name="min">{-2*pi}</param>
           <param name="max">{2*pi}</param>
+          <param name="pos_kp">2500.0</param>
+          <param name="pos_ki">0.0</param>
+          <param name="pos_kd">250.0</param>
+          <param name="pos_cmd_max">163.0</param>
+          <param name="pos_cmd_min">-163.0</param>
         </command_interface>
         <command_interface name="velocity">
-          <param name="min">-3.15</param>
-          <param name="max">3.15</param>
+          <param name="min">-2.618</param>
+          <param name="max">2.618</param>
         </command_interface>
         <state_interface name="position">
           <param name="initial_value">0.0</param>
@@ -56,15 +66,20 @@
 
       <joint name="joint_3">
         <command_interface name="position">
-          <param name="min">{-pi}</param>
-          <param name="max">{pi}</param>
+          <param name="min">-2.618</param>
+          <param name="max">2.618</param>
+          <param name="pos_kp">1000.0</param>
+          <param name="pos_ki">0.0</param>
+          <param name="pos_kd">100.0</param>
+          <param name="pos_cmd_max">96.0</param>
+          <param name="pos_cmd_min">-96.0</param>
         </command_interface>
         <command_interface name="velocity">
-          <param name="min">-3.15</param>
-          <param name="max">3.15</param>
+          <param name="min">-3.1416</param>
+          <param name="max">3.1416</param>
         </command_interface>
         <state_interface name="position">
-          <param name="initial_value">0.0</param>
+          <param name="initial_value">1.5708</param>
         </state_interface>
         <state_interface name="velocity"/>
       </joint>
@@ -73,10 +88,15 @@
         <command_interface name="position">
           <param name="min">{-2*pi}</param>
           <param name="max">{2*pi}</param>
+          <param name="pos_kp">300.0</param>
+          <param name="pos_ki">0.0</param>
+          <param name="pos_kd">30.0</param>
+          <param name="pos_cmd_max">50.0</param>
+          <param name="pos_cmd_min">-50.0</param>
         </command_interface>
         <command_interface name="velocity">
-          <param name="min">-3.2</param>
-          <param name="max">3.2</param>
+          <param name="min">-3.927</param>
+          <param name="max">3.927</param>
         </command_interface>
         <state_interface name="position">
           <param name="initial_value">0.0</param>
@@ -88,13 +108,18 @@
         <command_interface name="position">
           <param name="min">{-2*pi}</param>
           <param name="max">{2*pi}</param>
+          <param name="pos_kp">300.0</param>
+          <param name="pos_ki">0.0</param>
+          <param name="pos_kd">30.0</param>
+          <param name="pos_cmd_max">50.0</param>
+          <param name="pos_cmd_min">-50.0</param>
         </command_interface>
         <command_interface name="velocity">
-          <param name="min">-3.2</param>
-          <param name="max">3.2</param>
+          <param name="min">-3.927</param>
+          <param name="max">3.927</param>
         </command_interface>
         <state_interface name="position">
-          <param name="initial_value">0.0</param>
+          <param name="initial_value">1.5708</param>
         </state_interface>
         <state_interface name="velocity"/>
       </joint>
@@ -103,10 +128,15 @@
         <command_interface name="position">
           <param name="min">{-2*pi}</param>
           <param name="max">{2*pi}</param>
+          <param name="pos_kp">200.0</param>
+          <param name="pos_ki">0.0</param>
+          <param name="pos_kd">20.0</param>
+          <param name="pos_cmd_max">50.0</param>
+          <param name="pos_cmd_min">-50.0</param>
         </command_interface>
         <command_interface name="velocity">
-          <param name="min">-3.2</param>
-          <param name="max">3.2</param>
+          <param name="min">-3.927</param>
+          <param name="max">3.927</param>
         </command_interface>
         <state_interface name="position">
           <param name="initial_value">0.0</param>

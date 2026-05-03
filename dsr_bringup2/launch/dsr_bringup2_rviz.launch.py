@@ -15,6 +15,7 @@ from launch.substitutions import Command, FindExecutable, PathJoinSubstitution, 
 from launch.conditions import IfCondition, UnlessCondition
 
 from launch_ros.actions import Node, SetRemap
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 from ament_index_python.packages import get_package_share_directory
 from launch.actions import IncludeLaunchDescription
@@ -43,6 +44,7 @@ def generate_launch_description():
         DeclareLaunchArgument('gz',         default_value = 'false',     description = 'USE GAZEBO SIM'    ),
         DeclareLaunchArgument('rt_host',    default_value = '192.168.137.50',     description = 'ROBOT_RT_IP'    ),
         DeclareLaunchArgument('remap_tf',   default_value = 'false',     description = 'REMAP TF'    ),
+        DeclareLaunchArgument('gripper',    default_value = 'none',      description = 'GRIPPER MODEL'),
     ]
     xacro_path = os.path.join( get_package_share_directory('dsr_description2'), 'xacro')
     # gui = LaunchConfiguration("gui")
@@ -130,7 +132,7 @@ def generate_launch_description():
         namespace=LaunchConfiguration('name'),
         output='both',
         parameters=[{
-            'robot_description': Command([
+            'robot_description': ParameterValue(Command([
                 'xacro', ' ', xacro_path, '/', LaunchConfiguration('model'),
                 '.urdf.xacro color:=', LaunchConfiguration('color'),
                 " name:=", LaunchConfiguration('name'),
@@ -140,7 +142,8 @@ def generate_launch_description():
                 " mode:=", LaunchConfiguration('mode'),
                 " model:=", LaunchConfiguration('model'),
                 " update_rate:=", update_rate,
-                ]),         
+                " gripper:=", LaunchConfiguration('gripper'),
+                ]), value_type=str),
         }]
     )
     

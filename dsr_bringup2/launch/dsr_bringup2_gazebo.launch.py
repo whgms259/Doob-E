@@ -15,9 +15,10 @@ from launch.substitutions import Command, FindExecutable, PathJoinSubstitution, 
 from launch.conditions import IfCondition, UnlessCondition
 
 from launch_ros.actions import Node, SetRemap
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 from ament_index_python.packages import get_package_share_directory
-from launch.actions import IncludeLaunchDescription, SetLaunchConfiguration, GroupAction
+from launch.actions import IncludeLaunchDescription, SetLaunchConfiguration, GroupAction, TimerAction
 
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.actions import OpaqueFunction
@@ -48,6 +49,7 @@ def generate_launch_description():
         DeclareLaunchArgument('rt_host',    default_value = '192.168.137.50',     description = 'ROBOT_RT_IP'    ),
         DeclareLaunchArgument('use_sim_time', default_value='true', description='Use simulation time'),
         DeclareLaunchArgument('remap_tf',   default_value = 'false',     description = 'REMAP TF'    ),
+        DeclareLaunchArgument('gripper',    default_value = 'none',      description = 'GRIPPER MODEL'),
     ]
     
     set_use_sim_time = SetLaunchConfiguration(name='use_sim_time', value='true')
@@ -77,10 +79,11 @@ def generate_launch_description():
             " mode:=", LaunchConfiguration('mode'),
             " model:=", LaunchConfiguration('model'),
             " update_rate:=", update_rate,
+            " gripper:=", LaunchConfiguration('gripper'),
         ]
     )
 
-    robot_description = {"robot_description": robot_description_content}
+    robot_description = {"robot_description": ParameterValue(robot_description_content, value_type=str)}
 
     robot_controllers = PathJoinSubstitution(
         [
@@ -140,7 +143,12 @@ def generate_launch_description():
         namespace=LaunchConfiguration('name'),
         output='both',
         parameters=[{
-            'robot_description': Command(['xacro', ' ', xacro_path, '/', LaunchConfiguration('model'), '.urdf.xacro color:=', LaunchConfiguration('color')])
+            'robot_description': ParameterValue(Command([
+                'xacro', ' ', xacro_path, '/', LaunchConfiguration('model'),
+                '.urdf.xacro color:=', LaunchConfiguration('color'),
+                ' gripper:=', LaunchConfiguration('gripper'),
+                ' use_gazebo:=true',
+            ]), value_type=str),
         }],
     )
     
@@ -207,7 +215,7 @@ def generate_launch_description():
     # launch_arguments를 사용하여 namespace를 설정합니다.
     included_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(included_launch_file_path),
-        launch_arguments={'use_gazebo': LaunchConfiguration('gz'), 
+        launch_arguments={'use_gazebo': LaunchConfiguration('gz'),
                           'name' : LaunchConfiguration('name'),
                           'color' : LaunchConfiguration('color'),
                           'x' :LaunchConfiguration('x'),
@@ -217,6 +225,7 @@ def generate_launch_description():
                           'P' :LaunchConfiguration('P'),
                           'Y' :LaunchConfiguration('Y'),
                           'use_sim_time' : LaunchConfiguration('use_sim_time'),
+                          'gripper' : LaunchConfiguration('gripper'),
                           }.items(),
     )
     
@@ -228,6 +237,10 @@ def generate_launch_description():
         )
     )
     
+    # Delay control_node so run_emulator has time to reach STANDBY state
+    # DRHWInterface requires AUTHORITY_GRANTED + STATE_STANDBY within 10s
+    control_node_delayed = TimerAction(period=5.0, actions=[control_node])
+
     nodes = [
         set_use_sim_time,
         run_emulator_node,
@@ -237,7 +250,7 @@ def generate_launch_description():
         robot_controller_spawner,
         joint_state_broadcaster_spawner,
         included_launch_after_robot_controller_spawner,
-        control_node,
+        control_node_delayed,
     ]
 
     return LaunchDescription(ARGUMENTS + nodes)

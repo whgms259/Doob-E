@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<sdf version="1.7">
+  <!--
+    Visual floor marker for the messy_place spawn region.
+    Spawn this model at world pose (0.472, 0.050, 0.001) to show the
+    350x300mm area where bolt/nut objects are placed.
+  -->
+  <model name="messy_place">
+    <static>true</static>
+    <link name="link">
+      <pose>0 0 0 0 0 0</pose>
+      <visual name="visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>0.350 0.300 0.001</size>
+          </box>
+        </geometry>
+        <material>
+          <ambient>0.0 0.0 0.0 0.85</ambient>
+          <diffuse>0.05 0.05 0.05 0.85</diffuse>
+          <specular>0.1 0.1 0.1 1</specular>
+        </material>
+      </visual>
+      <!-- No collision — purely visual -->
+    </link>
+  </model>
+</sdf>
