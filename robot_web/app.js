@@ -14,17 +14,12 @@ const SPHERE_SHELL_RADIUS = 1.52;
 const SPHERE_SHELL_THICKNESS = 0.16;
 const WAKE_SHELL_RADIUS = 1.58;
 const WAKE_SHELL_WOBBLE = 0.24;
-const BASE_PARTICLE_COLOR = "#1e4bff";
+const BASE_PARTICLE_COLOR = "#3296ff";
 const HOVER_PARTICLE_COLOR = "#7896ff";
 const HOVER_ZONE_DWELL_MS = 2000;
 const HOVER_ZONE_COOLDOWN_MS = 900;
-const HOVER_MODE_RAMP_MS = 850;
 let currentTemplate = 'fireworks';
 let targetColor = new THREE.Color(BASE_PARTICLE_COLOR);
-let handExpansion = 1.0; // Controlled by hand tension
-let handScale = 1.0;     // Controlled by hand distance/closing
-let handMoveX = 0.0;     // Controlled by palm movement
-let handMoveY = 0.0;
 let wakePulseUntil = 0;
 let wakeRestoreTimer = null;
 let lastWakeEventId = 0;
@@ -441,8 +436,6 @@ function onWakeWordDetected(voiceEvent = {}) {
     if (voiceStatus) voiceStatus.textContent = "listening";
     document.body.classList.add("voice-awake");
     wakePulseUntil = performance.now() + WAKE_LISTENING_MS;
-    handExpansion = 1.0;
-    handScale = 1.0;
     updateColor(getCurrentModeColor());
     setTemplate("wake_activated");
     particleSystem.visible = true;
@@ -1170,7 +1163,6 @@ hands.onResults((results) => {
         document.getElementById('status').innerText = `Active hand detected: ${activeHandStatus}`;
 
         const landmarks = activeSelection.landmarks;
-        const wrist = landmarks[0];
         const indexTip = landmarks[8];
         updateHandCursor(indexTip);
         updateHoverZone(indexTip);
@@ -1178,47 +1170,16 @@ hands.onResults((results) => {
         if (!hoverModeActive) {
             document.getElementById('status').innerText = `Hand detected. Hover mode is standby. ${activeHandStatus}`;
             resetDwellClick({ hideCursor: false, resetZone: false });
-            handExpansion = THREE.MathUtils.lerp(handExpansion, 1.0, 0.05);
-            handScale = THREE.MathUtils.lerp(handScale, 1.0, 0.05);
-            handMoveX = THREE.MathUtils.lerp(handMoveX, 0.0, 0.05);
-            handMoveY = THREE.MathUtils.lerp(handMoveY, 0.0, 0.05);
             return;
         }
 
-        const dist = Math.sqrt(
-            Math.pow(indexTip.x - wrist.x, 2) +
-            Math.pow(indexTip.y - wrist.y, 2)
-        );
-        const thumbTip = landmarks[4];
-        const pinchDist = Math.sqrt(
-            Math.pow(indexTip.x - thumbTip.x, 2) +
-            Math.pow(indexTip.y - thumbTip.y, 2)
-        );
-        const palmCenter = getPalmCenter(landmarks);
         updateDwellClick(indexTip);
-
-        if (isHandOverControlSurface(indexTip)) {
-            document.getElementById('status').innerText = `Hover mode active. UI control locked. ${activeHandStatus}`;
-            return;
-        }
-
-        const controlBlend = Math.min(1, Math.max(0, (performance.now() - hoverModeActivatedAt) / HOVER_MODE_RAMP_MS));
-        const targetExpansion = THREE.MathUtils.lerp(1.0, Math.max(0.5, (dist - 0.1) * 10), controlBlend);
-        const targetScale = THREE.MathUtils.lerp(1.0, Math.max(0.2, pinchDist * 5), controlBlend);
-        const targetMoveX = THREE.MathUtils.lerp(0.0, (0.5 - palmCenter.x) * 6, controlBlend);
-        const targetMoveY = THREE.MathUtils.lerp(0.0, (0.5 - palmCenter.y) * 4, controlBlend);
-
-        handExpansion = THREE.MathUtils.lerp(handExpansion, targetExpansion, 0.12);
-        handScale = THREE.MathUtils.lerp(handScale, targetScale, 0.12);
-        handMoveX = THREE.MathUtils.lerp(handMoveX, targetMoveX, 0.16);
-        handMoveY = THREE.MathUtils.lerp(handMoveY, targetMoveY, 0.16);
+        document.getElementById('status').innerText = isHandOverControlSurface(indexTip)
+            ? `Hover mode active. UI control locked. ${activeHandStatus}`
+            : `Hover mode active. Dwell click ready. ${activeHandStatus}`;
     } else {
         document.getElementById('status').innerText = `No active hand input. ${activeHandStatus}`;
         resetDwellClick();
-        handExpansion = THREE.MathUtils.lerp(handExpansion, 1.0, 0.05);
-        handScale = THREE.MathUtils.lerp(handScale, 1.0, 0.05);
-        handMoveX = THREE.MathUtils.lerp(handMoveX, 0.0, 0.05);
-        handMoveY = THREE.MathUtils.lerp(handMoveY, 0.0, 0.05);
     }
 });
 
@@ -1284,11 +1245,9 @@ function animate() {
     for (let i = 0; i < PARTICLE_COUNT; i++) {
         const i3 = i * 3;
         
-        // Reaction Logic:
-        // original position * handScale (fist vs open) * handExpansion (spread)
         const wakePulse = getWakePulseMultiplier(performance.now());
-        const visualExpansion = (adminMode ? 1.0 : handExpansion) * wakePulse;
-        const visualScale = (adminMode ? 1.0 : handScale) * wakePulse;
+        const visualExpansion = wakePulse;
+        const visualScale = 1.0;
         const noise = Math.sin(time + i) * 0.02 * visualExpansion;
         let targetX = originalPositions[i3] * visualExpansion * visualScale + noise;
         let targetY = originalPositions[i3 + 1] * visualExpansion * visualScale + noise;
@@ -1321,8 +1280,8 @@ function animate() {
     particleSystem.rotation.x = THREE.MathUtils.lerp(particleSystem.rotation.x, 0, 0.05);
     material.opacity = wakeActive ? 0.96 : 0.8;
     material.size = wakeActive ? 0.028 : 0.02;
-    particleSystem.position.x = THREE.MathUtils.lerp(particleSystem.position.x, adminMode ? 0 : handMoveX, 0.12);
-    particleSystem.position.y = THREE.MathUtils.lerp(particleSystem.position.y, adminMode ? 0 : handMoveY, 0.12);
+    particleSystem.position.x = THREE.MathUtils.lerp(particleSystem.position.x, 0, 0.12);
+    particleSystem.position.y = THREE.MathUtils.lerp(particleSystem.position.y, 0, 0.12);
     posAttr.needsUpdate = true;
     renderer.render(scene, camera);
 }
