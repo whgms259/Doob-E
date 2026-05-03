@@ -14,9 +14,9 @@ from datetime import datetime
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QGroupBox, QGridLayout, QScrollArea,
-    QTextEdit, QSplitter,
+    QTextEdit, QSplitter, QSlider,
 )
-from PySide6.QtCore import Qt, QProcess, QTimer
+from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer
 
 # ─── 경로 설정 ───────────────────────────────────────────────────────────────
 _THIS_DIR     = os.path.dirname(os.path.abspath(__file__))
@@ -76,6 +76,64 @@ class CodiCodeLauncher(QMainWindow):
         bar.addWidget(btn_open_folder)
 
         outer.addLayout(bar)
+
+        # 속도 배율 슬라이더 (100~400%)
+        speed_box = QGroupBox("⚙ 속도 배율 (DB 저장 vel × 배율, 100~400%)")
+        speed_box.setStyleSheet(
+            "QGroupBox { font-weight: bold; font-size: 12px;"
+            " border: 2px solid #C0504D; border-radius: 6px; margin-top: 8px; }"
+            "QGroupBox::title { subcontrol-origin: margin; left: 10px;"
+            " padding: 0 6px; color: #C0504D; }")
+        speed_lay = QHBoxLayout(speed_box)
+
+        # 현재값 라벨 (큰 글씨)
+        self.speed_value_lbl = QLabel("100 %")
+        self.speed_value_lbl.setStyleSheet(
+            "font-size: 28px; font-weight: bold; color: #C0504D;"
+            " padding: 4px 12px; min-width: 110px;")
+        self.speed_value_lbl.setAlignment(Qt.AlignCenter)
+        speed_lay.addWidget(self.speed_value_lbl)
+
+        # 가로 슬라이더 (좌우 스크롤)
+        self.speed_dial = QSlider(Qt.Horizontal)
+        self.speed_dial.setMinimum(100)
+        self.speed_dial.setMaximum(400)
+        self.speed_dial.setValue(100)
+        self.speed_dial.setSingleStep(5)
+        self.speed_dial.setPageStep(25)
+        self.speed_dial.setTickInterval(50)
+        self.speed_dial.setTickPosition(QSlider.TicksBelow)
+        self.speed_dial.setMinimumWidth(360)
+        self.speed_dial.setToolTip(
+            "DB 저장된 vel 값에 곱해지는 배율\n"
+            "100% = 기본 속도, 400% = 4배 속도\n"
+            "실행 시 자식 프로세스에 CODI_VEL_MULT 환경변수로 전달됨")
+        self.speed_dial.setStyleSheet(
+            "QSlider::groove:horizontal {"
+            "  height: 10px; background: #E5E7E9; border-radius: 5px; }"
+            "QSlider::sub-page:horizontal {"
+            "  background: #C0504D; border-radius: 5px; }"
+            "QSlider::handle:horizontal {"
+            "  background: #1F4E79; width: 22px; margin: -7px 0;"
+            "  border-radius: 11px; border: 2px solid white; }"
+            "QSlider::handle:horizontal:hover { background: #2874A6; }")
+        self.speed_dial.valueChanged.connect(self._on_speed_dial_changed)
+        speed_lay.addWidget(self.speed_dial, stretch=1)
+
+        # 100/200/400% 빠른 이동 버튼
+        for preset in (100, 200, 300, 400):
+            btn = QPushButton(f"{preset}%")
+            btn.setFixedHeight(28)
+            btn.setFixedWidth(56)
+            btn.setStyleSheet(
+                "QPushButton { background: #ECF0F1; color: #2C3E50;"
+                " font-size: 11px; font-weight: bold; padding: 4px; }"
+                " QPushButton:hover { background: #D6DBDF; }")
+            btn.clicked.connect(
+                lambda chk=False, v=preset: self.speed_dial.setValue(v))
+            speed_lay.addWidget(btn)
+
+        outer.addWidget(speed_box)
 
         # 좌(파일 목록) / 우(로그) 분할
         splitter = QSplitter(Qt.Horizontal)
@@ -262,6 +320,11 @@ class CodiCodeLauncher(QMainWindow):
                 w.setParent(None)
                 w.deleteLater()
 
+    # ── 속도 다이얼 ─────────────────────────────────────────────────────
+    def _on_speed_dial_changed(self, value):
+        """다이얼 값 표시 갱신 (100~200%)."""
+        self.speed_value_lbl.setText(f"{value} %")
+
     # ── 스크립트 실행 ────────────────────────────────────────────────────
     def _run_script(self, fpath):
         # 이미 실행 중이면 무시
@@ -273,6 +336,12 @@ class CodiCodeLauncher(QMainWindow):
         proc = QProcess(self)
         proc.setProcessChannelMode(QProcess.MergedChannels)
         proc.setWorkingDirectory(os.path.dirname(fpath))
+
+        # 속도 배율을 환경변수로 자식에 전달 (codi_code_processN.py 가 읽음)
+        env = QProcessEnvironment.systemEnvironment()
+        mult = self.speed_dial.value() / 100.0   # 100~200 → 1.00~2.00
+        env.insert('CODI_VEL_MULT', f"{mult:.3f}")
+        proc.setProcessEnvironment(env)
 
         proc.readyReadStandardOutput.connect(
             lambda p=proc, fp=fpath: self._on_proc_output(p, fp))
@@ -286,8 +355,11 @@ class CodiCodeLauncher(QMainWindow):
         self._set_running_ui(fpath, True)
 
         ts = datetime.now().strftime("%H:%M:%S")
-        self._append_log(f"\n━━━━━ {ts}  ▶ 실행: {os.path.basename(fpath)} ━━━━━")
-        self._set_status(f"▶ 실행 중: {os.path.basename(fpath)}")
+        pct = self.speed_dial.value()
+        self._append_log(
+            f"\n━━━━━ {ts}  ▶ 실행: {os.path.basename(fpath)}  "
+            f"(속도 {pct}% · CODI_VEL_MULT={mult:.2f}) ━━━━━")
+        self._set_status(f"▶ 실행 중: {os.path.basename(fpath)}  ({pct}%)")
 
         # python3 -u (unbuffered) 로 실시간 출력
         proc.start(sys.executable, ['-u', fpath])

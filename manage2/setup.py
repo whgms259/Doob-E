@@ -43,14 +43,15 @@ setup(
             'manage_view      = manage2._entrypoints:view',
             'manage_view2     = manage2._entrypoints:view2',
             # ── 개별 탭/도구 ────────────────────────────────────────────
-            'manage_controll  = manage2._entrypoints:controll',
+            'manage_rename    = manage2._entrypoints:rename',
+            'manage_controll  = manage2._entrypoints:controll',   # 호환 alias (Manage_rename 으로 매핑)
             'manage_jog       = manage2._entrypoints:jog',
-            'manage_act       = manage2._entrypoints:act',
             'manage_save      = manage2._entrypoints:save',
             'manage_3dview    = manage2._entrypoints:threed',
             'manage_order     = manage2._entrypoints:order',
             # ── 좌표 뷰어 / 시퀀스 런처 ─────────────────────────────────
             'codi123          = manage2._entrypoints:codi123',
+            'codi_all         = manage2._entrypoints:codi_all',
             'codi_launcher    = manage2._entrypoints:codi_launcher',
             # ── 그리퍼 단독 도구 ────────────────────────────────────────
             'gripper_open     = manage2._entrypoints:gripper',

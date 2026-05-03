@@ -1,7 +1,7 @@
 """
 manage_view.py — ManagerUi.py 와 동일한 QTabWidget 방식
 
-실행 시 기본으로 '🎛 자동 공정 제어' (Manage_controll) 가 표시되고,
+실행 시 기본으로 '🎛 공정 이름 수정' (Manage_rename) 가 표시되고,
 상단 탭 버튼을 클릭하면 해당 UI 로 창 내용이 전환됨.
 """
 
@@ -28,9 +28,9 @@ if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
 # ── 모듈 Import ────────────────────────────────────────────────────────────────
-from Manage_controll  import DessertRobotUI
+from Manage_rename    import DessertRobotUI
 from Manage_jog       import RobotJoystickMonitorUI, RobotLiveSubscriber
-from Manage_act       import IntegratedRobotUI
+# Manage_act 제거됨 — '공정 실행 엔진' 탭은 비활성화
 from Manage_save      import RobotTeachingUI
 from Manage2_codi123  import Codi123UI
 
@@ -70,10 +70,10 @@ class ManageViewWindow(QMainWindow):
         self.setCentralWidget(tabs)
 
         # 탭 생성 — 실패 시 에러 라벨로 대체해 전체가 멈추지 않게 함
+        # Manage_act (공정 실행 엔진) 탭은 제외됨
         specs = [
-            ("🎛  자동 공정 제어",   lambda: DessertRobotUI()),
+            ("🎛  공정 이름 수정",   lambda: DessertRobotUI()),
             ("🕹  조이스틱 컨트롤",   lambda: RobotJoystickMonitorUI(dsr_node)),
-            ("⚙   공정 실행 엔진",   lambda: IntegratedRobotUI(dsr_node)),
             ("💾  티칭 / 저장",       lambda: RobotTeachingUI()),
             ("📐  좌표 뷰어 (1·2·3)", lambda: Codi123UI()),
         ]

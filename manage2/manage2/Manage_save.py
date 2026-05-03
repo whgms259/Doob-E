@@ -208,7 +208,14 @@ class RobotTeachingUI(QWidget):
             ("공정 19", "prosess19"), ("공정 20", "prosess20"),
             ("공정 21", "prosess21"), ("공정 22", "prosess22"),
             ("공정 23", "prosess23"), ("공정 24", "prosess24"),
-            ("공정 25", "prosess25"),
+            ("공정 25", "prosess25"), ("공정 26", "prosess26"),
+            ("공정 27", "prosess27"), ("공정 28", "prosess28"),
+            ("공정 29", "prosess29"), ("공정 30", "prosess30"),
+            ("공정 31", "prosess31"), ("공정 32", "prosess32"),
+            ("공정 33", "prosess33"), ("공정 34", "prosess34"),
+            ("공정 35", "prosess35"), ("공정 36", "prosess36"),
+            ("공정 37", "prosess37"), ("공정 38", "prosess38"),
+            ("공정 39", "prosess39"), ("공정 40", "prosess40"),
         ]
 
         proc_group = QGroupBox("🛠 공정별 영구 설정 (Max Step 유지)")
@@ -272,7 +279,7 @@ class RobotTeachingUI(QWidget):
     def apply_process_names_from_db(self, *, log=False):
         """order_config/process_names (list) 를 읽어 \"{name} 저장\" 버튼 라벨을 갱신한다.
         Manage_controll 의 \"공정 이름 저장\" 버튼이 같은 DB 키에 list 로 기록한다.
-        prosess1 ↔ index 0, prosess2 ↔ index 1, … prosess25 ↔ index 24."""
+        prosess1 ↔ index 0, prosess2 ↔ index 1, … prosess40 ↔ index 39."""
         if not hasattr(self, 'order_config_ref') or self.order_config_ref is None:
             return
         try:

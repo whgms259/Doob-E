@@ -164,6 +164,21 @@ class Codi123UI(QWidget):
 
         bar.addStretch(1)
 
+        # 💾 모두 저장 — 편집 중인 모든 행을 한꺼번에 DB 에 저장
+        self.btn_save_all = QPushButton("💾 모두 저장 (0)")
+        self.btn_save_all.setFixedHeight(28)
+        self.btn_save_all.setToolTip(
+            "편집 중인 모든 행 (✏️ 마크된 행) 을 DB 에 일괄 저장합니다.\n"
+            "각 행마다 💾 버튼 누르는 대신 한 번에 처리.")
+        self.btn_save_all.setStyleSheet(
+            "QPushButton { background: #F39C12; color: white; font-weight: bold;"
+            " padding: 4px 10px; }"
+            " QPushButton:hover { background: #E67E22; }"
+            " QPushButton:disabled { background: #BDC3C7; color: #ECF0F1; }")
+        self.btn_save_all.setEnabled(False)
+        self.btn_save_all.clicked.connect(self._save_all_dirty)
+        bar.addWidget(self.btn_save_all)
+
         self.btn_reload = QPushButton("🔄 DB 새로고침 (편집 폐기)")
         self.btn_reload.setFixedHeight(28)
         self.btn_reload.setToolTip(
@@ -224,6 +239,9 @@ class Codi123UI(QWidget):
     def _force_reload(self):
         """🔄 버튼: dirty 무시하고 강제로 DB 다시 읽기."""
         self._dirty.clear()
+        if hasattr(self, 'btn_save_all'):
+            self.btn_save_all.setText("💾 모두 저장 (0)")
+            self.btn_save_all.setEnabled(False)
         self._reload()
 
     def _capture_current_posj(self):
@@ -442,8 +460,6 @@ class Codi123UI(QWidget):
                     grid.addWidget(edit, row_i, c)
                     row_edits[field] = edit
 
-                self._row_widgets[(p_key, idx)] = row_edits
-
                 # 💾 저장 버튼 — 이 행의 현재 입력값을 DB 에 즉시 저장
                 btn_save = QPushButton("💾")
                 btn_save.setFixedHeight(26)
@@ -456,6 +472,14 @@ class Codi123UI(QWidget):
                 btn_save.clicked.connect(
                     lambda chk=False, k=p_key, i=idx: self._on_save_row_clicked(k, i))
                 grid.addWidget(btn_save, row_i, len(FIELDS) + 1)
+
+                # _row_widgets 에 edits + idx_lab + btn_save 모두 저장
+                # → _mark_dirty 가 시각 강조, _restore_row_style 이 복구할 수 있도록
+                self._row_widgets[(p_key, idx)] = {
+                    'edits':    row_edits,
+                    'idx_lab':  idx_lab,
+                    'btn_save': btn_save,
+                }
 
                 # MOVEJ 버튼 — 팝업 없이 즉시 실행, 현재 입력값 사용
                 btn_j = QPushButton("▶ MOVEJ")
@@ -512,24 +536,82 @@ class Codi123UI(QWidget):
         self.status_lbl.setText(msg)
 
     # ── 편집 / 저장 ──────────────────────────────────────────────────────
+    # 숫자로 저장돼야 하는 필드 (DB 원본 타입과 일치시켜 데이터 무결성 유지).
+    # item / grip / wait 는 문자열·정수 혼용 가능 → 자동 추론.
+    _NUMERIC_FIELDS = ("j1", "j2", "j3", "j4", "j5", "j6",
+                       "x", "y", "z", "a", "b", "c", "vel")
+
     def _mark_dirty(self, p_key, idx):
-        """사용자가 셀을 직접 편집했을 때 호출 — 자동갱신 일시중지 트리거."""
+        """사용자가 셀을 직접 편집했을 때 호출 — 자동갱신 일시중지 트리거.
+        + 행 표시(idx_lab) 와 그 행의 💾 버튼을 시각적으로 강조."""
         if not self._dirty.get((p_key, idx)):
             self._dirty[(p_key, idx)] = True
-            self._set_status(
-                f"✏️  편집 중: {p_key}/{idx}  —  💾 저장 또는 🔄 새로고침 으로 해제")
+        # 시각 강조 (이미 표시되어 있어도 idempotent)
+        w = self._row_widgets.get((p_key, idx))
+        if isinstance(w, dict):
+            il = w.get('idx_lab')
+            if il is not None:
+                il.setStyleSheet(
+                    "background: #F5B041; color: #7E5109; font-weight: bold;"
+                    " padding: 3px;")
+                il.setText(f"✏️ {il.text().lstrip('✏️ ').strip()}")
+            bs = w.get('btn_save')
+            if bs is not None:
+                bs.setStyleSheet(
+                    "QPushButton { background: #C0392B; color: white;"
+                    " font-weight: bold; font-size: 11px; }"
+                    " QPushButton:hover { background: #922B21; }")
+        self._update_dirty_counter()
 
-    def _read_row(self, p_key, idx):
+    def _update_dirty_counter(self):
+        """헤더의 '모두 저장 (N)' 카운터를 dirty 개수로 갱신."""
+        n = sum(1 for v in self._dirty.values() if v)
+        if hasattr(self, 'btn_save_all'):
+            self.btn_save_all.setText(f"💾 모두 저장 ({n})")
+            self.btn_save_all.setEnabled(n > 0)
+        if n > 0:
+            self._set_status(
+                f"✏️  편집 중 {n}개 행  —  💾 모두 저장 또는 행별 💾 클릭")
+
+    @classmethod
+    def _coerce_value(cls, field, raw_text):
+        """저장 시 문자열을 적절한 타입으로 변환.
+        - 빈 문자열 → "" (그대로)
+        - 숫자 필드 (j1~j6, x,y,z,a,b,c, vel) → float
+        - 기타 (item, grip, wait) → 가능하면 int, 아니면 string"""
+        s = (raw_text or "").strip()
+        if s == "":
+            return ""
+        if field in cls._NUMERIC_FIELDS:
+            try:
+                return float(s)
+            except Exception:
+                return s   # 숫자 변환 실패 시 원문 유지 (사용자 의도 보존)
+        # item/grip/wait — int 시도 후 실패하면 문자열
+        try:
+            return int(s)
+        except Exception:
+            try:
+                return float(s)
+            except Exception:
+                return s
+
+    def _read_row(self, p_key, idx, coerce=True):
         """현재 행의 QLineEdit 들에서 값을 읽어 dict 로 반환.
-        편집한 값이 우선 반영됨 (cache 의 옛 값이 아님)."""
-        edits = self._row_widgets.get((p_key, idx))
+        coerce=True 면 _coerce_value 로 타입 변환 (저장용),
+        False 면 그대로 문자열 (이동 명령용 — _to_float 가 어차피 처리)."""
+        w = self._row_widgets.get((p_key, idx))
+        edits = w.get('edits') if isinstance(w, dict) else w
         if not edits:
             return {}
-        return {field: w.text() for field, w in edits.items()}
+        if coerce:
+            return {f: self._coerce_value(f, e.text()) for f, e in edits.items()}
+        return {f: e.text() for f, e in edits.items()}
 
     def _on_save_row_clicked(self, p_key, idx):
-        """💾 클릭 — 이 행의 현재 입력값을 factory_operations/{p_key}/{idx} 에 저장."""
-        data = self._read_row(p_key, idx)
+        """💾 클릭 — 이 행의 현재 입력값을 factory_operations/{p_key}/{idx} 에 저장.
+        타입 변환 적용 (숫자 필드는 float 로) — DB 원본 타입과 일치."""
+        data = self._read_row(p_key, idx, coerce=True)
         if not data:
             self._set_status(f"❌ 저장 실패: {p_key}/{idx} 위젯 없음")
             return
@@ -537,16 +619,72 @@ class Codi123UI(QWidget):
         def _run():
             try:
                 self.refs['root'].child(p_key).child(str(idx)).set(data)
-                # 저장 성공 → dirty 해제 + 캐시도 갱신
                 self._dirty[(p_key, idx)] = False
                 if p_key not in self._cached_root:
                     self._cached_root[p_key] = {}
                 self._cached_root[p_key][str(idx)] = data
                 ts = datetime.now().strftime("%H:%M:%S")
                 self._set_status(f"✅ {ts} 저장 완료 — {p_key}/{idx}")
+                # UI 시각 복원
+                QTimer.singleShot(0, lambda: self._restore_row_style(p_key, idx))
+                QTimer.singleShot(0, self._update_dirty_counter)
             except Exception as e:
                 self._set_status(f"❌ 저장 실패 ({p_key}/{idx}): {e}")
         threading.Thread(target=_run, daemon=True).start()
+
+    def _save_all_dirty(self):
+        """💾 모두 저장 — 편집 중인 모든 행을 한꺼번에 DB 에 저장."""
+        targets = [k for k, v in self._dirty.items() if v]
+        if not targets:
+            self._set_status("저장할 편집 사항 없음")
+            return
+        self._set_status(f"💾 일괄 저장 시작 — {len(targets)}개 행…")
+
+        def _run():
+            ok, fail = 0, 0
+            errors = []
+            for p_key, idx in targets:
+                try:
+                    data = self._read_row(p_key, idx, coerce=True)
+                    if not data:
+                        continue
+                    self.refs['root'].child(p_key).child(str(idx)).set(data)
+                    self._dirty[(p_key, idx)] = False
+                    if p_key not in self._cached_root:
+                        self._cached_root[p_key] = {}
+                    self._cached_root[p_key][str(idx)] = data
+                    ok += 1
+                    QTimer.singleShot(0, lambda k=p_key, i=idx: self._restore_row_style(k, i))
+                except Exception as e:
+                    fail += 1
+                    errors.append(f"{p_key}/{idx}: {e}")
+            ts = datetime.now().strftime("%H:%M:%S")
+            if fail:
+                self._set_status(
+                    f"⚠ {ts} 일괄 저장 — 성공 {ok}, 실패 {fail}  ({errors[0] if errors else ''})")
+            else:
+                self._set_status(f"✅ {ts} 일괄 저장 완료 — {ok}개 행")
+            QTimer.singleShot(0, self._update_dirty_counter)
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _restore_row_style(self, p_key, idx):
+        """저장 후 idx_lab / btn_save 의 시각 강조를 원래대로 복구."""
+        w = self._row_widgets.get((p_key, idx))
+        if not isinstance(w, dict):
+            return
+        il = w.get('idx_lab')
+        if il is not None:
+            il.setText(il.text().replace("✏️ ", ""))
+            # 기본 파란 배경 (데이터 있는 행)으로 복원
+            il.setStyleSheet(
+                "background: #D6EAF8; color: #1B4F72; font-weight: bold;"
+                " padding: 3px;")
+        bs = w.get('btn_save')
+        if bs is not None:
+            bs.setStyleSheet(
+                "QPushButton { background: #F39C12; color: white;"
+                " font-weight: bold; font-size: 11px; }"
+                " QPushButton:hover { background: #E67E22; }")
 
     # ── MOVEJ / MOVEL 핸들러 (팝업 없이 즉시 실행) ──────────────────────────
     @staticmethod

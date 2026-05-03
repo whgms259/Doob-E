@@ -2,7 +2,7 @@
 
 process_robot_command_process11.py 를 manage/ 폴더용으로 이식한 파일.
  - 내부 src/ 폴더 (manage/src/) 안의 process{N}_move(_db).py 스크립트를 서브프로세스로 실행
- - 25공정 상태 모니터링 · Max Step 표시 · 팝업으로 진행 스텝/좌표/상태 확인
+ - 40공정 상태 모니터링 · Max Step 표시 · 팝업으로 진행 스텝/좌표/상태 확인
  - 비상정지는 motion/move_stop ROS 서비스 + jog(0,0,0) 보조
 """
 
@@ -34,8 +34,8 @@ from PySide6.QtCore import Qt, Signal, Slot, QTimer
 ROBOT_ID = "dsr01"
 ROBOT_MODEL = "m0609"
 
-# 공정 개수 (prosess1 ~ prosess25)
-NUM_PROCESSES = 25
+# 공정 개수 (prosess1 ~ prosess40)
+NUM_PROCESSES = 40
 
 
 # ── ROS2 joint_states → Firebase robot_live_data ────────────────────────────
@@ -396,7 +396,7 @@ class IntegratedRobotUI(QWidget):
         # 4) 🔥 atomic Firebase update — EMG 해제 + _present=1 동시 적용
         # 다른 _present 도 0 으로 일괄 리셋 (Manage_controll 의 manual button 과 동일 패턴)
         # → 이전 stale 값 정리 + 깨끗한 시작 상태
-        update_payload = {f"prosess{i}_present": 0 for i in range(1, 26)}
+        update_payload = {f"prosess{i}_present": 0 for i in range(1, 41)}
         update_payload[db_key] = 1
         if emg_active:
             update_payload['process_emg_on'] = 0
@@ -568,7 +568,7 @@ class IntegratedRobotUI(QWidget):
 
     # ── UI ────────────────────────────────────────────────────────────────────
     def init_ui(self):
-        self.setWindowTitle("Rokey 로봇 공정 통합 관제 및 제어 (25공정)")
+        self.setWindowTitle("Rokey 로봇 공정 통합 관제 및 제어 (40공정)")
         self.resize(1280, 1020)
         self.setStyleSheet("background-color: #F4F7F9; font-family: 'Malgun Gothic';")
 
@@ -579,7 +579,7 @@ class IntegratedRobotUI(QWidget):
         scroll_layout = QVBoxLayout(content_widget)
 
         # 1. 실시간 모니터링 섹션
-        monitor_group = QGroupBox("📊 실시간 공정 모니터링 (1~25공정)")
+        monitor_group = QGroupBox("📊 실시간 공정 모니터링 (1~40공정)")
         monitor_layout = QVBoxLayout(monitor_group)
         self.total_progress = QProgressBar()
         self.total_progress.setRange(0, NUM_PROCESSES)
@@ -629,6 +629,21 @@ class IntegratedRobotUI(QWidget):
             ("Process 23", "prosess23_present"),
             ("Process 24", "prosess24_present"),
             ("Process 25", "prosess25_present"),
+            ("Process 26", "prosess26_present"),
+            ("Process 27", "prosess27_present"),
+            ("Process 28", "prosess28_present"),
+            ("Process 29", "prosess29_present"),
+            ("Process 30", "prosess30_present"),
+            ("Process 31", "prosess31_present"),
+            ("Process 32", "prosess32_present"),
+            ("Process 33", "prosess33_present"),
+            ("Process 34", "prosess34_present"),
+            ("Process 35", "prosess35_present"),
+            ("Process 36", "prosess36_present"),
+            ("Process 37", "prosess37_present"),
+            ("Process 38", "prosess38_present"),
+            ("Process 39", "prosess39_present"),
+            ("Process 40", "prosess40_present"),
         ]
         for i, (name, _) in enumerate(self.unit_names):
             self.status_table.setItem(i, 0, QTableWidgetItem(name))

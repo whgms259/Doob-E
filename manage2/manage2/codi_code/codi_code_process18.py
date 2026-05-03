@@ -97,13 +97,24 @@ def to_float(v, default=0.0):
 
 
 def step_to_pose_and_vel(step_data):
-    """step dict → ([x,y,z,a,b,c], vel)."""
+    """step dict → ([x,y,z,a,b,c], vel).
+
+    환경변수 CODI_VEL_MULT 가 있으면 vel 에 배율 적용.
+    codi_code1.py 의 속도 슬라이더(100~400%)가 1.00~4.00 값으로 전달됨.
+    안전 범위(0.5~5.0) 밖이면 무시하고 기본 vel 사용.
+    """
     if not isinstance(step_data, dict):
         return None, DEFAULT_VEL
     pose = [to_float(step_data.get(c)) for c in ("x", "y", "z", "a", "b", "c")]
     vel = to_float(step_data.get("vel"), DEFAULT_VEL)
     if vel <= 0:
         vel = DEFAULT_VEL
+    try:
+        mult = float(os.environ.get('CODI_VEL_MULT', '1.0'))
+        if 0.5 <= mult <= 5.0:
+            vel = vel * mult
+    except Exception:
+        pass
     return pose, vel
 
 
@@ -145,6 +156,27 @@ def initialize_robot():
         print(f"⚠ 로봇 모드 전환 실패 (계속 진행): {e}")
 
 
+def get_existing_step_indices(p_key, max_step):
+    """factory_operations/{p_key} 에서 0..max_step-1 중 실제 저장된 db_idx 반환.
+
+    max_step (teaching_config) 와 실제 저장된 데이터 수가 다를 수 있어서
+    실행 직전 검증이 필요. 누락된 step 으로 movel 하면 do_movel 이 RuntimeError 를
+    raise 하여 시퀀스가 중간에 멈춤 — 사전에 걸러내는 편이 안전.
+    """
+    try:
+        raw = db.reference(f'factory_operations/{p_key}').get()
+    except Exception as e:
+        print(f"❌ {p_key} 로드 실패: {e}")
+        return []
+    steps = normalize_steps(raw)
+    existing = []
+    for i in range(max_step):
+        v = steps.get(str(i))
+        if isinstance(v, dict) and any(k in v for k in ("x", "y", "z")):
+            existing.append(i)
+    return existing
+
+
 def run_sequence():
     """메인 시퀀스 — 사양:
         반복(process20 의 step_max 만큼):
@@ -162,7 +194,23 @@ def run_sequence():
         print("❌ prosess20 의 max_step 이 0 — Manage_save 에서 max 를 설정하세요")
         return
 
-    print(f"🚀 반복 횟수 = prosess20.max_step = {p20_max}")
+    # ── DB 사전 검증 ─────────────────────────────────────────────────────
+    # max_step 과 실제 저장 수가 다를 수 있음 (사용자 티칭 누락).
+    # 누락된 step 으로 movel 하면 RuntimeError → 로봇이 중간에 멈춤.
+    existing = get_existing_step_indices('prosess20', p20_max)
+    if not existing:
+        print(f"❌ prosess20 에 저장된 step 이 0 개 — Manage_save 에서 좌표를 먼저 저장하세요")
+        return
+    if len(existing) < p20_max:
+        missing = sorted(set(range(p20_max)) - set(existing))
+        print("=" * 70)
+        print(f"⚠ 경고: prosess20 max_step={p20_max} 인데 실제 저장된 step 은 {len(existing)} 개입니다.")
+        print(f"   ✅ 실행 가능한 step: {[i+1 for i in existing]}")
+        print(f"   ❌ 누락된 step      : {[i+1 for i in missing]}  ← Manage_save 에서 추가 저장 권장")
+        print(f"   → 일단 존재하는 step 만 실행합니다 (반복 횟수는 max_step 그대로 {p20_max} 회)")
+        print("=" * 70)
+
+    print(f"🚀 반복 횟수 = prosess20.max_step = {p20_max}  ·  step 당 movel 수 = {len(existing)}")
     print("=" * 70)
 
     for loop_i in range(1, p20_max + 1):
@@ -171,8 +219,9 @@ def run_sequence():
         # ① process2 의 step1 (= 인덱스 1)
         do_movel(f"[{loop_i}.①] process2 step1", 'prosess2', 1)
 
-        # ② process20 의 step1 ~ step_max 전부
-        for s in range(1, p20_max + 1):
+        # ② process20 의 step — 실제 DB 에 존재하는 것만
+        for db_idx in existing:
+            s = db_idx + 1   # 1-indexed 표시
             do_movel(f"[{loop_i}.②.{s}] process20 step{s}", 'prosess20', s)
 
         # ③ 그리퍼 닫기

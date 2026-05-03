@@ -1,7 +1,8 @@
-"""Manage_controll.py — 자동 공정 제어 단독 창
+"""Manage_rename.py — 공정 이름 수정 / 자동 공정 제어 단독 창
+(이전 파일명: Manage_controll.py — 2026-05-03 이름 변경)
 
 ManagerUi_process11.py 의 DessertRobotUI 를 그대로 분리한 독립 실행 파일.
- - 25공정 순서/횟수/시작위치 설정, 공정 이름 편집, 수동/자동 모드 전환
+ - 40공정 순서/횟수/시작위치 설정, 공정 이름 편집, 수동/자동 모드 전환
  - 비상정지·에러리셋은 motion/move_stop / system/set_robot_mode ROS 서비스 사용
 """
 
@@ -77,7 +78,7 @@ class DessertRobotUI(QWidget):
     _STYLE_EMG     = ("background-color: #FF5722; color: white; font-weight: bold;"
                       " border: 2px solid #B71C1C;")
 
-    # 25개 공정 정의 (name, key, pres_key) — STEPS[n-1] 로 1-based 접근
+    # 40개 공정 정의 (name, key, pres_key) — STEPS[n-1] 로 1-based 접근
     STEPS = [
         ("얼음 퍼기",   "prosess1",  "prosess1_present"),
         ("컵에 붓기 1", "prosess2",  "prosess2_present"),
@@ -104,6 +105,21 @@ class DessertRobotUI(QWidget):
         ("공정 23",     "prosess23", "prosess23_present"),
         ("공정 24",     "prosess24", "prosess24_present"),
         ("공정 25",     "prosess25", "prosess25_present"),
+        ("공정 26",     "prosess26", "prosess26_present"),
+        ("공정 27",     "prosess27", "prosess27_present"),
+        ("공정 28",     "prosess28", "prosess28_present"),
+        ("공정 29",     "prosess29", "prosess29_present"),
+        ("공정 30",     "prosess30", "prosess30_present"),
+        ("공정 31",     "prosess31", "prosess31_present"),
+        ("공정 32",     "prosess32", "prosess32_present"),
+        ("공정 33",     "prosess33", "prosess33_present"),
+        ("공정 34",     "prosess34", "prosess34_present"),
+        ("공정 35",     "prosess35", "prosess35_present"),
+        ("공정 36",     "prosess36", "prosess36_present"),
+        ("공정 37",     "prosess37", "prosess37_present"),
+        ("공정 38",     "prosess38", "prosess38_present"),
+        ("공정 39",     "prosess39", "prosess39_present"),
+        ("공정 40",     "prosess40", "prosess40_present"),
     ]
 
     def __init__(self):
@@ -137,7 +153,7 @@ class DessertRobotUI(QWidget):
 
     # ── 헬퍼 ──────────────────────────────────────────────────────────────────
     def _reset_pres_update(self):
-        return {f"prosess{i}_present": 0 for i in range(1, 26)}
+        return {f"prosess{i}_present": 0 for i in range(1, 41)}
 
     def _async_update(self, ref, data):
         def _run():
@@ -330,7 +346,7 @@ class DessertRobotUI(QWidget):
 
         # 3. 개별 공정 상태
         process_group  = QGroupBox(
-            "3. 개별 공정 상태 (prosess1 ~ prosess25) — 수동 모드에서 클릭으로 실행")
+            "3. 개별 공정 상태 (prosess1 ~ prosess40) — 수동 모드에서 클릭으로 실행")
         process_layout = QGridLayout()
         self.buttons = {}
         for i, (name, key, _) in enumerate(self.steps):

@@ -17,3 +17,7 @@ __pycache__/
 **/*credential*.json
 .env
 *.key
+
+# 사용자 백업 zip / 오피스 lock 파일
+*.zip
+.~lock.*#
