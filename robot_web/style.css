@@ -57,8 +57,96 @@ input[type="color"] {
 }
 
 #status {
-    position: absolute; bottom: 20px; left: 20px; color: rgba(255,255,255,0.5);
+    position: absolute; bottom: 164px; left: 20px; color: rgba(255,255,255,0.5);
     font-size: 12px; pointer-events: none;
+}
+
+#hoverZone {
+    position: fixed;
+    left: 22px;
+    bottom: 22px;
+    width: 178px;
+    min-height: 96px;
+    display: grid;
+    align-content: center;
+    gap: 8px;
+    padding: 16px;
+    color: rgba(235, 243, 255, 0.9);
+    border: 1px solid rgba(120, 150, 255, 0.34);
+    border-radius: 14px;
+    background: rgba(9, 15, 28, 0.72);
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    backdrop-filter: blur(16px);
+    z-index: 120;
+    pointer-events: none;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease, background 0.2s ease;
+}
+
+#hoverZone.arming {
+    border-color: rgba(160, 184, 255, 0.86);
+    transform: translateY(-2px);
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.38), 0 0 30px rgba(120, 150, 255, 0.24);
+}
+
+body.hover-mode #hoverZone {
+    border-color: rgba(190, 205, 255, 0.88);
+    background: rgba(16, 26, 54, 0.82);
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.38), 0 0 34px rgba(120, 150, 255, 0.32);
+}
+
+.hover-zone-label {
+    font-size: 14px;
+    font-weight: 800;
+    letter-spacing: 0;
+}
+
+.hover-zone-state {
+    min-height: 18px;
+    color: rgba(235, 243, 255, 0.62);
+    font-size: 12px;
+}
+
+.hover-zone-progress {
+    height: 5px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.13);
+}
+
+#hoverZoneProgress {
+    width: 0%;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #78a0ff, #f7fbff);
+    box-shadow: 0 0 16px rgba(120, 150, 255, 0.48);
+    transition: width 0.08s linear;
+}
+
+#hoverModeNotice {
+    position: fixed;
+    left: 50%;
+    bottom: 34px;
+    min-width: 260px;
+    max-width: min(420px, calc(100vw - 40px));
+    padding: 13px 18px;
+    color: #f8fbff;
+    font-size: 14px;
+    font-weight: 800;
+    text-align: center;
+    border: 1px solid rgba(165, 185, 255, 0.46);
+    border-radius: 999px;
+    background: rgba(10, 18, 36, 0.84);
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.38), 0 0 28px rgba(120, 150, 255, 0.26);
+    opacity: 0;
+    pointer-events: none;
+    transform: translate(-50%, 18px);
+    transition: opacity 0.22s ease, transform 0.22s ease;
+    z-index: 160;
+}
+
+#hoverModeNotice.visible {
+    opacity: 1;
+    transform: translate(-50%, 0);
 }
 
 #handCursor {
@@ -300,7 +388,7 @@ body.admin-mode canvas {
 
 body.voice-awake canvas {
     opacity: 1;
-    filter: drop-shadow(0 0 18px rgba(255, 204, 102, 0.42));
+    filter: drop-shadow(0 0 18px rgba(120, 150, 255, 0.42));
 }
 
 body.admin-mode.voice-awake canvas {
@@ -312,9 +400,9 @@ body.admin-mode.voice-awake canvas {
 }
 
 body.voice-awake .voice-pill {
-    border-color: rgba(255, 204, 102, 0.72);
-    box-shadow: 0 0 20px rgba(255, 204, 102, 0.2);
-    color: #ffdf9a;
+    border-color: rgba(120, 150, 255, 0.72);
+    box-shadow: 0 0 20px rgba(120, 150, 255, 0.2);
+    color: #dce5ff;
 }
 
 body.admin-mode #ui {

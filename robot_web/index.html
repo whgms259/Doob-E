@@ -17,7 +17,7 @@
     </div>
     <div class="color-picker">
         <span>Particle Color:</span>
-        <input type="color" id="colorInput" value="#00ffff" onchange="updateColor(this.value)">
+        <input type="color" id="colorInput" value="#1e4bff" onchange="updateColor(this.value)">
     </div>
 </div>
 
@@ -103,6 +103,14 @@
 </div>
 
 <div id="status">Waiting for camera... Move hands to expand/scale</div>
+<div id="hoverZone" aria-hidden="true">
+    <div class="hover-zone-label">Hover Zone</div>
+    <div class="hover-zone-state" id="hoverZoneState">Standby</div>
+    <div class="hover-zone-progress">
+        <div id="hoverZoneProgress"></div>
+    </div>
+</div>
+<div id="hoverModeNotice" aria-live="polite"></div>
 <div id="handCursor" aria-hidden="true">
     <div id="handCursorProgress"></div>
 </div>
@@ -112,6 +120,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
 
-<script src="./app.js?v=20260430-hand-debug"></script>
+<script src="./app.js?v=20260503-hover-zone"></script>
 </body>
 </html>

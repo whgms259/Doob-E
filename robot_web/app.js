@@ -8,16 +8,19 @@ const ACTIVE_HAND_TIMEOUT_MS = 3000;
 const ACTIVE_HAND_MATCH_THRESHOLD = 0.26;
 const DWELL_CLICK_MS = 800; //한국인의 빨리빨리가 필요하다면 더 줄이세요~~
 const DWELL_COOLDOWN_MS = 900;
-const FIREWORK_RADIUS = 1.85;
-const MOBIUS_RADIUS = 2.15;
-const MOBIUS_HEIGHT = 0.78;
-const MOBIUS_WIDTH = 0.58;
 const WAKE_LISTENING_MS = 5000;
 const DEFAULT_MORPH_SPEED = 0.1;
-const WAKE_MORPH_SPEED = 0.018;
-const MOBIUS_FLOW_SPEED = 0.42;
+const SPHERE_SHELL_RADIUS = 1.52;
+const SPHERE_SHELL_THICKNESS = 0.16;
+const WAKE_SHELL_RADIUS = 1.58;
+const WAKE_SHELL_WOBBLE = 0.24;
+const BASE_PARTICLE_COLOR = "#1e4bff";
+const HOVER_PARTICLE_COLOR = "#7896ff";
+const HOVER_ZONE_DWELL_MS = 2000;
+const HOVER_ZONE_COOLDOWN_MS = 900;
+const HOVER_MODE_RAMP_MS = 850;
 let currentTemplate = 'fireworks';
-let targetColor = new THREE.Color(0x00ffff);
+let targetColor = new THREE.Color(BASE_PARTICLE_COLOR);
 let handExpansion = 1.0; // Controlled by hand tension
 let handScale = 1.0;     // Controlled by hand distance/closing
 let handMoveX = 0.0;     // Controlled by palm movement
@@ -25,7 +28,14 @@ let handMoveY = 0.0;
 let wakePulseUntil = 0;
 let wakeRestoreTimer = null;
 let lastWakeEventId = 0;
+let hasReceivedInitialStatus = false;
 let morphSpeed = DEFAULT_MORPH_SPEED;
+let hoverModeActive = false;
+let hoverModeActivatedAt = 0;
+let hoverZoneArmedAt = 0;
+let hoverZoneNeedsExit = false;
+let lastHoverZoneToggleAt = 0;
+let hoverNoticeTimer = null;
 let adminMode = false;
 let handTrackingStarted = false;
 let handTrackingStarting = false;
@@ -225,6 +235,8 @@ function normalizeRobotStatus(rawRobot) {
         timestamp: rawRobot?.timestamp || new Date().toISOString(),
         state: rawRobot?.state || rawRobot?.robot_state || "idle",
         current_target_id: rawRobot?.current_target_id || rawRobot?.target_id || null,
+        target: rawRobot?.target || null,
+        target_pose_preview: rawRobot?.target_pose_preview || null,
         task_progress: {
             current: Number.isFinite(progress.current) ? progress.current : 0,
             total: Number.isFinite(progress.total) ? progress.total : 0
@@ -257,11 +269,15 @@ function normalizeAppState(rawState) {
 function applyAppState(nextState) {
     const normalizedState = normalizeAppState(nextState);
     const wakeEventId = normalizedState.voice.event_id;
-    if (wakeEventId && wakeEventId !== lastWakeEventId) {
-        lastWakeEventId = wakeEventId;
-        onWakeWordDetected(normalizedState.voice);
-    }
+    const shouldTriggerWake =
+        hasReceivedInitialStatus &&
+        wakeEventId &&
+        wakeEventId !== lastWakeEventId;
+
+    lastWakeEventId = wakeEventId || 0;
+    hasReceivedInitialStatus = true;
     appState = normalizedState;
+    if (shouldTriggerWake) onWakeWordDetected(normalizedState.voice);
     if (adminMode) renderAdminHud();
 }
 
@@ -353,16 +369,24 @@ function setTemplate(name) {
                 z = r * Math.sin(t);
             }
         } else if (name === 'fireworks') {
-            const r = Math.random() * FIREWORK_RADIUS;
-            x = r * Math.sin(u) * Math.cos(t);
-            y = r * Math.sin(u) * Math.sin(t);
-            z = r * Math.cos(u);
-        } else if (name === 'mobius') {
-            const strip = (Math.random() - 0.5) * MOBIUS_WIDTH;
-            const point = getMobiusPoint(t, strip);
-            x = point.x;
-            y = point.y;
-            z = point.z;
+            const capBias = Math.random();
+            const pole = Math.random() < 0.5 ? 1 : -1;
+            const cosPhi = capBias < 0.26
+                ? pole * (0.72 + Math.random() * 0.26)
+                : Math.random() * 2 - 1;
+            const phi = Math.acos(THREE.MathUtils.clamp(cosPhi, -1, 1));
+            const r = SPHERE_SHELL_RADIUS + (Math.random() - 0.5) * SPHERE_SHELL_THICKNESS;
+            x = r * Math.sin(phi) * Math.cos(t);
+            y = r * Math.cos(phi) * 0.92;
+            z = r * Math.sin(phi) * Math.sin(t) * 0.82;
+        } else if (name === 'wake_activated') {
+            const cosPhi = Math.random() * 2 - 1;
+            const phi = Math.acos(cosPhi);
+            const folds = Math.sin(t * 4.0 + cosPhi * 5.2) * 0.12 + Math.sin(t * 9.0 - cosPhi * 3.4) * 0.06;
+            const r = WAKE_SHELL_RADIUS + folds + (Math.random() - 0.5) * 0.12;
+            x = r * Math.sin(phi) * Math.cos(t);
+            y = r * Math.cos(phi) * 0.9;
+            z = r * Math.sin(phi) * Math.sin(t) * 0.72;
         } else if (name === 'hud') {
             const lane = i % 7;
             const p = Math.random();
@@ -404,44 +428,23 @@ function setTemplate(name) {
 function updateColor(hex) {
     targetColor.set(hex);
     material.color.copy(targetColor);
+    const colorInput = document.getElementById("colorInput");
+    if (colorInput && colorInput.value !== hex) colorInput.value = hex;
 }
 
-function getBrightenedColor(hex) {
-    const color = new THREE.Color(hex || "#00ffff");
-    const hsl = {};
-    color.getHSL(hsl);
-    color.setHSL(hsl.h, Math.min(1, hsl.s * 1.18), Math.min(0.78, hsl.l * 1.6 + 0.18));
-    return `#${color.getHexString()}`;
-}
-
-function getMobiusPoint(t, strip) {
-    const centerX = MOBIUS_RADIUS * Math.sin(t);
-    const centerY = MOBIUS_HEIGHT * Math.sin(t) * Math.cos(t);
-    const tangentX = MOBIUS_RADIUS * Math.cos(t);
-    const tangentY = MOBIUS_HEIGHT * Math.cos(2 * t);
-    const normalLength = Math.max(0.001, Math.sqrt(tangentX * tangentX + tangentY * tangentY));
-    const normalX = -tangentY / normalLength;
-    const normalY = tangentX / normalLength;
-    const twist = Math.cos(t / 2);
-    return {
-        x: centerX + strip * normalX * twist,
-        y: centerY + strip * normalY * twist * 0.72,
-        z: strip * Math.sin(t / 2) + Math.cos(t) * 0.16
-    };
+function getCurrentModeColor() {
+    return hoverModeActive ? HOVER_PARTICLE_COLOR : BASE_PARTICLE_COLOR;
 }
 
 function onWakeWordDetected(voiceEvent = {}) {
-    const colorInput = document.getElementById("colorInput");
-    const previousColor = colorInput?.value || "#00ffff";
     const voiceStatus = document.getElementById("voiceStatus");
     if (voiceStatus) voiceStatus.textContent = "listening";
     document.body.classList.add("voice-awake");
-    updateColor(getBrightenedColor(previousColor));
     wakePulseUntil = performance.now() + WAKE_LISTENING_MS;
     handExpansion = 1.0;
     handScale = 1.0;
-    morphSpeed = WAKE_MORPH_SPEED;
-    setTemplate("mobius");
+    updateColor(getCurrentModeColor());
+    setTemplate("wake_activated");
     particleSystem.visible = true;
 
     if (wakeRestoreTimer) window.clearTimeout(wakeRestoreTimer);
@@ -450,11 +453,8 @@ function onWakeWordDetected(voiceEvent = {}) {
         wakeRestoreTimer = null;
         if (adminMode) particleSystem.visible = false;
         if (voiceStatus) voiceStatus.textContent = voiceEvent.state === "detected" ? "heard" : "idle";
-        updateColor(previousColor);
+        updateColor(getCurrentModeColor());
         setTemplate("fireworks");
-        window.setTimeout(() => {
-            morphSpeed = DEFAULT_MORPH_SPEED;
-        }, 1800);
         window.setTimeout(() => {
             if (voiceStatus && voiceStatus.textContent === "heard") voiceStatus.textContent = "idle";
         }, 900);
@@ -482,6 +482,9 @@ function getDestination(object, command) {
 }
 
 function getCurrentObject() {
+    if (appState.robot.state === "target_locked" && appState.robot.target) {
+        return appState.robot.target;
+    }
     return appState.vision.objects.find(object => object.id === appState.robot.current_target_id);
 }
 
@@ -493,8 +496,9 @@ function getProgressPercent() {
 
 function summarizeRemainingObjects() {
     return appState.vision.objects.reduce((summary, object) => {
-        if (!appState.command.targets.includes(object.category)) return summary;
-        summary[object.category] = (summary[object.category] || 0) + 1;
+        const category = object.category || "unknown";
+        if (summary[category] == null) summary[category] = 0;
+        summary[category] += 1;
         summary.total += 1;
         return summary;
     }, { bolt: 0, nut: 0, tool: 0, total: 0 });
@@ -507,7 +511,21 @@ function formatObjectLabel(object) {
 }
 
 function formatCoordinates(coordinates) {
+    if (!coordinates) return "-";
     return `x ${coordinates.x}, y ${coordinates.y}, z ${coordinates.z}`;
+}
+
+function formatPixel(pixel) {
+    if (!pixel) return "-";
+    return `x ${pixel.x}, y ${pixel.y}`;
+}
+
+function formatDepth(depthMm) {
+    return Number.isFinite(Number(depthMm)) ? `${Number(depthMm).toFixed(1)} mm` : "-";
+}
+
+function formatOptionalError(error) {
+    return error ? String(error) : "-";
 }
 
 function formatConfidence(confidence) {
@@ -613,6 +631,7 @@ function renderAdminHud() {
     syncVoiceStatus();
 
     if (currentObject) {
+        const preview = appState.robot.target_pose_preview;
         document.getElementById("currentObjectTitle").textContent = formatObjectLabel(currentObject);
         document.getElementById("currentObjectDetails").innerHTML = `
             <dt>ID</dt><dd>${currentObject.id}</dd>
@@ -621,6 +640,16 @@ function renderAdminHud() {
             <dt>Shape</dt><dd>${currentObject.shape || "-"}</dd>
             <dt>Destination</dt><dd>${destination || "unassigned"}</dd>
             <dt>Coordinate</dt><dd>${formatCoordinates(currentObject.coordinates)}</dd>
+            ${preview ? `
+                <dt>Preview</dt><dd>${preview.source || "camera"}</dd>
+                <dt>Camera XYZ</dt><dd>${formatCoordinates(preview.camera_coordinates)}</dd>
+                <dt>Pixel</dt><dd>${formatPixel(preview.pixel)}</dd>
+                <dt>Depth</dt><dd>${formatDepth(preview.depth_mm)}</dd>
+                <dt>Robot Base XYZ</dt><dd>${formatCoordinates(preview.robot_base_coordinates)}</dd>
+                <dt>Approach Pose</dt><dd>${Array.isArray(preview.approach_pose) ? preview.approach_pose.map((value) => Number(value).toFixed(2)).join(", ") : "-"}</dd>
+                <dt>Pick Pose</dt><dd>${Array.isArray(preview.pick_pose) ? preview.pick_pose.map((value) => Number(value).toFixed(2)).join(", ") : "-"}</dd>
+                ${preview.robot_base_error ? `<dt>Base Error</dt><dd>${escapeHtml(formatOptionalError(preview.robot_base_error))}</dd>` : ""}
+            ` : ""}
         `;
     } else {
         document.getElementById("currentObjectTitle").textContent = "None";
@@ -765,12 +794,15 @@ function updateActiveHandStatus() {
     if (statusElement) statusElement.textContent = activeHandStatus;
 }
 
-function resetDwellClick() {
+function resetDwellClick(options = {}) {
+    const { hideCursor = true, resetZone = true } = options;
     hoverTarget = null;
     hoverStartedAt = 0;
+    if (resetZone) resetHoverZone();
     const cursor = document.getElementById("handCursor");
     if (cursor) {
-        cursor.classList.remove("visible", "dwelling");
+        cursor.classList.remove("dwelling");
+        if (hideCursor) cursor.classList.remove("visible");
         cursor.style.setProperty("--dwell-progress", "0%");
     }
 }
@@ -779,11 +811,115 @@ function updateHandCursor(indexTip) {
     const cursor = document.getElementById("handCursor");
     if (!cursor) return;
 
-    const x = (1 - indexTip.x) * window.innerWidth;
-    const y = indexTip.y * window.innerHeight;
+    const { x, y } = getHandCursorPoint(indexTip);
     cursor.style.left = `${x}px`;
     cursor.style.top = `${y}px`;
     cursor.classList.add("visible");
+}
+
+function getHandCursorPoint(indexTip) {
+    return {
+        x: (1 - indexTip.x) * window.innerWidth,
+        y: indexTip.y * window.innerHeight
+    };
+}
+
+function setHoverZoneProgress(progress) {
+    const hoverZone = document.getElementById("hoverZone");
+    const progressBar = document.getElementById("hoverZoneProgress");
+    const state = document.getElementById("hoverZoneState");
+    const normalized = Math.max(0, Math.min(100, progress));
+
+    if (hoverZone) hoverZone.classList.toggle("arming", normalized > 0 && normalized < 100);
+    if (progressBar) progressBar.style.width = `${normalized}%`;
+    if (state && normalized === 0) state.textContent = hoverModeActive ? "Active" : "Standby";
+}
+
+function showHoverModeNotice(message) {
+    const notice = document.getElementById("hoverModeNotice");
+    if (!notice) return;
+
+    notice.textContent = message;
+    notice.classList.add("visible");
+    if (hoverNoticeTimer) window.clearTimeout(hoverNoticeTimer);
+    hoverNoticeTimer = window.setTimeout(() => {
+        notice.classList.remove("visible");
+        hoverNoticeTimer = null;
+    }, 1600);
+}
+
+function setHoverMode(active) {
+    hoverModeActive = active;
+    hoverModeActivatedAt = active ? performance.now() : 0;
+    document.body.classList.toggle("hover-mode", hoverModeActive);
+    updateColor(getCurrentModeColor());
+    setHoverZoneProgress(0);
+    showHoverModeNotice(hoverModeActive ? "Hover Mode Activated" : "Hover Mode Deactivated");
+}
+
+function resetHoverZone() {
+    hoverZoneArmedAt = 0;
+    hoverZoneNeedsExit = false;
+    setHoverZoneProgress(0);
+}
+
+function updateHoverZone(indexTip) {
+    const hoverZone = document.getElementById("hoverZone");
+    if (!hoverZone) return;
+
+    const { x, y } = getHandCursorPoint(indexTip);
+    const rect = hoverZone.getBoundingClientRect();
+    const inZone = x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    const now = performance.now();
+
+    if (!inZone) {
+        hoverZoneNeedsExit = false;
+        resetHoverZone();
+        return;
+    }
+
+    if (hoverZoneNeedsExit) {
+        setHoverZoneProgress(0);
+        return;
+    }
+
+    if (!hoverZoneArmedAt || now - lastHoverZoneToggleAt < HOVER_ZONE_COOLDOWN_MS) {
+        hoverZoneArmedAt = now;
+    }
+
+    const elapsed = now - hoverZoneArmedAt;
+    const progress = Math.min(100, (elapsed / HOVER_ZONE_DWELL_MS) * 100);
+    setHoverZoneProgress(progress);
+
+    const state = document.getElementById("hoverZoneState");
+    if (state) state.textContent = hoverModeActive ? "Hold to deactivate" : "Hold to activate";
+
+    if (elapsed >= HOVER_ZONE_DWELL_MS && now - lastHoverZoneToggleAt >= HOVER_ZONE_COOLDOWN_MS) {
+        lastHoverZoneToggleAt = now;
+        hoverZoneArmedAt = now;
+        hoverZoneNeedsExit = true;
+        setHoverMode(!hoverModeActive);
+    }
+}
+
+function isPointInsideElement(x, y, element) {
+    if (!element) return false;
+    const rect = element.getBoundingClientRect();
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
+
+function isHandOverControlSurface(indexTip) {
+    const { x, y } = getHandCursorPoint(indexTip);
+    const cursor = document.getElementById("handCursor");
+    const previousVisibility = cursor ? cursor.style.visibility : "";
+    if (cursor) cursor.style.visibility = "hidden";
+    const element = document.elementFromPoint(x, y);
+    if (cursor) cursor.style.visibility = previousVisibility;
+
+    return Boolean(
+        element?.closest("#ui, button, [data-dwell-click]") ||
+        isPointInsideElement(x, y, document.getElementById("hoverZone"))
+    );
 }
 
 function getDwellTarget(x, y) {
@@ -796,11 +932,8 @@ function getDwellTarget(x, y) {
 }
 
 function updateDwellClick(indexTip) {
-    updateHandCursor(indexTip);
-
     const cursor = document.getElementById("handCursor");
-    const x = (1 - indexTip.x) * window.innerWidth;
-    const y = indexTip.y * window.innerHeight;
+    const { x, y } = getHandCursorPoint(indexTip);
     const target = getDwellTarget(x, y);
     const now = performance.now();
 
@@ -1039,6 +1172,19 @@ hands.onResults((results) => {
         const landmarks = activeSelection.landmarks;
         const wrist = landmarks[0];
         const indexTip = landmarks[8];
+        updateHandCursor(indexTip);
+        updateHoverZone(indexTip);
+
+        if (!hoverModeActive) {
+            document.getElementById('status').innerText = `Hand detected. Hover mode is standby. ${activeHandStatus}`;
+            resetDwellClick({ hideCursor: false, resetZone: false });
+            handExpansion = THREE.MathUtils.lerp(handExpansion, 1.0, 0.05);
+            handScale = THREE.MathUtils.lerp(handScale, 1.0, 0.05);
+            handMoveX = THREE.MathUtils.lerp(handMoveX, 0.0, 0.05);
+            handMoveY = THREE.MathUtils.lerp(handMoveY, 0.0, 0.05);
+            return;
+        }
+
         const dist = Math.sqrt(
             Math.pow(indexTip.x - wrist.x, 2) +
             Math.pow(indexTip.y - wrist.y, 2)
@@ -1051,10 +1197,21 @@ hands.onResults((results) => {
         const palmCenter = getPalmCenter(landmarks);
         updateDwellClick(indexTip);
 
-        handExpansion = THREE.MathUtils.lerp(handExpansion, Math.max(0.5, (dist - 0.1) * 10), 0.2);
-        handScale = THREE.MathUtils.lerp(handScale, Math.max(0.2, pinchDist * 5), 0.2);
-        handMoveX = THREE.MathUtils.lerp(handMoveX, (0.5 - palmCenter.x) * 6, 0.25);
-        handMoveY = THREE.MathUtils.lerp(handMoveY, (0.5 - palmCenter.y) * 4, 0.25);
+        if (isHandOverControlSurface(indexTip)) {
+            document.getElementById('status').innerText = `Hover mode active. UI control locked. ${activeHandStatus}`;
+            return;
+        }
+
+        const controlBlend = Math.min(1, Math.max(0, (performance.now() - hoverModeActivatedAt) / HOVER_MODE_RAMP_MS));
+        const targetExpansion = THREE.MathUtils.lerp(1.0, Math.max(0.5, (dist - 0.1) * 10), controlBlend);
+        const targetScale = THREE.MathUtils.lerp(1.0, Math.max(0.2, pinchDist * 5), controlBlend);
+        const targetMoveX = THREE.MathUtils.lerp(0.0, (0.5 - palmCenter.x) * 6, controlBlend);
+        const targetMoveY = THREE.MathUtils.lerp(0.0, (0.5 - palmCenter.y) * 4, controlBlend);
+
+        handExpansion = THREE.MathUtils.lerp(handExpansion, targetExpansion, 0.12);
+        handScale = THREE.MathUtils.lerp(handScale, targetScale, 0.12);
+        handMoveX = THREE.MathUtils.lerp(handMoveX, targetMoveX, 0.16);
+        handMoveY = THREE.MathUtils.lerp(handMoveY, targetMoveY, 0.16);
     } else {
         document.getElementById('status').innerText = `No active hand input. ${activeHandStatus}`;
         resetDwellClick();
@@ -1109,6 +1266,8 @@ window.setInterval(pollStatusOnce, STATUS_POLL_INTERVAL_MS);
 
 // --- Animation Loop ---
 setTemplate('fireworks');
+updateColor(BASE_PARTICLE_COLOR);
+setHoverZoneProgress(0);
 
 if (AUTO_ADMIN_MODE) {
     window.setTimeout(() => {
@@ -1135,23 +1294,31 @@ function animate() {
         let targetY = originalPositions[i3 + 1] * visualExpansion * visualScale + noise;
         let targetZ = originalPositions[i3 + 2] * visualExpansion * visualScale;
 
-        if (currentTemplate === "mobius") {
-            const baseT = ((i * 0.61803398875) % 1) * Math.PI * 2;
-            const stripSeed = ((i * 37) % 1000) / 999 - 0.5;
-            const point = getMobiusPoint(baseT + time * MOBIUS_FLOW_SPEED, stripSeed * MOBIUS_WIDTH);
-            targetX = point.x * visualExpansion * visualScale;
-            targetY = point.y * visualExpansion * visualScale;
-            targetZ = point.z * visualExpansion * visualScale;
+        if (currentTemplate === "wake_activated") {
+            const seed = (i * 0.61803398875) % 1;
+            const angle = seed * Math.PI * 2;
+            const verticalSeed = ((i * 73) % 1000) / 999;
+            const cosPhi = verticalSeed * 2 - 1;
+            const phi = Math.acos(THREE.MathUtils.clamp(cosPhi, -1, 1));
+            const edgeSeed = ((i * 37) % 1000) / 999 - 0.5;
+            const fold =
+                Math.sin(angle * 4.0 + cosPhi * 5.0 + time * 2.3) * WAKE_SHELL_WOBBLE +
+                Math.sin(angle * 9.0 - cosPhi * 3.2 - time * 3.6) * WAKE_SHELL_WOBBLE * 0.45;
+            const membrane = Math.sin(time * 8.0 + i * 0.031) * 0.035;
+            const shellRadius = WAKE_SHELL_RADIUS + fold + edgeSeed * 0.16 + membrane;
+            targetX = shellRadius * Math.sin(phi) * Math.cos(angle) * visualExpansion * visualScale;
+            targetY = shellRadius * Math.cos(phi) * 0.9 * visualExpansion * visualScale;
+            targetZ = shellRadius * Math.sin(phi) * Math.sin(angle) * 0.72 * visualScale;
         }
-        
+
         posAttr.array[i3] = THREE.MathUtils.lerp(posAttr.array[i3], targetX, morphSpeed);
         posAttr.array[i3+1] = THREE.MathUtils.lerp(posAttr.array[i3+1], targetY, morphSpeed);
         posAttr.array[i3+2] = THREE.MathUtils.lerp(posAttr.array[i3+2], targetZ, morphSpeed);
     }
 
     const wakeActive = performance.now() < wakePulseUntil;
-    particleSystem.rotation.y += wakeActive ? 0.0004 : 0.002;
-    particleSystem.rotation.x = THREE.MathUtils.lerp(particleSystem.rotation.x, wakeActive ? 0.12 : 0, 0.05);
+    particleSystem.rotation.y += hoverModeActive ? 0.0014 : 0.002;
+    particleSystem.rotation.x = THREE.MathUtils.lerp(particleSystem.rotation.x, 0, 0.05);
     material.opacity = wakeActive ? 0.96 : 0.8;
     material.size = wakeActive ? 0.028 : 0.02;
     particleSystem.position.x = THREE.MathUtils.lerp(particleSystem.position.x, adminMode ? 0 : handMoveX, 0.12);

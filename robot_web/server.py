@@ -31,6 +31,10 @@ STT_DEVICE = int(os.environ.get("ROBOT_STT_DEVICE", str(WAKE_WORD_DEVICE)))
 STT_SAMPLE_RATE = int(os.environ.get("ROBOT_STT_SAMPLE_RATE", "16000"))
 SUNGYU_STT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Doob-E-sungyu", "stt", "stt"))
 STT_ENV_FILE = os.environ.get("ROBOT_STT_ENV_FILE", os.path.join(SUNGYU_STT_DIR, ".env"))
+GRIPPER_TO_CAMERA_PATH = os.environ.get(
+    "ROBOT_GRIPPER_TO_CAMERA",
+    "/home/rokey/corecode/Calibration_Tutorial/T_gripper2camera.npy",
+)
 YOLO_CLASSES = ["red bolt", "blue bolt", "green bolt", "yellow bolt"]
 YOLO_CLASS_COLORS = {
     "red bolt": (0, 0, 255),
@@ -38,9 +42,24 @@ YOLO_CLASS_COLORS = {
     "green bolt": (0, 255, 0),
     "yellow bolt": (0, 255, 255),
 }
+COLOR_ALIASES = {
+    "red": ["red", "빨간", "빨강", "빨간색", "붉은"],
+    "blue": ["blue", "파란", "파랑", "파란색"],
+    "green": ["green", "초록", "초록색", "녹색"],
+    "yellow": ["yellow", "노란", "노랑", "노란색"],
+}
+CATEGORY_ALIASES = {
+    "bolt": ["bolt", "볼트"],
+    "nut": ["nut", "너트"],
+    "tool": ["tool", "공구", "도구"],
+}
+PICK_KEYWORDS = ["pick", "grab", "잡", "집", "들어", "가져"]
 
 STATE_LOCK = threading.Lock()
 FRAME_LOCK = threading.Lock()
+ACTIVE_COMMAND_ID = None
+ACTIVE_COMMAND_CONSUMED = False
+TARGET_CANDIDATE_PUBLISHER = None
 FRAMES = {
     "color": None,
     "depth": None,
@@ -117,9 +136,296 @@ def split_detection_label(label):
     return color, category
 
 
+def make_detection_id(color, category, index):
+    parts = [value for value in [color, category] if value]
+    prefix = "_".join(parts) if parts else "object"
+    return f"{prefix}_{index:03d}"
+
+
+def command_text(command):
+    pieces = [
+        command.get("raw_text", ""),
+        command.get("transcript", ""),
+        command.get("action", ""),
+        command.get("primary_criteria", ""),
+    ]
+    for key in ("target", "object", "label", "name", "category", "color"):
+        if command.get(key):
+            pieces.append(str(command.get(key)).replace("_", " "))
+    for target in command.get("targets") or []:
+        pieces.append(str(target).replace("_", " "))
+    return " ".join(str(piece) for piece in pieces if piece).lower()
+
+
+def infer_requested_colors(command):
+    text = command_text(command)
+    explicit = command.get("color")
+    colors = {explicit} if explicit else set()
+    for color, aliases in COLOR_ALIASES.items():
+        if any(alias in text for alias in aliases):
+            colors.add(color)
+    return {color for color in colors if color}
+
+
+def infer_requested_categories(command):
+    text = command_text(command)
+    categories = set()
+    explicit = command.get("category")
+    if explicit:
+        categories.add(str(explicit).lower())
+    for target in command.get("targets") or []:
+        target_text = str(target).lower().replace("_", " ")
+        for category, aliases in CATEGORY_ALIASES.items():
+            if category == target_text or any(alias in target_text for alias in aliases):
+                categories.add(category)
+    for category, aliases in CATEGORY_ALIASES.items():
+        if any(alias in text for alias in aliases):
+            categories.add(category)
+    if "part" in text or "부품" in text:
+        categories.update(["bolt", "nut"])
+    return categories
+
+
+def is_pick_command(command):
+    text = command_text(command)
+    return command.get("action") in {"pick", "grab"} or any(keyword in text for keyword in PICK_KEYWORDS)
+
+
+def score_target_object(obj, requested_colors, requested_categories):
+    category = obj.get("category")
+    color = obj.get("color")
+    name = str(obj.get("name") or "").lower()
+
+    if requested_categories and category not in requested_categories:
+        return None
+    if requested_colors and color not in requested_colors and not any(color_name in name for color_name in requested_colors):
+        return None
+
+    score = 0.0
+    if category in requested_categories:
+        score += 10.0
+    if color in requested_colors or any(color_name in name for color_name in requested_colors):
+        score += 5.0
+    try:
+        score += float(obj.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        pass
+    return score
+
+
+def select_command_target(command, vision):
+    objects = vision.get("objects") or []
+    if not objects:
+        return None
+
+    requested_colors = infer_requested_colors(command)
+    requested_categories = infer_requested_categories(command)
+    if not requested_colors and not requested_categories:
+        return None
+
+    candidates = []
+    for obj in objects:
+        score = score_target_object(obj, requested_colors, requested_categories)
+        if score is not None:
+            candidates.append((score, obj))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def target_message(command, target):
+    label = target.get("name") or " ".join(
+        value for value in [target.get("color"), target.get("shape"), target.get("category")] if value
+    )
+    action = "집기 대상" if is_pick_command(command) else "작업 대상"
+    confidence = target.get("confidence")
+    confidence_text = f" (conf {float(confidence):.2f})" if isinstance(confidence, (int, float)) else ""
+    return f"{label}을(를) {action}으로 선택했습니다.{confidence_text}"
+
+
+def get_robot_pose_matrix(x, y, z, rx, ry, rz):
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+
+    rotation = Rotation.from_euler("ZYZ", [rx, ry, rz], degrees=True).as_matrix()
+    transform = np.eye(4)
+    transform[:3, :3] = rotation
+    transform[:3, 3] = [x, y, z]
+    return transform
+
+
+def get_current_robot_pose_optional():
+    try:
+        from DSR_ROBOT2 import get_current_posx
+        return list(get_current_posx()[0])
+    except Exception as exc:
+        return None, str(exc)
+
+
+def transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera_path):
+    import numpy as np
+
+    gripper_to_camera = np.load(gripper_to_camera_path)
+    camera_coord_mm = np.array([
+        float(camera_coords["x"]) * 1000.0,
+        float(camera_coords["y"]) * 1000.0,
+        float(camera_coords["z"]) * 1000.0,
+        1.0,
+    ])
+
+    base_to_gripper = get_robot_pose_matrix(*robot_pose)
+    base_to_camera = base_to_gripper @ gripper_to_camera
+    base_coord_mm = base_to_camera @ camera_coord_mm
+    return {
+        "x": round(float(base_coord_mm[0]), 3),
+        "y": round(float(base_coord_mm[1]), 3),
+        "z": round(float(base_coord_mm[2]), 3),
+    }
+
+
+def make_target_pose_preview(target):
+    camera_coords = target.get("coordinates")
+    preview = {
+        "source": "camera",
+        "object_id": target.get("id"),
+        "camera_coordinates": camera_coords,
+        "pixel": target.get("pixel"),
+        "depth_mm": target.get("depth_mm"),
+        "bbox": target.get("bbox"),
+        "camera_unit": "m",
+        "robot_base_coordinates": None,
+        "robot_base_unit": "mm",
+        "robot_pose": None,
+        "calibration_path": GRIPPER_TO_CAMERA_PATH,
+    }
+
+    if not camera_coords:
+        return preview
+    if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
+        preview["robot_base_error"] = "calibration_file_missing"
+        return preview
+
+    robot_pose_result = get_current_robot_pose_optional()
+    if isinstance(robot_pose_result, tuple):
+        robot_pose, error = robot_pose_result
+    else:
+        robot_pose, error = robot_pose_result, None
+    if not robot_pose:
+        preview["robot_base_error"] = error or "robot_pose_unavailable"
+        return preview
+
+    try:
+        preview["robot_pose"] = robot_pose
+        preview["robot_base_coordinates"] = transform_camera_to_base(
+            camera_coords,
+            robot_pose,
+            GRIPPER_TO_CAMERA_PATH,
+        )
+    except Exception as exc:
+        preview["robot_base_error"] = str(exc)
+
+    return preview
+
+
+def make_target_candidate(command, target, preview):
+    return {
+        "topic": "/robot/target_candidate",
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "command_id": command.get("command_id"),
+        "raw_text": command.get("raw_text"),
+        "object_id": target.get("id"),
+        "category": target.get("category"),
+        "name": target.get("name"),
+        "color": target.get("color"),
+        "shape": target.get("shape"),
+        "confidence": target.get("confidence"),
+        "camera_coordinates": preview.get("camera_coordinates"),
+        "camera_unit": preview.get("camera_unit"),
+        "pixel": preview.get("pixel"),
+        "depth_mm": preview.get("depth_mm"),
+        "bbox": preview.get("bbox"),
+    }
+
+
+def publish_target_candidate(candidate):
+    publisher = TARGET_CANDIDATE_PUBLISHER
+    if publisher is None:
+        print("[robot_web] /robot/target_candidate publisher is not ready.")
+        return
+    try:
+        from std_msgs.msg import String
+        msg = String()
+        msg.data = json.dumps(candidate, ensure_ascii=False)
+        publisher.publish(msg)
+        print(f"[robot_web] Published target candidate: {candidate.get('object_id')}")
+    except Exception as exc:
+        print(f"[robot_web] Failed to publish target candidate: {exc}")
+
+
+def refresh_robot_target():
+    global ACTIVE_COMMAND_CONSUMED
+    if not ACTIVE_COMMAND_ID or ACTIVE_COMMAND_CONSUMED:
+        return
+
+    state = read_state()
+    command = state.get("command") or {}
+    if command.get("command_id") != ACTIVE_COMMAND_ID:
+        return
+
+    vision = state.get("vision") or {}
+    target = select_command_target(command, vision)
+    robot = state.get("robot") or {}
+    robot = dict(robot)
+    robot.update({
+        "topic": "/robot/status",
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "raw_text": command.get("raw_text", robot.get("raw_text", "")),
+    })
+
+    if target:
+        ACTIVE_COMMAND_CONSUMED = True
+        preview = make_target_pose_preview(target)
+        candidate = make_target_candidate(command, target, preview)
+        robot.update({
+            "state": "target_locked",
+            "current_target_id": target.get("id"),
+            "message": target_message(command, target),
+            "target": target,
+            "target_pose_preview": preview,
+            "task_progress": {
+                "current": 0,
+                "total": len(vision.get("objects") or []),
+            },
+        })
+        publish_target_candidate(candidate)
+    elif command.get("raw_text") and is_pick_command(command):
+        robot.update({
+            "state": "waiting_target",
+            "current_target_id": None,
+            "message": "명령 조건에 맞는 물체를 찾는 중입니다.",
+        })
+
+    update_state("robot", robot)
+
+
 def update_state(section, payload):
     with STATE_LOCK:
         APP_STATE[section] = payload
+
+
+def update_state_and_target(section, payload):
+    global ACTIVE_COMMAND_ID, ACTIVE_COMMAND_CONSUMED
+    update_state(section, payload)
+    if section == "command":
+        ACTIVE_COMMAND_ID = payload.get("command_id") or f"manual_{int(time.time() * 1000)}"
+        if "command_id" not in payload:
+            payload = {**payload, "command_id": ACTIVE_COMMAND_ID}
+            update_state("command", payload)
+        ACTIVE_COMMAND_CONSUMED = False
+    if section in {"vision", "command"}:
+        refresh_robot_target()
 
 
 def read_state():
@@ -237,7 +543,7 @@ def capture_and_parse_command():
 
         update_voice_state("parsing", transcript=transcript)
         command = parse_command(transcript)
-        update_state("command", command)
+        update_state_and_target("command", command)
         update_voice_state("command_ready", transcript=transcript, command_id=command.get("command_id"))
         print(f"[robot_web] Command parsed: {json.dumps(command, ensure_ascii=False)}")
     except Exception as exc:
@@ -321,7 +627,7 @@ class RobotWebHandler(SimpleHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         try:
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            update_state("command", payload)
+            update_state_and_target("command", payload)
             self.send_json({"ok": True})
         except json.JSONDecodeError as exc:
             self.send_json({"ok": False, "error": str(exc)}, status=400)
@@ -379,11 +685,13 @@ def start_ros_bridge():
 
     class RobotWebBridge(Node):
         def __init__(self):
+            global TARGET_CANDIDATE_PUBLISHER
             super().__init__("robot_web_bridge")
             self.create_subscription(String, "/vision/detected_objects", self.on_vision, 10)
             self.create_subscription(String, "/system/command", self.on_command, 10)
             self.create_subscription(String, "/robot/status", self.on_robot, 10)
             self.create_subscription(String, "/voice/wake_word", self.on_voice, 10)
+            TARGET_CANDIDATE_PUBLISHER = self.create_publisher(String, "/robot/target_candidate", 10)
             self.bridge = CvBridge() if CvBridge else None
             self.color_frame = None
             self.depth_frame = None
@@ -423,7 +731,7 @@ def start_ros_bridge():
 
         def parse_json(self, msg, section):
             try:
-                update_state(section, json.loads(msg.data))
+                update_state_and_target(section, json.loads(msg.data))
             except json.JSONDecodeError as exc:
                 self.get_logger().warn(f"Invalid JSON on {section}: {exc}")
 
@@ -525,16 +833,23 @@ def start_ros_bridge():
                 height, width = image.shape[:2]
                 results = self.yolo_model(image, verbose=False)
                 objects = []
+                detections = []
                 for result in results:
-                    for index, box in enumerate(result.boxes):
+                    for box in result.boxes:
                         cls_name = result.names[int(box.cls)]
                         conf = float(box.conf)
                         x1, y1, x2, y2 = map(int, box.xyxy[0])
+                        detections.append((cls_name, x1, y1, x2, y2, conf))
+
+                detections.sort(key=lambda item: (item[0], item[1], item[2]))
+                class_counts = {}
+                for cls_name, x1, y1, x2, y2, conf in detections:
                         cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
                         z_mm = self.get_depth_at(cx, cy)
                         coords = self.pixel_to_3d(cx, cy, z_mm) if z_mm else None
                         color_name, category = split_detection_label(cls_name)
-                        object_id = f"{category}_{index + 1:03d}"
+                        class_counts[cls_name] = class_counts.get(cls_name, 0) + 1
+                        object_id = make_detection_id(color_name, category, class_counts[cls_name])
                         coordinates = {
                             "x": round(coords[0], 4) if coords else cx,
                             "y": round(coords[1], 4) if coords else cy,
@@ -562,7 +877,7 @@ def start_ros_bridge():
                             "coordinates": coordinates,
                         })
 
-                update_state("vision", {
+                update_state_and_target("vision", {
                     "topic": "/vision/detected_objects",
                     "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     "frame_id": "camera_depth_optical_frame",
