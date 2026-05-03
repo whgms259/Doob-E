@@ -1,10 +1,10 @@
-# 
+# v1.5 | 2026.05.04 03:27 | doobe.sdf + doobe_gui.config 적용 (카메라 센서, 초기 시점)
 #  dsr_bringup2
 #  Author: Minsoo Song (minsoo.song@doosan.com)
-#  
+#
 #  Copyright (c) 2024 Doosan Robotics
 #  Use of this source code is governed by the BSD, see LICENSE
-# 
+#
 
 import os
 
@@ -53,12 +53,14 @@ def generate_launch_description():
         value=gazebo2_model_dir
     )
 
-    # gazebo
+    # gazebo (doobe.sdf includes sensors-system plugin required for camera)
+    world_file = os.path.join(get_package_share_directory('dsr_gazebo2'), 'worlds', 'doobe.sdf')
+    gui_config = os.path.join(get_package_share_directory('dsr_gazebo2'), 'worlds', 'doobe_gui.config')
     gazebo = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             [FindPackageShare("ros_gz_sim"), "/launch/gz_sim.launch.py"]
         ),
-        launch_arguments={"gz_args": " -r -v 3 empty.sdf"}.items(),
+        launch_arguments={"gz_args": f" -r -v 3 --gui-config {gui_config} {world_file}"}.items(),
     )
 
     gz_spawn_entity = Node(

@@ -1,3 +1,4 @@
+# v1.5 | 2026.05.04 03:27 | world 기본값 empty → doobe 변경
 #
 #  DooB-E — spawn_objects.launch.py
 #  Spawns bolt and nut toy objects randomly within messy_place region.
@@ -9,7 +10,7 @@
 #    num_bolts      (default 3)    — number of bolt instances
 #    num_nuts       (default 3)    — number of nut instances
 #    min_separation (default 0.06) — minimum distance between object centers (m)
-#    world          (default empty) — Ignition Gazebo world name
+#    world          (default doobe) — Ignition Gazebo world name
 #
 #  Usage:
 #    ros2 launch dsr_gazebo2 spawn_objects.launch.py num_bolts:=4 num_nuts:=4
@@ -290,6 +291,6 @@ def generate_launch_description():
         DeclareLaunchArgument('num_bolts',      default_value='3',     description='Number of bolts to spawn'),
         DeclareLaunchArgument('num_nuts',        default_value='3',     description='Number of nuts to spawn'),
         DeclareLaunchArgument('min_separation',  default_value='0.06',  description='Minimum distance between objects (m)'),
-        DeclareLaunchArgument('world',           default_value='empty', description='Ignition Gazebo world name'),
+        DeclareLaunchArgument('world',           default_value='doobe', description='Ignition Gazebo world name'),
     ]
     return LaunchDescription(args + [OpaqueFunction(function=spawn_nodes)])

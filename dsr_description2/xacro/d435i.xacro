@@ -1,4 +1,5 @@
 <?xml version="1.0"?>
+<!-- v1.5 | 2026.05.04 03:27 | Gazebo 카메라 완성: 센서 분리, visibility_flags, -Z 방향 설정 -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
   <!--
@@ -20,8 +21,8 @@
     <joint name="d435i_joint" type="fixed">
       <parent link="${parent}"/>
       <child link="d435i_link"/>
-      <!-- RGB lens at link_6-frame (-0.012, 0.080, 0.0); camera +Z = link_6 +Z (down) -->
-      <origin xyz="-0.012 0.080 0.0" rpy="0 0 0"/>
+      <!-- RGB lens at link_6-frame (-0.012, 0.080, 0.0); rx=-90° -->
+      <origin xyz="-0.012 0.080 0.0" rpy="-1.5707963 0 0"/>
     </joint>
 
     <link name="d435i_link">
@@ -63,13 +64,19 @@
     </joint>
     <link name="d435i_color_optical_frame"/>
 
-    <!-- Ignition Gazebo sensor (camera looks along parent link's +Z) -->
-    <gazebo reference="d435i_color_frame">
+    <!-- Sensor on d435i_link (has inertial) so IGN does not drop it.
+         visibility_flags=2 + sensor visibility_mask=1 hides the mesh from the camera image. -->
+    <gazebo reference="d435i_link">
+      <visual>
+        <visibility_flags>2</visibility_flags>
+      </visual>
       <sensor name="d435i_color" type="camera">
+        <pose>0 0 0 0 0 -1.5707963</pose>
         <always_on>1</always_on>
         <update_rate>30</update_rate>
         <visualize>false</visualize>
         <topic>/d435i/color/image_raw</topic>
+        <visibility_mask>1</visibility_mask>
         <camera name="d435i_color">
           <!-- RGB D435i: H-FOV 69° (1.2043 rad), 640×480 -->
           <horizontal_fov>1.2043</horizontal_fov>
