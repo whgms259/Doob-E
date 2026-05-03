@@ -145,6 +145,7 @@
           <spring_reference>0</spring_reference>
           <spring_stiffness>0</spring_stiffness>
         </dynamics>
+        <initial_position>1.5708</initial_position>
       </axis>
     </joint>
     <link name='link_3'>
@@ -238,6 +239,7 @@
           <spring_reference>0</spring_reference>
           <spring_stiffness>0</spring_stiffness>
         </dynamics>
+        <initial_position>1.5708</initial_position>
       </axis>
     </joint>
     <link name='link_5'>
