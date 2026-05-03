@@ -1,0 +1,60 @@
+
+
+
+도커 허브, db 데이터 화면
+
+
+sudo apt update
+sudo apt install ros-humble-rmw-cyclonedds-cpp
+
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+
+echo "export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp" >> ~/.bashrc
+source ~/.bashrc
+
+
+ros2 doctor --report | grep rmw_implementation
+
+printenv | grep RMW
+
+
+host PC cyclonedds로 설정 도커 설치중 해야 한다는데 무슨 뜻?
+
+도커(Docker) 환경에서 ROS 2를 구동할 때 Cyclone DDS 설정을 언급하는 이유는 
+"컨테이너 내부와 외부(호스트 PC), 또는 컨테이너끼리 통신을 원활하게 하기 위함"입니다.
+
+
+
+
+
+
+
+
+# 패키지 목록 업데이트
+apt update
+
+# Cyclone DDS 및 관련 라이브러리 설치 (이게 설치되어야 에러가 사라집니다)
+apt install -y ros-humble-rmw-cyclonedds-cpp ros-humble-cyclonedds
+
+
+# 다시 src 폴더로 이동
+cd ~/ros2_ws/src
+
+# 패키지 생성 실행
+ros2 pkg create --build-type ament_python realsense_subscriber
+
+
+
+이미지 저장해둠
+# (노트북 호스트 터미널에서 입력)
+docker commit object_detection my_ros_image:latest
+
+docker commit object_detection ros2_realsense1_image:latest
+
+
+
+
+docker run -it --name object_detection --network host -e DISPLAY=$DISPLAY -v ~/ros2_ws:/home/ros2_ws --env ROS_DOMAIN_ID=99 --env RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ros:humble
+
+
+

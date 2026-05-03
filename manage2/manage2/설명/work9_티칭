@@ -1,0 +1,41 @@
+
+
+Manage2_codi123.py ui를 Manage_view.py ui 안에 추가해줘.
+
+Manage2_codi123.py 에 db값이 안불러와지는데? 해결하고
+Manage2_codi123.py 에 좌표리스트를 Manage_jog.py의 step  max값만큼 
+좌표를 표현해줘. 
+
+Manage2_codi123.py 에 팝업없이 이동하게 만들어줘.
+그리고 값을 변경하여 db에 저장할 수 있게 만들어줘.
+
+Manage2_codi123.py 좌우 스크롤이 자동으로 움직여져.움직이지 않게 해줘.
+
+Manage_jog.py 재연결시 조이스틱이 움직이지 않아.
+수정해줘.
+
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+python3 ~/cobot2_ws/src/cooper2/manage2/Manage_view.py
+
+cd ~/cobot2_ws/src/cooper2/manage2
+
+python3 Manage_view.py
+
+cd ~/doobE/src/manage2/manage2
+
+
+
+python3: can't open file '/home/han3/doobE/src/manage2/Manage_view.py': [Errno 2] No such file or directory
+~/doobE/src/manage2 내부에 있는 파일
+전부 
+
+
+gedit ~/.bashrc
+
+
+
+
+
+
+

@@ -11,3 +11,9 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
+
+# Secrets / Credentials
+**/serviceAccountKey.json
+**/*credential*.json
+.env
+*.key

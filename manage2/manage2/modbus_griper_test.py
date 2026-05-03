@@ -1,0 +1,15 @@
+
+
+import time
+from onrobot import RG
+
+GRIPPER_NAME = "rg2"
+TOOLCHARGER_IP = "192.168.1.1"
+TOOLCHARGER_PORT = "502"
+
+gripper = RG(GRIPPER_NAME, TOOLCHARGER_IP, TOOLCHARGER_PORT)
+
+
+gripper.open_gripper()
+gripper.close_gripper()
+gripper.move_gripper(500)
