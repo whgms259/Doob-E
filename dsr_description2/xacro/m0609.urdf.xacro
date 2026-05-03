@@ -49,6 +49,7 @@
     <xacro:d435i parent="link_6" namespace="$(arg namespace)"/>
   </xacro:if>
 
+
   <xacro:unless value="$(arg simple)">
   <!-- World -->
   <link name="world"/>
