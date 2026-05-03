@@ -127,3 +127,57 @@ codi_code1.py 파일에 ui에 codi_code 폴더 안에 파일들을
 전부 표현하고 실행버튼을 누르면 실행되게 해줘.
 
 python3 codi_code1.py
+
+
+
+codi_code 폴더 안에 codi_code_process2~23.py 파이선 파일 생성해줘.
+실행시
+
+반복문시작(process4~ 의 step_max 반복)
+1
+movel명령 process2 에 step1 좌표 이동
+완료후
+2
+movel명령 process4~25 에 step1~(step_max까지) 좌표 이동
+완료후
+3
+그리퍼 닫기
+완료후
+4
+movel명령 process2 에 step6 좌표 이동
+완료후
+5
+movel명령 process1 에 step1 좌표 이동
+완료후
+6
+그리퍼 열기
+반복문 끝
+movel명령 process2 에 step1 좌표 이동
+
+README 파일 만들어줘. codi_code1.py codi_code 폴더 안에 정리통 실행리스트 UI파일이 있고
+실행시 각 정리통으로 넣어주는 파일이야. 주요 설명을 하고
+Manage_view.py 파일은 좌표 저장 및 수정하는 ui파일이야
+실행방법 및 나머지 파일들 섬명도 순차적으로 해줘.
+설명 폴더 안에는 ui설명1.ppt 만들어줘.
+
+db proces1 step 좌표 리스트 설명 폴더 안에
+db proces1_step_정리통좌표_리스트.엑셀 파일로 만들어줘.
+
+
+db proces1 step 좌표 리스트 설명 폴더 안에
+db proces1_step_정리통좌표_리스트.엑셀 파일로 만들어줘.
+
+README 파일 만든 것 
+~/doobE/src 폴더 안에 README.md 에 똑같이 내용 복사해줘.
+
+
+
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+python3 ~/doobE/src/manage2/manage2/Manage_view.py
+
+cd ~/doobE/src/manage2/manage2
+
+python3 Manage_view.py
+python3 codi_code1.py
+
