@@ -72,14 +72,22 @@ ROS2 워크스페이스 루트는 `~/doobE/`이며, 소스 코드는 `src/` 아�
 
 ```
 ~/doobE/                             ← ROS2 워크스페이스 루트 (colcon 빌드 위치)
-├── src/                             ← git 저장소 루트
+├── src/                             ← git 저장소 루트 (브랜치: yun)
 │   ├── CLAUDE.md                    ← 이 파일
 │   ├── robot_web/                   ← 웹 대시보드 + 메인 실행 서버
 │   │   ├── server.py                (웨이크워드·STT·명령파싱·ROS2 bridge·HTTP 서버 통합)
+│   │   ├── best.pt                  (YOLO 모델 — gitignore, 직접 배치)
 │   │   ├── index.html               (Three.js + MediaPipe 손 추적 대시보드)
 │   │   ├── app.js
 │   │   └── style.css
-│   ├── integration/                 ← ROS2 패키지: 실행 제어
+│   ├── doobe_gazebo/                ← ROS2 패키지: Gazebo 시뮬레이션 연동
+│   │   ├── doobe_gazebo/
+│   │   │   ├── gz_camera_relay.py   (Gazebo 카메라 토픽 → robot_web 기대 토픽 + depth 변환)
+│   │   │   ├── gz_task_executor.py  (Gazebo용 task executor — DRL SDK 없이 동작)
+│   │   │   └── gz_motion.py         (dsr_position_controller joint 명령 발행)
+│   │   └── launch/
+│   │       └── doobe_gazebo.launch.py  (전체 시뮬레이션 파이프라인 launch)
+│   ├── integration/                 ← ROS2 패키지: 실물 로봇 실행 제어
 │   │   └── integration/
 │   │       ├── task_executor.py     (명령 수신 → pick/place 실행 → 상태 발행)
 │   │       ├── coord_transform.py   (camera_link → robot base 좌표 변환)
@@ -88,21 +96,19 @@ ROS2 워크스페이스 루트는 `~/doobE/`이며, 소스 코드는 `src/` 아�
 │   ├── stt/                         ← ROS2 패키지: 음성 인식 + 명령 파싱
 │   │   └── stt/
 │   │       ├── stt_runner.py        (음성 녹음 → gpt-4o-transcribe 전사)
-│   │       └── command_parser.py    (GPT-4o로 텍스트 → /system/command JSON)
+│   │       ├── command_parser.py    (GPT-4o로 텍스트 → /system/command JSON)
+│   │       └── .env                 (OPENAI_API_KEY — gitignore)
 │   └── wake_word_training/          ← 웨이크워드 학습 스크립트 (ROS2 패키지 아님)
 │       ├── wakeup_word.py           (WakeupWord 클래스 — server.py에서 import)
-│       ├── publish_wake_word.py     (ROS2 토픽으로 웨이크워드 이벤트 발행, 선택적 사용)
 │       ├── train_wakeword.py
 │       ├── collect_samples.py
-│       ├── generate_tts.py
-│       ├── generate_negatives.py
-│       ├── data/positive/ · negative/
-│       └── models/doobE.pkl         (학습된 분류기)
+│       └── models/doobE.pkl         (학습된 분류기 — gitignore)
 ├── build/
 └── install/
 ```
 
-두산 로봇과 관련된 코드는 cobot_ws/src/ 에 존재.
+두산 로봇 관련 코드는 `~/cobot_ws/src/doosan-robot2/` 에 존재 (브랜치: gazebo).  
+주요 수정 파일: `dsr_description2/xacro/d435i.xacro`, `dsr_gazebo2/launch/dsr_gazebo.launch.py`
 ---
 
 ## ROS2 토픽 인터페이스 (실제 사용)
@@ -227,37 +233,58 @@ ROS2 워크스페이스 루트는 `~/doobE/`이며, 소스 코드는 `src/` 아�
 | `integration/coord_transform.py` | 구현 완료 | `T_CAM_TO_BASE` 행렬 교체 필요 |
 | `integration/motion.py` | 구현 완료 | DRL SDK, DESTINATIONS 좌표 티칭 필요 |
 | `integration/gripper.py` | 구현 완료 | Modbus TCP, `GRIPPER_IP` 및 레지스터 확인 필요 |
+| `doobe_gazebo/gz_camera_relay.py` | 구현 완료 | Gazebo 카메라 토픽 relay + depth float32→uint16 |
+| `doobe_gazebo/gz_task_executor.py` | 구현 완료 | Gazebo용 task executor (DRL SDK 없이 동작) |
+| `doobe_gazebo/gz_motion.py` | 구현 완료 | dsr_position_controller joint 명령 (IK 미구현) |
+| `doobe_gazebo/doobe_gazebo.launch.py` | 구현 완료 | 전체 시뮬레이션 파이프라인 단일 launch |
 
 ---
 
 ## 실행 방법
 
+### Gazebo 시뮬레이션 (bashrc alias 기준)
+
 ```bash
-# 1. ROS2 소싱
-source /opt/ros/humble/setup.bash
-source ~/doobE/install/setup.bash
+# 터미널 1 — Gazebo 전체 (로봇 + 오브젝트 + relay + task executor)
+gazebo
 
-# 2. RealSense 드라이버 실행 (별도 터미널)
-ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true
-
-# 3. task_executor 실행 (별도 터미널)
-cd ~/doobE/src/integration/integration
-python task_executor.py
-
-# 4. 웹 서버 실행 (메인)
-cd ~/doobE/src/robot_web
-python server.py
-# → http://localhost:8000 접속
+# 터미널 2 — 웹 서버 + YOLO + 웨이크워드
+server
+# → http://localhost:8000
 ```
 
-### 환경 변수 (robot_web 실행 시)
+### 실물 로봇
 
 ```bash
-OPENAI_API_KEY=sk-...              # STT + GPT-4o 공용
-ROBOT_WAKE_WORD_DEVICE=10          # 마이크 device index
+# 터미널 1
+roboton       # M0609 real bringup
+
+# 터미널 2
+realsense     # RealSense D435i
+
+# 터미널 3
+server        # 웹 서버
+```
+
+### 주요 bashrc alias
+
+```bash
+gazebo   # ros2 launch doobe_gazebo doobe_gazebo.launch.py (doobE overlay 자동 소싱)
+server   # python3 ~/doobE/src/robot_web/server.py (doobE overlay 자동 소싱)
+build    # colcon build --symlink-install + source
+doobe    # doobE overlay source
+reset    # ROS 환경 초기화
+status   # 현재 PYTHONPATH / ROS_DOMAIN_ID 확인
+```
+
+### 환경 변수
+
+```bash
+OPENAI_API_KEY=sk-...              # stt/stt/.env 에 저장
+ROBOT_WAKE_WORD_DEVICE=6           # C270 웹캠 마이크
 ROBOT_WAKE_WORD_THRESHOLD=0.5      # 웨이크워드 감지 민감도
 ROBOT_STT_RECORD_SECONDS=5         # 명령 녹음 시간(초)
-ROBOT_YOLO_MODEL=~/.config/Ultralytics/yoloe-26l-seg.pt
+ROS_DOMAIN_ID=77                   # bashrc 고정값
 ```
 
 ---

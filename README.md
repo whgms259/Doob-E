@@ -1,287 +1,177 @@
-# Doob-E Web + Robot Pick 실행 방법
+# DooB-E — Industrial Cleanup Robot
 
-Doob-E는 두산로보틱스 M0609, RealSense depth camera, YOLO, wake word, STT/LLM, TTS, ROS2를 연결한 정비소 도우미 로봇 웹 시스템입니다.
+두산로보틱스 M0609 + OnRobot RG2 그리퍼 + RealSense D435i 기반 산업 현장 정리정돈 자율 로봇.  
+음성 명령("두비야")으로 볼트·너트 분류, FOD 제거, 공구 정리를 수행합니다.
 
-현재 구현 범위는 다음과 같습니다.
+---
 
-- 웹 UI에서 RealSense 화면, YOLO 감지 결과, 현재 타겟, 로봇 상태 확인
-- "두비야" wake word 이후 음성 명령 녹음
-- STT/LLM으로 command JSON 생성
-- YOLO 결과와 command를 매칭해서 target 선택
-- "잡아줘/집어줘" 의도가 있을 때만 로봇 액션 노드로 target publish
-- 로봇이 대상 위로 이동하고, 설정에 따라 pick 동작 수행
-- TTS 응답과 메인 화면 자막 표시
+## 브랜치 구조
 
-박스에 놓는 place/sort 전체 동작은 아직 최종 통합 전입니다.
+| 브랜치 | 내용 |
+|--------|------|
+| `yun` | 메인 통합 브랜치 (robot_web + doobe_gazebo) |
+| `gazebo` (cobot_ws) | Gazebo 시뮬레이션용 두산 로봇 패키지 수정본 |
 
-## 1. 브랜치 준비
+---
+
+## 환경 설정
+
+### 워크스페이스 구조
+
+```
+~/cobot_ws/   ← 두산 로봇 ROS2 패키지 (dsr_gazebo2, dsr_description2 등)
+~/doobE/      ← DooB-E 워크스페이스 (colcon 빌드 위치)
+  src/        ← git 저장소 루트
+    robot_web/
+    doobe_gazebo/
+    integration/
+    stt/
+    wake_word_training/
+```
+
+### .bashrc alias (설정 완료 기준)
 
 ```bash
-cd ~/doobE/src
-git fetch origin
-git switch sh_integration_catch
+# 워크스페이스
+doobe       # doobE overlay source
+reset       # ROS 환경 초기화
+build       # doobE 빌드 + source
+status      # 현재 ROS 환경 확인
+sb          # cobot_ws 재소싱
+
+# DooB-E 실행
+gazebo      # Gazebo 시뮬레이션 전체 실행
+server      # robot_web 웹 서버 실행
+spawn       # 볼트/너트 오브젝트 단독 스폰
+
+# 실물 로봇
+roboton     # M0609 real mode bringup
+realsense   # RealSense 드라이버 실행
 ```
 
-빌드가 필요한 경우:
+---
+
+## 실행 방법
+
+### Gazebo 시뮬레이션 모드
 
 ```bash
-cd ~/doobE
-colcon build --symlink-install
-```
+# 터미널 1 — Gazebo 전체 (로봇 + 오브젝트 + camera relay + task executor)
+gazebo
 
-## 2. 공통 환경 설정
+# 터미널 2 — 웹 서버 + YOLO + 웨이크워드 (Gazebo 완전히 뜬 후)
+server
 
-새 터미널을 열 때마다 먼저 실행합니다.
-
-```bash
-source /opt/ros/humble/setup.bash
-cd ~/doobE
-source install/setup.bash
-```
-
-팀원마다 `ROS_DOMAIN_ID`가 다를 수 있으므로 본인 환경에 맞게 설정합니다.
-
-```bash
-export ROS_DOMAIN_ID=본인_DOMAIN_ID
-```
-
-예시:
-
-```bash
-export ROS_DOMAIN_ID=74
-```
-
-## 3. YOLO 모델 파일
-
-현재 웹 서버는 `robot_web/best.pt`가 있으면 이 모델을 기본으로 사용합니다.
-
-```text
-~/doobE/src/robot_web/best.pt
-```
-
-이 파일은 GitHub에 올리지 않습니다. `.gitignore`에 `*.pt`가 포함되어 있습니다.
-
-다른 위치의 모델을 직접 지정하려면:
-
-```bash
-cd ~/doobE/src/robot_web
-ROBOT_YOLO_MODEL=/path/to/best.pt \
-ROBOT_YOLO_SET_CLASSES=0 \
-ROBOT_YOLO_LABEL_SCHEMA=sungyu_nut \
-python3 server.py
-```
-
-`sungyu_nut` 라벨 예시:
-
-```text
-R_T_N -> red triangle nut
-B_H_N -> blue hexagon nut
-Y_R_N -> yellow square nut
-HAND  -> ignored
-```
-
-## 4. 실행 순서
-
-### 터미널 1: 로봇 bringup
-
-팀에서 사용하는 M0609 bringup을 실행합니다.
-
-```bash
-# 팀 bringup 명령 사용
-```
-
-### 터미널 2: RealSense 노드
-
-팀에서 사용하는 RealSense 실행 명령을 사용합니다.
-
-```bash
-realsense
-```
-
-웹 서버는 기본적으로 아래 토픽을 구독합니다.
-
-```text
-/camera/camera/color/image_raw
-/camera/camera/aligned_depth_to_color/image_raw
-/camera/camera/color/camera_info
-```
-
-토픽명이 다르면 실행할 때 환경변수로 바꿀 수 있습니다.
-
-```bash
-ROBOT_COLOR_TOPIC=/actual/color/topic \
-ROBOT_DEPTH_TOPIC=/actual/depth/topic \
-ROBOT_CAMERA_INFO_TOPIC=/actual/camera_info/topic \
-python3 server.py
-```
-
-### 터미널 3: 웹 서버
-
-```bash
-source /opt/ros/humble/setup.bash
-cd ~/doobE
-source install/setup.bash
-export ROS_DOMAIN_ID=본인_DOMAIN_ID
-
-cd ~/doobE/src/robot_web
-python3 server.py
-```
-
-브라우저 접속:
-
-```text
+# 브라우저
 http://127.0.0.1:8000
 ```
 
-다른 노트북에서 접속하려면 같은 네트워크에서 서버 PC IP를 사용합니다.
+`gazebo` 명령 하나로 아래가 모두 실행됩니다:
+- Ignition Gazebo + M0609(RG2) + doobe.sdf world
+- 볼트/너트 오브젝트 스폰 (3초 후 자동)
+- Gazebo 카메라 토픽 → robot_web 기대 토픽 변환 (gz_camera_relay)
+- task executor — `/system/command` 수신 → pick/place → `/robot/status` 발행
 
-```text
-http://서버_PC_IP:8000
-```
-
-### 터미널 4: 로봇 액션 노드
-
-안전 확인용 dry-run:
+### 실물 로봇 모드
 
 ```bash
-source /opt/ros/humble/setup.bash
-cd ~/doobE
-source install/setup.bash
-export ROS_DOMAIN_ID=본인_DOMAIN_ID
+# 터미널 1 — 로봇 bringup
+roboton
 
-cd ~/doobE/src/robot_web
-python3 robot_action_node.py
+# 터미널 2 — RealSense
+realsense
+
+# 터미널 3 — 웹 서버
+server
 ```
 
-이 모드는 `DRY_RUN=True`라서 로봇이 움직이지 않고 좌표/pose 계산 로그만 확인합니다.
+---
 
-대상 위 approach 위치까지만 이동:
+## YOLO 모델 파일
+
+`robot_web/best.pt` 가 있으면 자동으로 우선 사용합니다.
 
 ```bash
-cd ~/doobE/src/robot_web
-ROBOT_ACTION_DRY_RUN=0 ROBOT_ENABLE_PICK=0 python3 robot_action_node.py
+cp /경로/best.pt ~/doobE/src/robot_web/best.pt
 ```
 
-실제 pick 실행:
+없으면 `~/.config/Ultralytics/yoloe-26l-seg.pt` 로 폴백합니다.  
+모델 파일은 `.gitignore` 에 포함되어 있어 GitHub에 올라가지 않습니다.
+
+라벨 스키마 (`best.pt` 기준 `sungyu_nut`):
+
+```
+R_T_N  →  red triangle nut
+B_H_N  →  blue hexagon nut
+Y_R_N  →  yellow square nut
+HAND   →  무시
+```
+
+---
+
+## 환경 변수
+
+### robot_web/server.py
+
+| 변수 | 기본값 | 설명 |
+|------|--------|------|
+| `OPENAI_API_KEY` | — | STT + GPT-4o 공용 (필수) |
+| `ROBOT_WAKE_WORD_DEVICE` | `6` | 마이크 device index (C270 웹캠) |
+| `ROBOT_WAKE_WORD_THRESHOLD` | `0.5` | 웨이크워드 감지 민감도 |
+| `ROBOT_STT_RECORD_SECONDS` | `5` | 명령 녹음 시간(초) |
+| `ROBOT_YOLO_MODEL` | `robot_web/best.pt` | YOLO 모델 경로 |
+| `ROBOT_YOLO_ENABLED` | `1` | YOLO 활성화 여부 |
+| `ROBOT_COLOR_TOPIC` | `/camera/camera/color/image_raw` | 컬러 이미지 토픽 |
+| `ROBOT_DEPTH_TOPIC` | `/camera/camera/aligned_depth_to_color/image_raw` | depth 토픽 |
+
+API 키는 `stt/stt/.env` 에 저장합니다:
 
 ```bash
-cd ~/doobE/src/robot_web
-ROBOT_ACTION_DRY_RUN=0 ROBOT_ENABLE_PICK=1 python3 robot_action_node.py
+echo "OPENAI_API_KEY=sk-..." > ~/doobE/src/stt/stt/.env
 ```
 
-## 5. 음성 명령 예시
+---
 
-웹 서버가 켜진 상태에서 말합니다.
+## ROS2 토픽 인터페이스
 
-```text
-두비야
-빨간 너트 잡아줘
+| 토픽 | 타입 | 발행 | 구독 |
+|------|------|------|------|
+| `/system/command` | `std_msgs/String` | server.py | task_executor |
+| `/vision/detected_objects` | `std_msgs/String` | server.py (YOLO) | task_executor |
+| `/robot/status` | `std_msgs/String` | task_executor | server.py |
+| `/voice/wake_word` | `std_msgs/String` | server.py | — |
+| `/robot/target_candidate` | `std_msgs/String` | server.py | — |
+
+Gazebo 시뮬레이션에서 카메라 토픽 흐름:
+
 ```
-
-모양까지 지정할 수 있습니다.
-
-```text
-두비야
-빨간 삼각 너트 잡아줘
-```
-
-대상만 말하면 로봇은 움직이지 않고 웹/TTS가 되묻습니다.
-
-```text
-두비야
-빨간 너트
-```
-
-응답:
-
-```text
-어떻게 해드릴까요?
-```
-
-## 6. Pick 높이 보정
-
-물체마다 잡기 좋은 높이가 다릅니다. 현재 기본 pick z offset은 `-30mm`입니다.
-
-너트가 너무 깊게 잡히면 덜 내려가게 설정합니다.
-
-```bash
-cd ~/doobE/src/robot_web
-ROBOT_ACTION_DRY_RUN=0 ROBOT_ENABLE_PICK=1 ROBOT_PICK_Z_OFFSET_MM=-10 python3 robot_action_node.py
-```
-
-추천 시작값:
-
-```text
-너트: -10mm ~ -15mm
-볼트: -30mm 근처
-```
-
-값의 의미:
-
-```text
--5   -> 덜 내려감
--10  -> 너트 추천 시작값
--30  -> 기존 기본값
--40  -> 더 깊게 내려감
-```
-
-## 7. 주요 ROS2 토픽
-
-Vision 감지 결과:
-
-```text
+/d435i/color/image_raw       (Gazebo)
+/d435i/depth/image_raw       (Gazebo, float32 m)
+/d435i/color/camera_info     (Gazebo)
+        ↓ gz_camera_relay
+/camera/camera/color/image_raw
+/camera/camera/aligned_depth_to_color/image_raw  (uint16 mm 변환)
+/camera/camera/color/camera_info
+        ↓ server.py (YOLO + depth)
 /vision/detected_objects
 ```
 
-웹 서버가 내부 상태로 정규화해서 화면에 표시합니다.
+---
 
-로봇 타겟 후보:
+## 음성 명령 예시
 
-```text
-/robot/target_candidate
+```
+두비야 → 볼트 색깔별로 정리해줘
+두비야 → 모양에 따라 너트 분류해줘
+두비야 → 공구 공구통에 넣어줘
+두비야 → 멈춰
 ```
 
-웹 서버가 음성 명령과 YOLO 결과를 매칭한 뒤 `robot_action_node.py`로 보내는 토픽입니다.
+---
 
-로봇 상태:
+## 주의사항
 
-```text
-/robot/status
-```
-
-로봇 액션 노드가 현재 상태를 웹 화면으로 보내는 토픽입니다.
-
-## 8. 데이터 흐름
-
-```text
-Wake word
--> 5초 음성 녹음
--> STT
--> LLM command JSON
--> YOLO 감지 결과와 조건 매칭
--> "잡아/집어/가져" 의도 확인
--> /robot/target_candidate publish
--> robot_action_node.py
--> camera 좌표 또는 robot base 좌표 해석
--> approach / pick
--> /robot/status publish
--> 웹 UI + TTS + 자막 출력
-```
-
-자세한 통합 구조는 아래 문서를 참고합니다.
-
-```text
-robot_web/INTEGRATION_FLOW.md
-```
-
-## 9. 주의사항
-
-- `.env` 파일은 GitHub에 올리지 않습니다.
-- OpenAI API Key는 브라우저 `app.js`에 넣지 않습니다.
-- `best.pt` 같은 모델 파일은 GitHub에 올리지 않습니다.
-- 처음 실제 로봇 테스트는 반드시 `DRY_RUN=True`로 좌표를 먼저 확인합니다.
-- 그 다음 `ROBOT_ENABLE_PICK=0`으로 approach 위치만 확인합니다.
-- 마지막에 `ROBOT_ENABLE_PICK=1`로 실제 pick을 실행합니다.
-- 실제 로봇을 움직일 때는 주변을 비우고 낮은 속도로 먼저 테스트합니다.
-- `ROS_DOMAIN_ID`는 팀원마다 다를 수 있으므로 본인 환경값을 사용합니다.
-
+- `.env`, `*.pt`, `*.pkl` 파일은 GitHub에 올라가지 않습니다.
+- `T_CAM_TO_BASE` 캘리브레이션 행렬은 실물 테스트 전 반드시 교체해야 합니다 (`integration/coord_transform.py`).
+- Gazebo 시뮬레이션의 로봇 동작은 사전 정의 joint 배열 기반으로 정확한 Cartesian 이동이 아닙니다.
+- `ROS_DOMAIN_ID=77` 이 `.bashrc`에 고정되어 있습니다. 팀 환경에 맞게 조정하세요.
