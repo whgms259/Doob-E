@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<!-- v1.5 | 2026.05.04 03:27 | Gazebo 카메라 완성: 센서 분리, visibility_flags, -Z 방향 설정 -->
+<!-- v1.6 | 2026.05.04 | 렌즈 위치 재측정 반영: 카메라 바디 위치 유지, 렌즈만 x=+44.5mm 오프셋 -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
   <!--
@@ -8,8 +8,9 @@
 
     Mounting: parent link is link_6 of m0609.
     At home pose (0,0,90,0,90,0)°, link_6 R6 = [[-1,0,0],[0,1,0],[0,0,-1]].
-    RGB lens target in base frame: (+12mm, +80mm, 0) from joint_6 origin.
-    In link_6 frame: R6^T × (0.012, 0.080, 0) = (-0.012, 0.080, 0.0).
+    Camera body in link_6 frame: (-0.012, 0.080, 0.0) m.
+    RGB lens in link_6 frame: (0.0325, 0.080, 0.0) m (re-measured).
+    Lens offset inside d435i_link (local x): 0.0325 - (-0.012) = 0.0445 m.
 
     Ignition Gazebo camera sensor looks along parent link's +Z axis.
     rpy="0 0 0" → camera +Z aligns with link_6 +Z (downward at home) ✓
@@ -21,7 +22,7 @@
     <joint name="d435i_joint" type="fixed">
       <parent link="${parent}"/>
       <child link="d435i_link"/>
-      <!-- RGB lens at link_6-frame (-0.012, 0.080, 0.0); rx=-90° -->
+      <!-- Camera body at link_6-frame (-0.012, 0.080, 0.0); rx=-90° -->
       <origin xyz="-0.012 0.080 0.0" rpy="-1.5707963 0 0"/>
     </joint>
 
@@ -48,11 +49,11 @@
       </collision>
     </link>
 
-    <!-- Sensor frame for Ignition Gazebo (at lens position, same orientation as d435i_link) -->
+    <!-- Sensor frame at lens position: +44.5mm in d435i_link x (re-measured from camera body) -->
     <joint name="d435i_color_frame_joint" type="fixed">
       <parent link="d435i_link"/>
       <child link="d435i_color_frame"/>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <origin xyz="0.0445 0 0" rpy="0 0 0"/>
     </joint>
     <link name="d435i_color_frame"/>
 
@@ -71,7 +72,8 @@
         <visibility_flags>2</visibility_flags>
       </visual>
       <sensor name="d435i_color" type="camera">
-        <pose>0 0 0 0 0 -1.5707963</pose>
+        <!-- lens at +44.5mm in d435i_link x; rz=-90° for correct FOV direction -->
+        <pose>0.0445 0 0 0 0 -1.5707963</pose>
         <always_on>1</always_on>
         <update_rate>30</update_rate>
         <visualize>false</visualize>

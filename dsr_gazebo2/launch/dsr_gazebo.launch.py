@@ -23,7 +23,7 @@ from ament_index_python.packages import get_package_share_directory
 from dsr_bringup2.utils import read_update_rate
 
 
-ARGUMENTS =[ 
+ARGUMENTS =[
     DeclareLaunchArgument('name',  default_value = '',     description = 'NAME_SPACE'     ),
     DeclareLaunchArgument('model', default_value = 'm1013',     description = 'ROBOT_MODEL'    ),
     DeclareLaunchArgument('color', default_value = 'white',     description = 'ROBOT_COLOR'    ),
@@ -116,7 +116,7 @@ def generate_launch_description():
             " gripper:=", LaunchConfiguration('gripper'),
         ]
     )
-    
+
     robot_description = {"robot_description": ParameterValue(robot_description_content, value_type=str)}
     rviz_config_file = PathJoinSubstitution(
         [FindPackageShare("dsr_description2"), "rviz", "default.rviz"]
@@ -144,7 +144,7 @@ def generate_launch_description():
         namespace=PathJoinSubstitution([LaunchConfiguration('name'), "gz"]),
         arguments=["joint_state_broadcaster", "--controller-manager", "controller_manager"],
     )
-        # condition=LaunchConfigurationEquals('use_sim_time', 'false')  
+        # condition=LaunchConfigurationEquals('use_sim_time', 'false')
     # Delay rviz start after `joint_state_broadcaster`
     delay_rviz_after_joint_state_broadcaster_spawner = RegisterEventHandler(
         event_handler=OnProcessExit(
@@ -168,7 +168,7 @@ def generate_launch_description():
         ],
         condition=IfCondition(LaunchConfiguration('remap_tf'))
     )
-    
+
     dsr_position_controller_spawner = Node(
         package="controller_manager",
         executable="spawner",
@@ -182,7 +182,7 @@ def generate_launch_description():
         period=2.0,
         actions=[dsr_position_controller_spawner]
     )
-    
+
     # launch issue position controller
     # joint_state_broadcaster_spawner_action = TimerAction(
     #     period=2.0,
@@ -221,4 +221,3 @@ def generate_launch_description():
     ]
 
     return LaunchDescription(ARGUMENTS + nodes)
-

@@ -1,4 +1,4 @@
-# v1.5 | 2026.05.04 03:27 | world 기본값 empty → doobe 변경
+# v1.6 | 2026.05.04 | messy_place 중심 x 수정: 0.472 → 0.4275
 #
 #  DooB-E — spawn_objects.launch.py
 #  Spawns bolt and nut toy objects randomly within messy_place region.
@@ -26,7 +26,7 @@ from launch.substitutions import LaunchConfiguration
 from ament_index_python.packages import get_package_share_directory
 
 
-MESSY_PLACE_CENTER_X = 0.472
+MESSY_PLACE_CENTER_X = 0.4275
 MESSY_PLACE_CENTER_Y = 0.050
 MESSY_PLACE_HALF_W   = 0.140   # keep 35mm margin from 175mm half-width
 MESSY_PLACE_HALF_H   = 0.110   # keep 40mm margin from 150mm half-height
