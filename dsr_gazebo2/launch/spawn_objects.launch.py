@@ -1,4 +1,4 @@
-# v1.8 | 2026.05.04 | 볼트 물리: 헤드 사각화, 마찰/감쇠 강화, 낙하 높이 감소
+# v1.8 | 2026.05.04 17:45 | 볼트 물리: 헤드 사각화, 마찰/감쇠 강화, 낙하 높이 감소
 #
 #  DooB-E — spawn_objects.launch.py
 #  Spawns bolt / nut objects randomly within messy_place region.
