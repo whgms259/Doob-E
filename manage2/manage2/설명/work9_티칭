@@ -1,0 +1,142 @@
+
+
+Manage2_codi123.py ui를 Manage_view.py ui 안에 추가해줘.
+
+Manage2_codi123.py 에 db값이 안불러와지는데? 해결하고
+Manage2_codi123.py 에 좌표리스트를 Manage_jog.py의 step  max값만큼 
+좌표를 표현해줘. 
+
+Manage2_codi123.py 에 팝업없이 이동하게 만들어줘.
+그리고 값을 변경하여 db에 저장할 수 있게 만들어줘.
+
+Manage2_codi123.py 좌우 스크롤이 자동으로 움직여져.움직이지 않게 해줘.
+
+Manage_jog.py 재연결시 조이스틱이 움직이지 않아.
+수정해줘.
+
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+python3 ~/cobot2_ws/src/cooper2/manage2/Manage_view.py
+
+cd ~/cobot2_ws/src/cooper2/manage2
+
+python3 Manage_view.py
+
+cd ~/doobE/src/manage2/manage2
+
+
+
+python3: can't open file '/home/han3/doobE/src/manage2/Manage_view.py': [Errno 2] No such file or directory
+~/doobE/src/manage2 내부에 있는 파일
+전부 
+
+
+gedit ~/.bashrc
+
+
+
+codi_code 폴더 안에 codi_code_process2~23.py 파이선 파일 생성해줘.
+실행시
+
+반복문시작(process4~ 의 step_max 반복)
+1
+movel명령 process2 에 step1 좌표 이동
+완료후
+2
+movel명령 process4~25 에 step1~(step_max까지) 좌표 이동
+완료후
+3
+그리퍼 닫기
+완료후
+4
+movel명령 process2 에 step6 좌표 이동
+완료후
+5
+movel명령 process1 에 step2~23 좌표 이동
+완료후
+6
+그리퍼 열기
+반복문 끝
+movel명령 process2 에 step1 좌표 이동
+---->
+5
+movel명령 process1 에 step2~23 좌표 이동
+완료후  수정되었어
+
+
+속도조절 할 수 있게 만들어줘.
+세팅값의 100%~200% 다이얼로 조절할 수 있게 해줘.
+codi_code1.py 파일에 넣어줘. 실행시
+적용될 수 있도록 만들어줘.
+
+codi_code1.py 파일에 세팅값의 100%~400% 변경해줘.
+다이얼 말고 좌우 스크롤로 바꿔줘.
+
+codi_code 폴더 안에 20번부터 하강 후 정지되었어. 
+문제가 뭔지 알면 수정해주고 . 설명 폴더 안에 codi_code_process20번부터에러.ppt 
+파일에 설명해줘.
+
+
+odi_code_process18	prosess20	6	23	✅
+codi_code_process19	prosess21	6	5	❌
+codi_code_process20	prosess22	6	5	❌
+codi_code_process21	prosess23	6	5	❌
+codi_code_process22	prosess24	6	5	❌
+codi_code_process23	prosess25	6	5	❌
+
+
+좌표뷰어에 
+
+cd ~/doobE/src/manage2/manage2
+
+python3 Manage_view2.py
+
+python3 Manage_codi123.py
+
+Manage_view2.py
+
+Manage_codi123.py 파일에 좌표값 수정할 수 있게 하고
+저장시 변경사항 저장해줘.
+
+manage2  폴더 내에 공정이 25가 마지막이야.
+모든 파일을 수정해줘.
+40으로 늘려줘. 
+
+db에 있는 데이터. 엑셀파일로 백업해줘.
+설명 폴더 안에 db_백업1.엑셀파일 만들어줘.
+
+src 폴더 안에 파일 
+
+Manage_controll.py 이름을 Manage_rename.py 로
+바꿔주고 Manage_view.py ui창에 자동공정제어 라벨에서
+공정이름수정 으로 바꿔줘.
+Manage_codi123.py 파일에 좌표값 수정할 수 있게 하고
+저장시 변경사항 저장해줘.
+Manage_codi_all.py 파일에 Manage_codi123.py 파일 토대로
+전공정 만들어줘.
+
+
+
+python3 Manage_codi_all.py
+
+푸시
+
+db백업
+
+Manage_view.py ui에 
+Manage_codi123.py 대신
+Manage_codi_all.py 파일로 바꿔줘.
+
+python3 codi_code.py
+
+Manage_rename.py 
+새주문생성 버튼
+수동/자동 전환 버튼
+자동공정시작 버튼
+비상정지 버튼
+리셋 및 현재공정시작 버튼
+로봇에러리셋 버튼
+가상모드on 버튼
+전체공정 강제중단 버튼
+제거해줘.
+

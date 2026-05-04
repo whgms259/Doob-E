@@ -1,0 +1,192 @@
+
+
+
+
+
+docker run -it --name object_detection --network host -e DISPLAY=$DISPLAY -v ~/ros2_ws:/home/ros2_ws --env ROS_DOMAIN_ID=99 --env RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ros:humble
+대신에 ~/cobot2_ws 하고 ~/corecode 폴더 내용을 추가하고 싶어
+변경된 명령어를 알려주고
+아래 순서대로 설치하는 것도 간단하고 큰글씨로 자세히 설명해줘.
+모든 내용을 설명 폴더 안에 도커이미지만들기1.ppt 로 만들어줘.
+
+
+docker run -d -p 9000:9000 --name portainer --restart=always -v /var/run/docker.sock:/var/run/docker.sock -v portainer_data:/data portainer/portainer-ce
+
+web browser에서 http://localhost:9000 접속
+
+sudo apt update
+
+sudo apt install -y ros-humble-rmw-cyclonedds-cpp ros-humble-cyclonedds
+
+sudo apt install -y python3-opencv python3-pip python3-colcon-common-extensions ros-humble-cv-bridge
+
+pip install "numpy<2" ultralytics
+
+cd ~/ros2_ws/src
+
+ros2 pkg create --build-type ament_python realsense_subscriber
+
+
+
+
+호스트pc에서 권한 다시 허용
+xhost +local:docker
+
+이미지 저장해둠
+# (노트북 호스트 터미널에서 입력)
+docker commit object_detection my_ros_image:latest
+
+docker commit cobot2_ws1 cobot2_ws1_image:latest
+
+
+docker start cobot2_ws1
+
+docker exec -it   cobot2_ws1  /bin/bash
+
+docker commit cobot2_ws1 cobot2_ws1_image:latest
+
+
+
+xhost +local:docker
+
+realsense-viewer
+
+docker run -it --privileged -v /dev/bus/usb:/dev/bus/usb cobot2_ws1
+
+
+카메라 인식 및 GUI 출력을 위한 실행 명령어
+
+
+디스플레이 연결용 시작 명령어
+
+docker run -it \
+  --privileged \
+  -e DISPLAY=$DISPLAY \
+  -v /tmp/.X11-unix:/tmp/.X11-unix \
+  -v /dev/bus/usb:/dev/bus/usb \
+  cobot2_ws1_image:latest
+
+source install/setup.bash
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+
+apt update
+apt install ros-humble-controller-manager \
+            ros-humble-ros2-control \
+            ros-humble-ros2-controllers \
+            ros-humble-hardware-interface \
+            ros-humble-pluginlib \
+            ros-humble-realtime-tools \
+            ros-humble-xacro -y
+
+apt update
+apt install libpoco-dev -y
+
+apt update
+apt install ros-humble-rviz2 ros-humble-rviz-common ros-humble-rviz-default-plugins -y
+
+
+
+source install/setup.bash
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+pip install firebase-admin
+
+~/cobot2_ws/src/cooper2/manage# python3 Manage_view.py
+
+'/home/han3/cobot_ws/src/cobot1/cobot1/manage/config/serviceAccountKey.json'
+'/root/cobot2_ws/src/cooper2/manage/...'
+위치 변경
+
+apt update
+# 한글 폰트 및 이모지 지원 폰트 설치
+apt install fonts-nanum fonts-noto-color-emoji -y
+
+# GUI 렌더링에 필요한 필수 라이브러리 (깨짐 방지)
+apt install libgl1-mesa-glx libglib2.0-0 libfontconfig1 libxrender1 libdbus-1-3 -y
+
+
+xhost +local:docker
+
+docker start cobot2_ws1
+docker exec -it   cobot2_ws1  /bin/bash
+
+
+source install/setup.bash
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+python3 ~/cobot2_ws/src/cooper2/manage2/Manage_view.py
+
+python3 Manage_view.py
+
+ls /dev/input/js*
+# 보통 /dev/input/js0 로 나타납니다.
+
+# 1. 먼저 기존 컨테이너를 정지합니다 (이름이 cobot_container라고 가정)
+docker stop cobot2_ws1
+
+# 2. 조이스틱 장치를 포함하여 다시 실행합니다.
+
+
+  ls /dev/input/js*
+
+  docker commit cobot2_ws1 cobot2_ws2_img
+
+  docker start cobot2_ws1
+docker exec -it   cobot2_ws1  /bin/bash
+
+cd ~/cobot2_ws/src/cooper2/manage2/Manage_view.py
+
+
+
+  도커 비번 123456789999
+
+docker start cobot2_ws3
+docker exec -it   cobot2_ws3  /bin/bash
+
+ls /dev/input/js*
+
+cd ~/cobot2_ws/src/cooper2/manage2/Manage_view.py
+
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+python3 ~/cobot2_ws/src/cooper2/manage2/Manage_view.py
+
+
+
+  cd /root/cobot_ws
+colcon build --symlink-install
+source install/setup.bash
+
+cobot2_ws3
+
+docker rm -f cobot2_ws3
+
+docker run -it \
+  --privileged \
+  --net=host \
+  --device=/dev/input/js0:/dev/input/js0 \
+  -v /dev/input:/dev/input \
+  -v /home/han3/cobot_ws:/root/cobot_ws \
+  -v /home/han3/cobot2_ws:/root/cobot2_ws \
+  -v /home/han3/corecode:/root/corecode \
+  -e DISPLAY=$DISPLAY \
+  -v /tmp/.X11-unix:/tmp/.X11-unix \
+  --name cobot2_ws3 \
+  cobot2_ws2_img /bin/bash
+
+
+docker start cobot2_ws3
+docker exec -it   cobot2_ws3  /bin/bash
+
+
+ls /dev/input/js*
+
+cd ~/cobot2_ws/src/cooper2/manage2/Manage_view.py
+
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+python3 ~/cobot2_ws/src/cooper2/manage2/Manage_view.py
+
+
+pip install inputs

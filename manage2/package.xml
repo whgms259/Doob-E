@@ -1,0 +1,35 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>manage2</name>
+  <version>0.0.0</version>
+  <description>Cobot M0609 manage2 — 티칭/저장 + 자동공정 + 조이스틱 + 좌표뷰어 + 그리퍼(RG2 Modbus)</description>
+  <maintainer email="hansemun1@gmail.com">han3</maintainer>
+  <license>TODO: License declaration</license>
+
+  <!-- ROS2 의존성 -->
+  <depend>rclpy</depend>
+  <depend>std_msgs</depend>
+  <depend>sensor_msgs</depend>          <!-- JointState 구독 -->
+  <depend>geometry_msgs</depend>        <!-- TCP/마커 발행 -->
+  <depend>visualization_msgs</depend>   <!-- Manage_3dview 의 RViz 마커 -->
+
+  <!-- Doosan / DSR_ROBOT2 — rosdep 키가 없으면 install 측에서 별도 ros 패키지 -->
+  <!-- (build/run 시점에 동일 워크스페이스의 dsr_msgs2 가 있어야 함) -->
+  <depend>dsr_msgs2</depend>
+
+  <!--
+    Python pip 의존성은 rosdep 으로 관리 안 됨. 별도 설치 필요:
+        pip3 install firebase-admin pymodbus==2.5.3 inputs python-pptx PySide6 ultralytics
+    또는 docker 이미지에 포함.
+  -->
+
+  <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

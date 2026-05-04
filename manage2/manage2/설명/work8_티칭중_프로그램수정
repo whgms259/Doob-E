@@ -1,0 +1,183 @@
+
+
+
+manage2 폴더 내부에 
+Manage2_codi1.py 파일에 
+process1 step 좌표 리스트를 보여주고
+리스트별 수동 이동 버튼을 각각 만들어서 수동위치이동할 수 있게 해줘.
+
+
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+로보플로우.com 사이트에서 라벨링하는 법과
+욜로 학습하는 방법 ~/corecode 폴더 내에 내용 확인하여 방법 설명해줘.
+설명 폴더 안에 욜로_학습하는_방법1.ppt 만들어줘.
+
+manage2 내에 그리퍼 열림/닫힘 명령어를 modbus_griper_test.py 파일을 참고해서
+바꿔줘. src 폴더 내에 파일도 전부 바꿔주고 src/process 폴더 내에 파일도 전부 바꿔줘. 
+디지털 입출력은 연결이 안되어 있어서 전부 바꿀꺼야.
+
+docker start cobot2_ws3
+docker exec -it   cobot2_ws3  /bin/bash
+
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+python3 ~/cobot2_ws/src/cooper2/manage2/Manage_view.py
+
+cd ~/cobot2_ws/src/cooper2/manage2
+
+python3 Manage_view.py
+
+manage2 내에 그리퍼 열림/닫힘 명령어를 modbus_griper_test.py 파일을 참고해서
+바꿔줘. 
+Manage_jog.py 파일 ui에서 파일에서 그리퍼 열림/닫힘이 디지털 출력으로 되어 있어.
+manage2 내에 파일 전부 디지털 출력 되어 있는 것들 전부 modbus_griper_test.py 파일
+내용처럼 바꿔줘. 안바뀌었나봐.
+src 폴더 내에 파일도 전부 바꿔주고 src/process 폴더 내에 파일도 전부 바꿔줘. 
+디지털 입출력은 연결이 안되어 있어서 전부 바꿀꺼야.
+
+
+xhost +local:root
+
+설명 폴더 안에  Manage_jog.py 파일에 사용되는 조이스틱 키값 설명을
+키패드설명1.ppt 파일로 만들어줘.
+
+정리통좌표
+
+난장판좌표
+
+기준좌표
+
+티치/저장 ui에 공정별 영구 설정 저장버튼 이름을 
+db에 저장된 값을 넣어줘.
+
+티칭/저장 창에 j1,j2,j3,j4,j5,j6,GRIP,WAIT,X,Y,Z,A,B,C,속도,품명이름 값을
+더 확장하여 만들어줘. db에 저장해줘.
+manage2 폴더 내에 Manage2_codi123.py에 공정1,2,3 값을 전부 보여주고
+각각 movej이동,movel이동 버튼을 만들어서 누름시 로봇을 이동해줘. 
+속도는 기본값으로 세팅해줘.
+이 내용을 설명 폴더 안에 좌표정의1.ppt 파일로 만들어줘.
+
+
+
+Manage2_codi123.py ui를 Manage_view.py ui 안에 추가해줘.
+
+Manage2_codi123.py 에 db값이 안불러와지는데? 해결하고
+Manage2_codi123.py 에 좌표리스트를 Manage_jog.py의 step  max값만큼 
+좌표를 표현해줘. 
+
+Manage2_codi123.py 에 팝업없이 이동하게 만들어줘.
+그리고 값을 변경하여 db에 저장할 수 있게 만들어줘.
+
+Manage2_codi123.py 좌우 스크롤이 자동으로 움직여져.움직이지 않게 해줘.
+
+Manage_jog.py 재연결시 조이스틱이 움직이지 않아.
+수정해줘.
+
+Manage_jog.py 에 저장된 j1~j6까지 db에 저장된 좌표값이
+Manage2_codi123.py movej 이동시 이상한 곳으로 가
+movel은 정확히 저장된 곳으로 가고
+확인하고 수정해주고 설명 폴더 안에 movej오류1.ppt 파일로 
+오류원인 확인해줘.
+
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+python3 ~/cobot2_ws/src/cooper2/manage2/Manage_view.py
+
+cd ~/cobot2_ws/src/cooper2/manage2
+
+python3 Manage_view.py
+
+Manage_jog.py 에 저장된 j1~j6까지 db에 저장된 좌표값이
+Manage2_codi123.py movej 이동시 이상한 곳으로 가
+movel은 정확히 저장된 곳으로 가고
+확인하고 수정해주고 설명 폴더 안에 movej오류2.ppt 파일로 
+오류원인 확인해줘.
+
+
+
+-------------------------------------------------
+
+codi_code 폴더 안에 codi_code_process1.py 파이선 파일 생성해줘.
+실행시
+
+반복문시작(process3 의 step_max 반복)
+1
+movel명령 process2 에 step1 좌표 이동
+완료후
+2
+movel명령 process3 에 step1~(step_max까지) 좌표 이동
+완료후
+3
+그리퍼 닫기
+완료후
+4
+movel명령 process2 에 step6 좌표 이동
+완료후
+5
+movel명령 process1 에 step1 좌표 이동
+완료후
+6
+그리퍼 열기
+반복문 끝
+movel명령 process2 에 step1 좌표 이동
+
+~/cobot2_ws/src/cooper2/manage2 폴더 내부에
+codi_code1.py 파일에 ui에 codi_code 폴더 안에 파일들을 
+전부 표현하고 실행버튼을 누르면 실행되게 해줘.
+
+python3 codi_code1.py
+
+
+
+codi_code 폴더 안에 codi_code_process2~23.py 파이선 파일 생성해줘.
+실행시
+
+반복문시작(process4~ 의 step_max 반복)
+1
+movel명령 process2 에 step1 좌표 이동
+완료후
+2
+movel명령 process4~25 에 step1~(step_max까지) 좌표 이동
+완료후
+3
+그리퍼 닫기
+완료후
+4
+movel명령 process2 에 step6 좌표 이동
+완료후
+5
+movel명령 process1 에 step1 좌표 이동
+완료후
+6
+그리퍼 열기
+반복문 끝
+movel명령 process2 에 step1 좌표 이동
+
+README 파일 만들어줘. codi_code1.py codi_code 폴더 안에 정리통 실행리스트 UI파일이 있고
+실행시 각 정리통으로 넣어주는 파일이야. 주요 설명을 하고
+Manage_view.py 파일은 좌표 저장 및 수정하는 ui파일이야
+실행방법 및 나머지 파일들 섬명도 순차적으로 해줘.
+설명 폴더 안에는 ui설명1.ppt 만들어줘.
+
+db proces1 step 좌표 리스트 설명 폴더 안에
+db proces1_step_정리통좌표_리스트.엑셀 파일로 만들어줘.
+
+
+db proces1 step 좌표 리스트 설명 폴더 안에
+db proces1_step_정리통좌표_리스트.엑셀 파일로 만들어줘.
+
+README 파일 만든 것 
+~/doobE/src 폴더 안에 README.md 에 똑같이 내용 복사해줘.
+
+
+
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+python3 ~/doobE/src/manage2/manage2/Manage_view.py
+
+cd ~/doobE/src/manage2/manage2
+
+python3 Manage_view.py
+python3 codi_code1.py
+

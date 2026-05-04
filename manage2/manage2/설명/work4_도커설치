@@ -1,0 +1,126 @@
+
+
+portainer 설치 및 Mounting
+
+docker run -d -p 9000:9000 --name portainer --restart=always -v /var/run/docker.sock:/var/run/docker.sock -v portainer_data:/data portainer/portainer-ce
+
+web browser에서 http://localhost:9000 접속
+
+1. Host에서 ros2_ws/src 디렉토리 생성
+2. host PC cyclonedds로 설정
+3. object_detection과 od_msg 디렉토리를 ros2_ws/src 디렉토리에 복사해둠
+4. ros:humble image 다운로드
+    - docker pull ros:humble
+5. ros:humble 컨테이너 생성
+    - docker run -it --name object_detection --network host -e DISPLAY=$DISPLAY -v ~/ros2_ws:/home/ros2_ws --env ROS_DOMAIN_ID=99 --env RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ros:humble
+6. Cyclone DDS 설치
+    - sudo apt update
+    - sudo apt install -y ros-humble-rmw-cyclonedds-cpp ros-humble-cyclonedds
+7. CV외 설치
+    - sudo apt install -y python3-opencv python3-pip python3-colcon-common-extensions ros-humble-cv-bridge
+    - pip install "numpy<2" ultralytics
+    - (#numpy1.21.5 또는 1.26.4 유지. 이 옵션이 없는 경우 numpy2.2.6으로 업그레이드 됨)
+8. 패키지 생성
+    - cd ~/ros2_ws/src
+    - ros2 pkg create --build-type ament_python realsense_subscriber
+9. Host에서 realsense launch  실행
+10. Host와 컨테이너에서 각각 realsense topic 확인하기
+
+11. realsense_subscriber 패키지 디렉토리에 아래 코드 2개 모두 복사하고 [setup.py](http://setup.py)  수정 후 build하고 실행해보기
+12. callback Text 출력
+
+13. 컨테이너가 Host의 GUI(X11)에 접근 권한(Host에서 실행)
+    - xhost +local:docker
+14. callback image 출력
+
+
+
+## **5. Pick_and_place_voice 패키지 분리(Dependency 제거)**
+
+**object_detection Node만 컨테이너에서 실행**
+
+1. object_detection과 od_msg 디렉토리를 ros2_ws 디렉토리에 복사
+2. build 후 node 실행
+3. voice_processing node와 robot_control node는 Host에서 실행
+4. 3개 노드가 정상적으로 데이터 송수신 등 통신이 잘 동작하는지 확인
+
+
+
+## **6. 도커 컨테이너 자주 사용하는 명령어**
+
+#### A. Image 관련 명령어
+
+1. docker pull ros:humble
+2. docker images
+3. docker rmi imageID
+4. docker build -t my_image .
+5. docker tag as_is_image new_image
+6. docker push username/image
+
+#### B. 컨테이너 생성/관리
+
+1. docker run -it ros:humble
+    1. -it                    # 터미널
+    2. -d                    # 백그라운드
+    3. --name           # 이름
+    4. -p 8080:80      # 볼륨
+    5. -v ~/data:/data # GPU
+    6. --gpus all            # 네트워크
+    7. --network net1
+2. background에서 컨테이너 계속 실행하는 옵션
+    - docker run -dit --name numpy124 numpy124 bash
+    - docker run -dit --rm --name numpy124 numpy124 bash
+    - docker run -it --rm --name numpy124 numpy124 bash
+    - docker run -it -d --name numpy124 numpy124 bash
+3. docker ps
+4. docker ps -a
+5. docker stop container_name
+6. docker start container_name
+7. docker restart container_name
+8. docker rm container_name
+9. docker rm -f container_name     # 강제 삭제
+
+#### C. 컨테이너 내부 접속, 복사, 로그
+
+1. docker exec -it ros_humble /bin/bash
+
+2. docker start -ai container_name
+3. docker cp file.txt container_name:/path          # Host → Container
+4. docker cp numpy_check.py numpy124:/app/numpy_check.py
+5. cocker cp container_name:/path/file.txt          # Container → Host
+6. docker logs container_name
+7. docker logs -f container_name
+8. docker inspect container_name
+9. docker stats
+
+#### D. 네트워크, 볼륨
+
+1. docker network create my_network
+2. docker network ls
+3. docker run --network my_network ubuntu
+4. docker volume create mny_volume
+5. docker volume ls
+6. docker run -v my_volume:/data ubuntu
+
+### E. 기타
+
+1. docker system prune
+2. docker info
+3. background에서 컨테이너 계속 실행하는 옵션
+    - docker run -it -d --name numpy124 numpy124 bash
+    - docker run -dit --name numpy124 numpy124 bash
+    - docker run -dit --rm --name numpy124 numpy124 bash
+    - docker run -it --rm --name numpy124 numpy124 bash
+4. host에서 source code 수정하는 경우 컨테이너에도 즉시 반영되는 볼륨 마운트
+5. sudo apt update && sudo apt install -y unzip
+6. docker cp realsense_subscriber.zip object_detection_node:/root/ros2_ws/src #zip파일 copy
+7. sudo chmod -R 777 ~/ros2_ws          #권한풀기
+
+~/cobot2_ws/설명/work4_도커설치 파일내용 파악 후 도커 설치부터
+컨테이너 만들 때 ros2 humble ,~/cobot2_ws 폴더안에 있는 ros2파일도 같이 넣어주고
+~/corecode 내에 내용이 적용되어 로봇이 실행될 수 있게 적동되어 이미지 파일 만들어서 
+컨테이너에 올리는 법을 설명 폴더 안에  도커설치및실행1.ppt 파일에 설명을 자세히 해줘.
+
+
+
+도커 비번 123456789999
