@@ -1,14 +1,16 @@
 <?xml version="1.0"?>
 <sdf version="1.7">
   <!--
-    Visual floor marker for the messy_place spawn region (350x300mm).
-    4 thin border lines only — no fill. Charcoal color, invisible to YOLO.
-    Spawn at world (0.425, 0.050, 0.002).
+    Visual floor marker + high-friction collision floor for the messy_place spawn region (350x300mm).
+    Friction floor (mu=100) stops objects from sliding out after landing.
+    No walls — gripper moves freely above. Spawn at world (0.425, 0.050, 0.001).
   -->
   <model name="messy_place">
     <static>true</static>
     <link name="link">
       <pose>0 0 0 0 0 0</pose>
+
+      <!-- ── Visual border lines (no collision) ── -->
 
       <!-- Top edge (y+) -->
       <visual name="top">
@@ -50,7 +52,28 @@
         </material>
       </visual>
 
-      <!-- No collision — purely visual -->
+      <!-- ── High-friction floor panel (collision only, no visual) ── -->
+      <!-- mu=100 stops objects from sliding/rolling after landing.   -->
+      <!-- 1mm thin — no interference with gripper above.            -->
+      <collision name="friction_floor">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><box><size>0.350 0.300 0.001</size></box></geometry>
+        <surface>
+          <friction>
+            <ode>
+              <mu>100</mu>
+              <mu2>100</mu2>
+            </ode>
+          </friction>
+          <contact>
+            <ode>
+              <kd>1000</kd>
+              <max_vel>0.01</max_vel>
+            </ode>
+          </contact>
+        </surface>
+      </collision>
+
     </link>
   </model>
 </sdf>
