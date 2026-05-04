@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# v1.2 | 2026.05.04 | 마이크 device 기본값 변경 (10 → 6, C270 HD WEBCAM)
+# v1.3 | 2026.05.04 | APP_STATE 초기 mock data 제거
 import json
 import os
 import sys
@@ -100,56 +100,19 @@ FRAMES = {
 APP_STATE = {
     "vision": {
         "topic": "/vision/detected_objects",
-        "timestamp": "2026-04-30T15:00:00Z",
-        "total_count": 3,
-        "objects": [
-            {
-                "id": "obj_001",
-                "category": "bolt",
-                "color": "red",
-                "shape": "hexagon",
-                "coordinates": {"x": 125.5, "y": 340.2, "z": 15.0},
-            },
-            {
-                "id": "obj_002",
-                "category": "nut",
-                "color": "yellow",
-                "shape": "square",
-                "coordinates": {"x": 260.8, "y": 211.4, "z": 18.0},
-            },
-            {
-                "id": "obj_003",
-                "category": "tool",
-                "name": "wrench",
-                "color": None,
-                "shape": None,
-                "coordinates": {"x": 400.1, "y": 120.5, "z": 20.0},
-            },
-        ],
+        "timestamp": None,
+        "total_count": 0,
+        "objects": [],
     },
-    "command": {
-        "topic": "/system/command",
-        "command_id": "cmd_1001",
-        "raw_text": "모양에 따라 볼트, 너트를 각각 정리해주고 공구 또한 공구통에 정리해줘.",
-        "action": "sort",
-        "primary_criteria": "shape",
-        "targets": ["bolt", "nut", "tool"],
-        "destinations": {
-            "square": "box_A",
-            "triangle": "box_B",
-            "hexagon": "box_C",
-            "cross": "box_D",
-            "tool": "toolbox_main",
-        },
-    },
+    "command": {},
     "robot": {
         "topic": "/robot/status",
-        "timestamp": "2026-04-30T15:00:05Z",
-        "state": "moving",
-        "current_target_id": "obj_001",
-        "task_progress": {"current": 1, "total": 8},
-        "message": "빨간색 육각 볼트를 box_C로 이동 중입니다.",
-        "raw_text": "빨간색 육각 볼트 잡아서 C 상자에 넣어줘",
+        "timestamp": None,
+        "state": "idle",
+        "current_target_id": None,
+        "task_progress": {"current": 0, "total": 0},
+        "message": None,
+        "raw_text": None,
     },
     "voice": {
         "topic": "/voice/wake_word",

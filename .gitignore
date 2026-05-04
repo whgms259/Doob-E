@@ -16,6 +16,11 @@ __pycache__/
 .env
 *.env
 
+# ML 모델
+*.pt
+*.pth
+*.pkl
+
 # 기타 안쓰는 파일
 ./stt/
 ./wake_word_training/
