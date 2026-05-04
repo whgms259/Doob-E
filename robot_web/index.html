@@ -17,7 +17,7 @@
     </div>
     <div class="color-picker">
         <span>Particle Color:</span>
-        <input type="color" id="colorInput" value="#00ffff" onchange="updateColor(this.value)">
+        <input type="color" id="colorInput" value="#1e4bff" onchange="updateColor(this.value)">
     </div>
 </div>
 
@@ -33,6 +33,7 @@
                     <span class="status-pill">Task: <strong id="hudAction">sort</strong></span>
                     <span class="status-pill voice-pill" id="voiceStatusPill">Voice: <strong id="voiceStatus">idle</strong></span>
                     <span class="status-pill">Active Hand: <strong id="activeHandStatus">searching</strong></span>
+                    <span class="status-pill admin-hover-pill" id="adminHoverPill">Hover: <strong id="adminHoverState">Standby</strong></span>
                 </div>
             </div>
             <div class="header-progress">
@@ -102,7 +103,16 @@
     </div>
 </div>
 
-<div id="status">Waiting for camera... Move hands to expand/scale</div>
+<div id="ttsCaption" aria-live="polite"></div>
+<div id="status">Waiting for camera... Hover zone enables hand clicks</div>
+<div id="hoverZone" aria-hidden="true">
+    <div class="hover-zone-label">Hover Zone</div>
+    <div class="hover-zone-state" id="hoverZoneState">Standby</div>
+    <div class="hover-zone-progress">
+        <div id="hoverZoneProgress"></div>
+    </div>
+</div>
+<div id="hoverModeNotice" aria-live="polite"></div>
 <div id="handCursor" aria-hidden="true">
     <div id="handCursorProgress"></div>
 </div>
@@ -112,6 +122,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
 
-<script src="./app.js?v=20260430-hand-debug"></script>
+<script src="./app.js?v=20260503-hand-clicks-color"></script>
 </body>
 </html>
