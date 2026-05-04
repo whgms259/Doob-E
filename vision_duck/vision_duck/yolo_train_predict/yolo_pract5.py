@@ -2,7 +2,7 @@ import sys
 import os
 import glob
 
-sys.path.insert(0, "/home/kimd/doobE/src/vision_duck/vision_duck/Calibration_Tutorial")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Calibration_Tutorial"))
 
 import rclpy
 import cv2
