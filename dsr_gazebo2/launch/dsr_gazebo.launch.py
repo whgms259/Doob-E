@@ -1,4 +1,4 @@
-# v1.5 | 2026.05.04 03:27 | doobe.sdf + doobe_gui.config 적용 (카메라 센서, 초기 시점)
+# v1.6 | 2026.05.04 | depth_camera bridge 추가 (/d435i/depth/image_raw)
 #  dsr_bringup2
 #  Author: Minsoo Song (minsoo.song@doosan.com)
 #
@@ -205,6 +205,7 @@ def generate_launch_description():
         arguments=[
             '/d435i/color/image_raw@sensor_msgs/msg/Image[ignition.msgs.Image',
             '/d435i/color/camera_info@sensor_msgs/msg/CameraInfo[ignition.msgs.CameraInfo',
+            '/d435i/depth/image_raw@sensor_msgs/msg/Image[ignition.msgs.Image',
         ],
         output='log',
     )
