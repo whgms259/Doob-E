@@ -7,22 +7,36 @@
         - 키 형식: "{색}_{모양}_{종류}" 한국어 라벨 (예: "빨강_사각_너트")
         - None이면 Firebase prosess1 전체(32 step: 너트 16 + 볼트 16)를 동적 조회
         - Firebase 실패 시 하단 주석 _HARDCODED_BIN_POSITIONS 활성화하여 사용
+    status_emitter : StatusEmitter — Interface 3 (Robot Status) 발행기
+        - 기본: stdout에 한 줄 JSON
+        - 통합 시: ROS2 publisher 등을 callable로 주입 (StatusEmitter docstring 참조)
 
 흐름:
-    1. command.action 검사 (sort 외 무시)
-    2. vision_data.objects를 command.targets로 필터링
-    3. 각 객체별 매핑:
-         - 너트/볼트: (color, shape, category) → "빨강_사각_너트" 라벨 → bin_positions 직접 조회
-                     LLM destinations / primary_criteria는 사용 안 함
-                     (16종 개별 슬롯이라 4박스 추상화로 표현 불가)
-         - 도구: LLM destinations["tool"]을 라벨로 사용
-    4. pick & place 시퀀스 실행
+    1. command.action 분기:
+         - "sort"  → 정리 실행 (_execute_sort)
+         - "stop"  → 즉시 중단 신호 (실행 시작 전이면 no-op)
+         - 그 외   → 경고 후 종료 ("prepare" 등은 향후 Stage 3에서 추가)
+    2. _execute_sort:
+         a. vision_data.objects 중 command.targets 카테고리이고 command.exclude에
+            매칭되지 않는 객체만 필터.
+            exclude entry 형식:
+              - 카테고리 전체:  "nut" / "bolt" / "tool"
+              - 부품 구체 라벨: "<color>_<shape>_<category>"  예: "yellow_square_nut"
+              - 도구 구체 라벨: "tool_<name>"                예: "tool_wrench"
+         b. 각 객체별 매핑:
+              - 너트/볼트: (color, shape, category) → "빨강_사각_너트" 한국어 라벨
+                          → bin_positions 직접 조회 (Firebase prosess1)
+                          (LLM destinations/primary_criteria는 사용 안 함 — 16슬롯 매핑이라)
+              - 도구: LLM destinations["tool"] 라벨 사용
+         c. pick & place 시퀀스 실행
 """
 
+import json
 import os
 import sys
 import time
-from typing import Optional
+from datetime import datetime, timezone
+from typing import Callable, Optional, Union
 
 import rclpy
 import DR_init
@@ -56,6 +70,11 @@ DB_URL   = 'https://bingsu-robot-8ee64-default-rtdb.asia-southeast1.firebasedata
 _COLOR_KR    = {"red": "빨강", "blue": "파랑", "green": "초록", "yellow": "노랑"}
 _SHAPE_KR    = {"triangle": "삼각", "square": "사각", "hexagon": "육각", "cross": "십자"}
 _CATEGORY_KR = {"nut": "너트", "bolt": "볼트"}
+
+# exclude entry 파싱용 — 키워드가 어느 차원인지 판별
+_KNOWN_COLORS     = set(_COLOR_KR.keys())     # {"red","blue","green","yellow"}
+_KNOWN_SHAPES     = set(_SHAPE_KR.keys())     # {"triangle","square","hexagon","cross"}
+_KNOWN_CATEGORIES = {"nut", "bolt", "tool"}
 
 
 def _build_item_label(color: str, shape: str, category: str):
@@ -131,10 +150,69 @@ def load_bin_positions_from_firebase() -> dict:
     return bins
 
 
+# ── Interface 3 (Robot Status) emitter ─────────────────────────────────
+class StatusEmitter:
+    """Interface 3 형식의 robot status dict를 채널에 발행.
+
+    채널:
+      - "stdout" (기본): dict를 한 줄 JSON으로 print. 통합 전 테스트용.
+      - callable(dict): 통합팀이 ROS2 publisher 등 임의 채널 주입 시 dict 그대로 전달.
+
+    ROS2 통합 시점에 사용 예:
+        pub = node.create_publisher(String, "/robot/status", 10)
+        emitter = StatusEmitter(channel=lambda d: pub.publish(
+            String(data=json.dumps(d, ensure_ascii=False))
+        ))
+        executor = PickPlaceExecutor(status_emitter=emitter)
+    """
+
+    TOPIC = "/robot/status"
+
+    def __init__(self, channel: Union[str, Callable[[dict], None]] = "stdout"):
+        self.channel = channel
+        self._task_total = 0
+        self._task_current = 0
+        self._raw_text = ""
+
+    def begin_task(self, total: int, raw_text: str = ""):
+        """새 sort 사이클 시작 시 호출. 진행률 카운터 초기화 + raw_text 보관."""
+        self._task_total = total
+        self._task_current = 0
+        self._raw_text = raw_text or ""
+
+    def advance(self):
+        """객체 한 개 처리 시작 시 호출. task_progress.current += 1."""
+        self._task_current += 1
+
+    def emit(self, state: str, message: str = "", current_target_id: Optional[str] = None):
+        """Interface 3 dict 생성 후 채널로 발행."""
+        payload = {
+            "topic": self.TOPIC,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "state": state,
+            "current_target_id": current_target_id,
+            "task_progress": {
+                "current": self._task_current,
+                "total": self._task_total,
+            },
+            "message": message,
+            "raw_text": self._raw_text,
+        }
+        self._send(payload)
+
+    def _send(self, payload: dict):
+        if self.channel == "stdout":
+            print(json.dumps(payload, ensure_ascii=False), flush=True)
+        elif callable(self.channel):
+            self.channel(payload)
+        # 그 외 채널은 무시 (잘못된 주입 방어)
+
+
 class PickPlaceExecutor:
     """vision_data + command + bin_positions로 픽 앤 플레이스 실행."""
 
-    def __init__(self, bin_positions: Optional[dict] = None):
+    def __init__(self, bin_positions: Optional[dict] = None,
+                 status_emitter: Optional[StatusEmitter] = None):
         if bin_positions is None:
             try:
                 bin_positions = load_bin_positions_from_firebase()
@@ -143,6 +221,7 @@ class PickPlaceExecutor:
                 print(f"⚠ Firebase 로드 실패 ({e}). 위쪽 _HARDCODED_BIN_POSITIONS 주석 해제 검토 필요.")
                 bin_positions = {}
         self.bin_positions = bin_positions
+        self.status = status_emitter or StatusEmitter()  # 기본 stdout
 
         if not rclpy.ok():
             rclpy.init()
@@ -186,56 +265,163 @@ class PickPlaceExecutor:
 
         return None
 
-    def _filter_objects(self, vision_data: dict, command: dict):
-        targets = set(command.get("targets") or [])
-        for obj in vision_data.get("objects", []):
-            if obj.get("category") in targets:
-                yield obj
+    @staticmethod
+    def _parse_exclude_entry(entry: str):
+        """exclude entry 한 개 → (color, shape, category, name) 제약 튜플.
+        각 슬롯은 None이면 '제약 없음(any)' 의미.
 
-    # ── 모션 ────────────────────────────────────────────────────────────
-    def _pick_and_place(self, pick_pos: list, drop_pos: list):
-        """yolo_pract5 패턴: 픽 → -20mm → close → +20mm → drop+30mm → drop → open → ORIGIN."""
+        지원 형식:
+          - 단일 키워드:   "red", "square", "nut"  → 한 차원만 제약
+          - 부분 조합:    "red_nut", "yellow_square", "red_square_nut"
+                          → "_"로 쪼개 각 토큰을 색/모양/카테고리로 분류
+          - 도구 이름:    "tool_<name>"  예: "tool_wrench" → cat=tool + name=wrench
+        """
+        if not entry:
+            return (None, None, None, None)
+        # 도구 이름 우선 처리
+        if entry.startswith("tool_") and len(entry) > 5:
+            return (None, None, "tool", entry[5:])
+
+        color, shape, category = None, None, None
+        for tok in entry.split("_"):
+            if tok in _KNOWN_COLORS:
+                color = tok
+            elif tok in _KNOWN_SHAPES:
+                shape = tok
+            elif tok in _KNOWN_CATEGORIES:
+                category = tok
+            # 알 수 없는 토큰은 무시 (잘못된 라벨이면 아무것도 매칭 안 됨)
+        return (color, shape, category, None)
+
+    @classmethod
+    def _matches_exclude(cls, obj: dict, exclude_list) -> bool:
+        """객체 1개가 exclude 리스트의 어느 entry와 매칭되는지 검사.
+        entry의 비어있지 않은 모든 제약(color/shape/category/name)이 obj와 일치하면 True.
+        """
+        if not exclude_list:
+            return False
+        obj_color = obj.get("color")
+        obj_shape = obj.get("shape")
+        obj_cat   = obj.get("category")
+        obj_name  = obj.get("name")
+
+        for entry in exclude_list:
+            c, s, cat, name = cls._parse_exclude_entry(entry)
+            # 빈 entry (제약 0개)는 매칭 안 함
+            if c is None and s is None and cat is None and name is None:
+                continue
+            if c   is not None and obj_color != c:   continue
+            if s   is not None and obj_shape != s:   continue
+            if cat is not None and obj_cat   != cat: continue
+            if name is not None and obj_name != name: continue
+            return True
+        return False
+
+    def _filter_objects(self, vision_data: dict, command: dict):
+        """targets 카테고리에 속하고 exclude에 해당하지 않는 객체만 yield."""
+        targets = set(command.get("targets") or [])
+        exclude = command.get("exclude") or []
+        for obj in vision_data.get("objects", []):
+            if obj.get("category") not in targets:
+                continue
+            if self._matches_exclude(obj, exclude):
+                continue
+            yield obj
+
+    # ── 모션 (5단계 status emit 포함) ────────────────────────────────────
+    def _pick_and_place(self, pick_pos: list, drop_pos: list,
+                        target_id: Optional[str] = None, target_label: str = ""):
+        """yolo_pract5 패턴: 픽 → -20mm → close → +20mm → drop+30mm → drop → open → ORIGIN.
+        각 단계 전 Interface 3 status emit (moving/picking/placing).
+        """
+        # 1) moving — 픽업 위치로 이동
+        self.status.emit("moving", f"{target_label} 픽업 위치로 이동", target_id)
         self._movel(self._posx(pick_pos), vel=VELOCITY, acc=ACC)
+
+        # 2) picking — 하강 + 그리퍼 닫기 + 상승
+        self.status.emit("picking", f"{target_label} 집는 중", target_id)
         self._movel(self._posx([0, 0, -20, 0, 0, 0]), vel=VELOCITY, acc=ACC, mod=self._DR_MV_MOD_REL)
         gm.gripper_close()
         self._wait(1)
         self._movel(self._posx([0, 0, 20, 0, 0, 0]), vel=VELOCITY, acc=ACC, mod=self._DR_MV_MOD_REL)
 
+        # 3) moving — 드롭 위치로 이동 (+30mm 위 경유)
+        self.status.emit("moving", f"{target_label} 드롭 위치로 이동", target_id)
         drop_high = drop_pos[:2] + [drop_pos[2] + 30] + drop_pos[3:]
         self._movel(self._posx(drop_high), vel=VELOCITY, acc=ACC)
         self._movel(self._posx(drop_pos), vel=VELOCITY, acc=ACC)
+
+        # 4) placing — 그리퍼 열기
+        self.status.emit("placing", f"{target_label} 슬롯에 놓는 중", target_id)
         gm.gripper_open()
         self._wait(1)
 
+        # 5) moving — 원점 복귀
+        self.status.emit("moving", "원점으로 복귀", target_id)
         self._movel(self._posx(ORIGIN_POS), vel=VELOCITY, acc=ACC)
 
-    # ── 외부 진입점 ──────────────────────────────────────────────────────
-    def execute(self, vision_data: dict, command: dict):
-        action = command.get("action")
-        if action == "stop":
-            print("⏹ stop 명령 — 동작 안 함")
-            return
-        if action != "sort":
-            print(f"⚠ 미지원 action={action!r} (현재 sort만 처리)")
+    # ── action 분기 ─────────────────────────────────────────────────────
+    def _execute_sort(self, vision_data: dict, command: dict):
+        """sort: targets에 속하고 exclude에 없는 모든 객체를 자기 슬롯으로 이동."""
+        objects = list(self._filter_objects(vision_data, command))
+        raw_text = command.get("raw_text", "")
+        self.status.begin_task(total=len(objects), raw_text=raw_text)
+
+        if not objects:
+            self.status.emit("idle", "처리할 객체 없음 — targets/exclude 필터 결과 0개")
             return
 
+        print(f"🚀 sort 시작 — 대상 {len(objects)}개 (raw_text: {raw_text!r})")
+
+        # 시작 — 원점 이동 + 그리퍼 초기 열기
+        self.status.emit("moving", "원점으로 이동 (작업 시작)")
         self._movel(self._posx(ORIGIN_POS), vel=VELOCITY, acc=ACC)
         gm.gripper_open()
 
-        for obj in self._filter_objects(vision_data, command):
+        for obj in objects:
+            self.status.advance()  # task_progress.current += 1
+            oid = obj["id"]
+            color = obj.get("color")
+            shape = obj.get("shape")
+            cat   = obj.get("category")
+            label = f"{color}_{shape}_{cat}" if color and shape else (obj.get("name") or oid)
+
             drop_pos = self._resolve_destination(obj, command)
             if drop_pos is None:
-                print(f"  스킵 {obj['id']} ({obj.get('category')}/{obj.get('color')}/{obj.get('shape')}) — 매칭 박스 없음")
+                self.status.emit("error", f"{label} 매칭 슬롯 없음 — 스킵", oid)
                 continue
 
             c = obj["coordinates"]
-            # 객체 자세각도는 ORIGIN_POS 자세 그대로 사용 (회전축 보정 없음)
             pick_pos = [c["x"], c["y"], c["z"]] + ORIGIN_POS[3:]
-            print(f"▶ 픽업 {obj['id']} ({obj.get('color')}/{obj.get('shape')}) → drop {drop_pos[:3]}")
-            self._pick_and_place(pick_pos, drop_pos)
+            self._pick_and_place(pick_pos, drop_pos, target_id=oid, target_label=label)
 
-        self._movel(self._posx(ORIGIN_POS), vel=VELOCITY, acc=ACC)
-        print("🏁 모든 작업 완료")
+        # 종료
+        self.status.emit("idle", "모든 작업 완료")
+        print("🏁 sort 완료")
+
+    # ── 외부 진입점 ──────────────────────────────────────────────────────
+    def execute(self, vision_data: dict, command: dict):
+        """Interface 2(LLM command)의 action에 따라 분기 실행.
+
+        지원: sort, stop
+        미지원(향후): prepare (작업 레시피 기반 세팅 — Stage 3)
+        """
+        action = command.get("action")
+        raw_text = command.get("raw_text", "")
+        # status emitter는 execute 전체에서 공유하므로 raw_text를 미리 보관
+        self.status.begin_task(total=0, raw_text=raw_text)
+
+        if action == "stop":
+            self.status.emit("idle", "stop — 즉시 중단 신호 (실행 시작 전이라 동작 안 함)")
+            return
+
+        if action == "sort":
+            self._execute_sort(vision_data, command)
+            return
+
+        self.status.emit(
+            "error",
+            f"미지원 action={action!r} — 현재 'sort'/'stop'만 처리. 'prepare' 등은 Stage 3 예정.")
 
     def shutdown(self):
         try:
@@ -320,9 +506,11 @@ if __name__ == "__main__":
   ]
 }
     # ── command 실제 사용 필드 ──────────────────────────────────────
-    #   action         : "sort"만 동작 (그 외 무시/경고)
-    #   targets        : 이 카테고리의 객체만 처리 (예: ["nut"])
+    #   action            : "sort" 또는 "stop" (그 외는 경고)
+    #   targets           : 이 카테고리의 객체만 처리 (예: ["nut", "bolt"])
+    #   exclude           : sort 대상에서 제외할 라벨/카테고리 (예: ["yellow_square_nut", "tool"])
     #   destinations.tool : 도구 슬롯 라벨 (도구 객체에만 사용)
+    #   raw_text          : 진행 로그/Interface 3 emit에 사용
     # ── 무시되는 필드 (Interface 2 스펙 호환용으로만 둠) ─────────────
     #   primary_criteria, destinations.square/triangle/hexagon/cross/red/blue/...
     #   → 너트·볼트는 (color+shape+category)로 한국어 슬롯 라벨을 직접 만들어
@@ -330,18 +518,24 @@ if __name__ == "__main__":
     dummy_command = {
         "topic": "/system/command",
         "command_id": "cmd_test",
-        "raw_text": "너트 정리해줘",
+        "raw_text": "노란 사각 너트 빼고 정리해줘",
         "action": "sort",
-        "primary_criteria": "shape",  # informational only — Module 2 로직에선 미사용
-        "targets": ["nut"],
+        "primary_criteria": "shape",   # informational only — Module 2 로직에선 미사용
+        "targets": ["nut", "bolt"],    # 처리 대상 카테고리
+        "exclude": ["yellow_square_nut"],  # 이 라벨에 해당하는 객체만 sort 제외
         "destinations": {
-            # 너트/볼트는 아래 4개 키 무시됨
+            # 너트/볼트는 아래 4개 키 무시됨 (16슬롯 매칭이라)
             "square": "box_A", "triangle": "box_B", "hexagon": "box_C", "cross": "box_D",
             # 도구일 때만 사용 (현재 모델은 도구 미감지)
             "tool": "toolbox_main",
         },
     }
 
+    # status_emitter 기본값(stdout) 사용 — Interface 3 dict가 한 줄 JSON으로 출력됨.
+    # 통합 시 ROS2 publisher로 교체:
+    #     emitter = StatusEmitter(channel=lambda d: pub.publish(
+    #         String(data=json.dumps(d, ensure_ascii=False))))
+    #     executor = PickPlaceExecutor(status_emitter=emitter)
     executor = PickPlaceExecutor()
     try:
         executor.execute(dummy_vision, dummy_command)

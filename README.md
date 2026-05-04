@@ -1,6 +1,107 @@
 # Doob-E
 Doosan Robotics Clean up Robot Doobby aka Doob-E lol
 
+---
+
+# 📡 시스템 인터페이스 규약 (Single Source of Truth)
+
+파트 간 데이터 교환은 아래 3개 JSON 인터페이스로만 이뤄집니다. **신규 코드를 작성하거나 통합할 땐 반드시 이 형식을 준수해주세요.**
+
+## 1. 👁️ 비전 데이터 (Vision Data)
+
+**발신:** Vision 파트 (YOLO) → **수신:** LLM, Web 파트
+카메라가 실시간으로 인식한 물체의 속성과 3D 좌표를 전달합니다.
+
+```json
+{
+  "topic": "/vision/detected_objects",
+  "timestamp": "2026-04-30T15:00:00Z",
+  "total_count": 2,
+  "objects": [
+    {
+      "id": "obj_001",
+      "category": "bolt",       // 분류: bolt, nut, tool
+      "color": "red",           // 색상: red, yellow, green, blue
+      "shape": "hexagon",       // 모양: square, triangle, hexagon, cross
+      "coordinates": {
+        "x": 125.5,
+        "y": 340.2,
+        "z": 15.0
+      }
+    },
+    {
+      "id": "obj_002",
+      "category": "tool",
+      "name": "wrench",         // 도구 이름 (도구일 경우에만 사용)
+      "color": null,            // 도구는 색상/모양 기준 분류가 아니므로 null
+      "shape": null,
+      "coordinates": {
+        "x": 400.1,
+        "y": 120.5,
+        "z": 20.0
+      }
+    }
+  ]
+}
+```
+
+## 2. 🧠 명령 데이터 (LLM Command Data)
+
+**발신:** LLM 파트 (선규 PM) → **수신:** Robot 파트, Web 파트
+사용자의 자연어 명령을 로봇이 이해할 수 있는 행동 지침으로 파싱하여 전달합니다.
+
+```json
+{
+  "topic": "/system/command",
+  "command_id": "cmd_1001",
+  "raw_text": "노랑 사각 너트와 공구 빼고 모양에 따라 정리해줘.",
+  "action": "sort",                 // 동작: sort(정리 통합), stop(즉시 중단)
+  "primary_criteria": "shape",      // 정렬 기준: shape, color (없으면 null)
+  "targets": ["bolt", "nut"],       // 처리 대상 카테고리
+  "exclude": [                      // sort 대상에서 제외할 라벨. 색·모양·카테고리 키워드를
+                                    // "_"로 자유 조합. 명시한 차원만 제약(나머지 any).
+    "yellow_square_nut",            //   풀 조합: 노랑 사각 너트만
+    "red"                           //   단일 키워드: 빨강 모두 (모양·종류 무관)
+                                    //   2차원 조합: "red_nut", "yellow_square" 등
+                                    //   카테고리: "nut", "bolt", "tool"
+                                    //   특정 도구: "tool_wrench"
+  ],
+  "destinations": {                 // 로봇 파트에서 미리 티칭해둔 목적지 Zone 맵핑
+    "square": "box_A",
+    "triangle": "box_B",
+    "hexagon": "box_C",
+    "cross": "box_D",
+    "tool": "toolbox_main"
+  }
+}
+```
+
+> **action 통합 노트**: 초안의 `clear`(특정 물건 치우기)는 `sort` + `exclude`로 통합되었습니다.
+> "노랑 사각 너트 빼고 정리해줘" = `action: "sort"` + `exclude: ["yellow_square_nut"]`.
+> `stop`은 즉시 중단 인터럽트로 별도 유지.
+
+## 3. 🤖 로봇 상태 데이터 (Robot Status Data)
+
+**발신:** Robot 파트 (ROS2) → **수신:** Web 파트
+로봇팔의 현재 동작 상태와 진행률을 웹 UI(대시보드)에 실시간으로 렌더링하기 위해 전달합니다.
+
+```json
+{
+  "topic": "/robot/status",
+  "timestamp": "2026-04-30T15:00:05Z",
+  "state": "moving",              // 상태: idle, moving, picking, placing, error
+  "current_target_id": "obj_001", // 현재 제어 중인 물체의 ID (Vision Data와 매칭)
+  "task_progress": {
+    "current": 1,                 // 현재 처리 중인 물체 순번
+    "total": 8                    // 총 처리해야 할 물체 수
+  },
+  "message": "빨간색 육각 볼트를 box_C로 이동 중입니다.", // 프론트엔드 출력용 텍스트
+  "raw_text": "빨간색 육각 볼트 잡아서 C 상자에 넣어줘"   // 사용자가 입력한 음성/텍스트 원문 (예시)
+}
+```
+
+---
+
 # stt(Package)
 이 부분만 보시면 됩니다.
 
@@ -91,23 +192,97 @@ python3 src/manage2/manage2/pick_place_module.py
 
 Firebase 조회 실패 대비 [pick_place_module.py:74-107](manage2/manage2/pick_place_module.py#L74-L107)에 32 step 좌표 스냅샷이 주석으로 박혀있음. 활성화하려면 주석 해제 후 `load_bin_positions_from_firebase`의 except 블록에서 리턴.
 
+### Interface 3 (Robot Status) emit
+
+작업 진행 중 매 단계 전이 시점에 [Interface 3 spec](#3--로봇-상태-데이터-robot-status-data) 형식 dict를 발행합니다. **`StatusEmitter` 클래스**가 담당.
+
+**emit 시점** (객체 1개당 5회 + idle/error 단발):
+
+| 시점 | state | 예시 message |
+|---|---|---|
+| sort 시작 (원점 이동 전) | `moving` | "원점으로 이동 (작업 시작)" |
+| 객체 픽업 위치 도착 전 | `moving` | "blue_square_nut 픽업 위치로 이동" |
+| 그리퍼 닫기 직전 | `picking` | "blue_square_nut 집는 중" |
+| 들고 드롭 위치 이동 직전 | `moving` | "blue_square_nut 드롭 위치로 이동" |
+| 그리퍼 열기 직전 | `placing` | "blue_square_nut 슬롯에 놓는 중" |
+| 원점 복귀 직전 | `moving` | "원점으로 복귀" |
+| 모든 객체 처리 완료 | `idle` | "모든 작업 완료" |
+| 매칭 슬롯 없는 객체 | `error` | "X 매칭 슬롯 없음 — 스킵" |
+| stop 명령 | `idle` | "stop — 즉시 중단 신호" |
+| 미지원 action | `error` | "미지원 action='...'" |
+
+**채널** — `StatusEmitter(channel=...)`:
+- `"stdout"` (기본): 한 줄 JSON으로 print. 현재 테스트용. UI 통합팀이 `python3 ... | tee status.log`로 line-by-line 파싱 시뮬 가능
+- `callable(dict)`: 통합팀이 ROS2 publisher 등 임의 채널 주입. dict 그대로 전달됨
+
+**ROS2 통합 시점에 통합팀이 할 일** (Module 2 본체 변경 0):
+```python
+pub = node.create_publisher(String, "/robot/status", 10)
+emitter = StatusEmitter(channel=lambda d: pub.publish(
+    String(data=json.dumps(d, ensure_ascii=False))
+))
+executor = PickPlaceExecutor(status_emitter=emitter)
+```
+
+UI 측 매핑 가이드:
+
+| UI 컴포넌트 | dict 필드 | 갱신 방식 |
+|---|---|---|
+| 상태 인디케이터 | `state` | idle=회색, moving=파랑, picking=주황, placing=초록, error=빨강 |
+| 현재 작업 텍스트 | `message` | 그대로 표시 |
+| 진행률 바 | `task_progress.current` / `.total` | percent = current/total × 100 |
+| 현재 처리 객체 | `current_target_id` | Vision Data의 같은 id 매칭해 강조 |
+| 사용자 발화 표시 | `raw_text` | 작업 시작 시 한 번 표시 |
+| 마지막 갱신 시각 | `timestamp` | UTC ISO 8601 |
+
 ## 5. ⚠ 현재 한계 (수동 작업 필요)
 
 > 두 모듈은 **자동 연결되어 있지 않음**. 통합팀이 ROS2 publisher/subscriber 또는 다른 IPC로 연결 예정.
+> **인터페이스 1·2 규약만 유지된다면**, 통합팀이 STT/LLM 구현체를 어떤 파일로 바꿔도 pick_place_module은 그대로 동작합니다 (입력 dict의 schema에만 의존).
 
-**현재는 다음과 같이 수동 운용**:
+### 5-1. 수동 운용 절차
 
 1. Module 1 실행 → JSON 출력
-2. 출력된 JSON을 **복사**
+2. 출력 JSON을 **복사**
 3. [pick_place_module.py:249](manage2/manage2/pick_place_module.py#L249) `dummy_vision = {...}` 자리에 **붙여넣기**
-   - JSON에 `null`이 있을 수 있으니 안전한 방법: `dummy_vision = json.loads("""<JSON>""")`
-4. 필요시 [pick_place_module.py:260](manage2/manage2/pick_place_module.py#L260) `dummy_command`도 수정
+   - `null` 안전하게 처리하려면: `dummy_vision = json.loads("""<JSON>""")`
+4. [pick_place_module.py:267](manage2/manage2/pick_place_module.py#L267) `dummy_command`의 `action`/`targets`/`exclude`/`raw_text` 수정
 5. Module 2 실행
 
-**다른 미해결 항목**:
+### 5-2. `dummy_command` 채우는 두 방법
+
+**(A) 직접 편집** — 가장 빠름
+- `dummy_command`의 필드를 원하는 값으로 직접 수정
+
+**(B) command_parser로 자동 생성** — 실제 STT/LLM 흐름 테스트
+1. [command_parser.py:65](stt/stt/command_parser.py#L65)의 `dummy_stt`에 사용자 발화 입력
+   ```python
+   dummy_stt = "노란 사각 너트는 빼고 너트랑 볼트 정리해줘"
+   ```
+2. `python3 src/stt/stt/command_parser.py` 실행 → JSON 출력
+3. 출력 JSON을 `dummy_command` 자리에 복붙
+
+### 5-3. 빠른 테스트 시나리오
+
+| 테스트하고 싶은 것 | dummy_command 핵심 필드 |
+|---|---|
+| 모든 너트 정리 | `action="sort"`, `targets=["nut"]`, `exclude=[]` |
+| 노란 사각 너트만 빼고 정리 | `action="sort"`, `targets=["nut"]`, `exclude=["yellow_square_nut"]` |
+| 너트 + 볼트, 도구는 빼고 | `action="sort"`, `targets=["nut","bolt","tool"]`, `exclude=["tool"]` |
+| 빨강 모두 빼고 정리 (색 단위 일괄 제외) | `targets=["nut"]`, `exclude=["red"]` ← 단일 키워드로 충분 |
+| 빨강 너트만 빼고 (볼트는 정리) | `targets=["nut","bolt"]`, `exclude=["red_nut"]` |
+| 노랑 사각 모두 빼고 (너트·볼트 무관) | `exclude=["yellow_square"]` |
+| 즉시 중단 | `action="stop"` (다른 필드 무관) |
+| 미지원 액션 경고 확인 | `action="prepare"` |
+
+> 참고: `exclude` entry는 색·모양·카테고리 키워드의 자유 조합이라 와일드카드 없이도 1줄로 표현 가능 (예: `["red"]`로 빨강 전부). 자세한 규칙은 위 Interface 2 spec 또는 [stt/README.md](stt/README.md) 참조.
+
+### 5-4. 다른 미해결 항목
+
 - LLM `command_parser` 출력을 `dummy_command`로 자동 주입 — 미구현 (현재 dummy 하드코딩)
 - ROS2 노드화 (vision은 publisher, pick_place는 subscriber) — 통합팀 작업
 - 도구(tool) 카테고리 — YOLO 모델이 너트만 학습됨, 볼트·도구는 모델 확장 필요
+- 모션 중간 stop / 인터럽트 — Interface 3 emit은 도입됐으나, emit 사이에 들어온 stop을 가로채는 인터럽트 채널 별도 필요
 
 ## 6. 안전 권장사항
 
@@ -128,3 +303,17 @@ Firebase 조회 실패 대비 [pick_place_module.py:74-107](manage2/manage2/pick
 | Pick & Place: `Firebase 로드 실패` | `manage2/manage2/config/serviceAccountKey.json` 미배치 → 로컬에 직접 두거나 주석 fallback 활성화 |
 | 노란줄 `from realsense import / from onrobot import` (IDE 경고) | Pylance가 런타임 sys.path를 못 따라가서. 동작엔 영향 없음 |
 | `from realsense import ImgNode` 실행 실패 | 다른 워크스페이스 import 충돌 가능 — 셸 새로 띄워서 doobE만 소싱 |
+
+---
+
+# 🗺️ 향후 예정사항 (Roadmap)
+
+| # | 항목 | 단계 | 비고 |
+|---|---|---|---|
+| 1 | ~~**Robot Status (Interface 3) emit**~~ ✅ **완료** — Module 2가 5단계 state 전이마다 `/robot/status` 형식 dict 발행. `StatusEmitter`로 채널 추상화 (현재 stdout, ROS2 publisher 주입 가능) | 완료 | 자세한 내용: 위 "Module 2 — Pick & Place" §Interface 3 emit |
+| 1-1 | **에러 처리** — try/except 래핑으로 예외 시 ORIGIN 안전 복귀 + state="error" emit | 추후 작업 | 현재는 raw exception 그대로 전파 (디버깅 우선) |
+| 1-2 | **모션 중간 stop 인터럽트** — emit 사이에 들어온 stop 신호를 가로채는 별도 채널 필요 | 추후 작업 | Interface 3 spec 확장 또는 별도 토픽 |
+| 2 | **Stage 3: 작업 레시피 기반 세팅** (`action: "prepare"` 신규) — "내일 A 작업 있어, 미리 세팅해줘" 같은 명령 처리 | Stage 3 | `recipe_id` 또는 `required_items` 필드 도입. 작업별 도구·자재 DB 또는 LLM 추론 필요. 사용자에게 "X가 N개 더 필요해요" 누락 보고 포함 |
+| 3 | **YOLO 모델 확장** — 현재 dobby5는 너트 16종 + HAND. 볼트 16종, 공구(wrench 등) 학습 데이터 추가 후 재학습 필요 | duck팀 영역 | Vision Module 자체는 스키마(`category`/`name`/null) 이미 지원 |
+| 4 | **ROS2 노드화 + 자동 연결** — vision_module은 publisher, pick_place_module은 subscriber로 변환. dummy 복붙 워크플로우 종결 | 통합팀 영역 | 토픽 이름은 인터페이스 규약대로 고정 |
+| 5 | **`primary_criteria` 활용** — 현재는 16슬롯 매핑이라 무시. 추후 박스 4개 추상 layout 도입 시 활성화 | 박스 레이아웃 변경 시 |

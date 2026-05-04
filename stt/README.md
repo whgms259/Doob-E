@@ -53,9 +53,10 @@ python3 stt/command_parser.py
   "topic": "/system/command",
   "command_id": "cmd_1a2b",
   "raw_text": "사용자가 말한 원문",
-  "action": "sort | clear | stop",
+  "action": "sort | stop",
   "primary_criteria": "shape | color | null",
   "targets": ["bolt", "nut", "tool"],
+  "exclude": ["yellow_square_nut", "tool"],
   "destinations": {
     "square": "box_A",
     "...": "..."
@@ -69,15 +70,26 @@ python3 stt/command_parser.py
 |---|---|
 | `topic` | **(미정 — 통합팀 결정 필요)** ROS2 토픽 이름. 현재 `/system/command` placeholder. |
 | `command_id` | 명령 단위 고유 ID. `cmd_<uuid4 4hex>` 포맷. |
-| `raw_text` | STT가 인식한 원문. 디버깅/로깅용. |
-| `action` | `sort`(분류 정리), `clear`(특정 물건 치우기), `stop`(중지) 중 하나. |
+| `raw_text` | STT가 인식한 원문. 디버깅/로깅용 + Robot Status emit에 보존. |
+| `action` | `sort`(정리 동작 통합), `stop`(즉시 중단) 중 하나. **`clear`는 `sort` + `exclude`로 통합됨**. |
 | `primary_criteria` | 분류 기준. `shape` 또는 `color`. 없으면 `null`. |
-| `targets` | 작업 대상. 카테고리(`bolt`/`nut`/`tool`) 또는 구체 라벨. |
+| `targets` | 작업 대상 카테고리 배열. (`bolt`/`nut`/`tool` 부분집합) |
+| `exclude` | 정리 대상에서 빼야 할 라벨/카테고리 배열. 없으면 `[]`. |
 | `destinations` | 분류 기준→박스 매핑. 단일 목적지나 해당없으면 `null`. |
 
-라벨 규칙:
-- 부품: `<색상>_<모양>_<종류>` (예: `red_hexagon_bolt`)
-- 공구: `tool_<이름>` (예: `tool_wrench`)
+`exclude` entry는 색·모양·카테고리 키워드를 `_`로 자유 조합. **명시한 차원만 제약**, 나머지는 any.
+
+| 형식 | 예 | 의미 |
+|---|---|---|
+| 단일 키워드 (1차원) | `"red"` / `"square"` / `"nut"` | 그 차원 모두 |
+| 2차원 조합 | `"red_nut"`, `"yellow_square"`, `"triangle_nut"` | 두 차원 모두 만족 |
+| 풀 조합 (3차원, 가장 구체적) | `"yellow_square_nut"`, `"red_hexagon_bolt"` | 정확 매칭 |
+| 도구 | `"tool"` (전체) / `"tool_wrench"` (특정) | |
+
+`exclude` 예시:
+- `"빨강 빼고 정리해줘"` → `["red"]`
+- `"노랑 사각 너트랑 공구 빼고 정리"` → `["yellow_square_nut", "tool"]`
+- `"빨강 너트만 남기고"` → `["red_nut"]`
 
 박스 매핑:
 - `primary_criteria == "shape"`: `{square: box_A, triangle: box_B, hexagon: box_C, cross: box_D, tool: toolbox_main}`
