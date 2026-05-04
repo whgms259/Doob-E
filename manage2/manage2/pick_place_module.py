@@ -3,9 +3,12 @@
 입력:
     vision_data : Interface 1 dict — Vision 모듈이 출력하는 감지 결과
     command     : Interface 2 dict — LLM이 파싱한 사용자 명령
-    bin_positions : {item_label: [x,y,z,a,b,c]} — 슬롯 좌표 매핑
-        - 키 형식: "{색}_{모양}_{종류}" 한국어 라벨 (예: "빨강_사각_너트")
-        - None이면 Firebase prosess1 전체(32 step: 너트 16 + 볼트 16)를 동적 조회
+    bin_positions : {item_label: [x,y,z,a,b,c]} — Firebase prosess1 슬롯 좌표
+        - 키 형식 (영문 코드):
+            너트:  "<C>_<S>_N"  예: "R_R_N", "B_H_N"  (3색 × 3모양 = 9 슬롯)
+            볼트:  "<C>_Z_B"   예: "R_Z_B"           (3색, 모양 무관 = 3 슬롯)
+            도구:  "H"|"B"|"M"|"P"|"D"               (Hammer/Box-end/Monkey/Plier/Driver)
+        - None이면 Firebase prosess1 동적 조회 (현재 활성 17 슬롯)
         - Firebase 실패 시 하단 주석 _HARDCODED_BIN_POSITIONS 활성화하여 사용
     status_emitter : StatusEmitter — Interface 3 (Robot Status) 발행기
         - 기본: stdout에 한 줄 JSON
@@ -19,15 +22,15 @@
     2. _execute_sort:
          a. vision_data.objects 중 command.targets 카테고리이고 command.exclude에
             매칭되지 않는 객체만 필터.
-            exclude entry 형식:
-              - 카테고리 전체:  "nut" / "bolt" / "tool"
-              - 부품 구체 라벨: "<color>_<shape>_<category>"  예: "yellow_square_nut"
-              - 도구 구체 라벨: "tool_<name>"                예: "tool_wrench"
-         b. 각 객체별 매핑:
-              - 너트/볼트: (color, shape, category) → "빨강_사각_너트" 한국어 라벨
-                          → bin_positions 직접 조회 (Firebase prosess1)
-                          (LLM destinations/primary_criteria는 사용 안 함 — 16슬롯 매핑이라)
-              - 도구: LLM destinations["tool"] 라벨 사용
+            exclude entry 형식 (사용자 친화적 풀네임 — Vision 출력과 동일):
+              - 단일 키워드:   "red"/"square"/"nut" 등 (해당 차원 모두)
+              - 부분 조합:    "red_nut", "yellow_square" 등
+              - 풀 라벨:      "<color>_<shape>_<category>"  예: "yellow_square_nut"
+              - 도구 카테고리: "tool" 또는 "tool_<name>" (예: "tool_hammer")
+         b. 각 객체별 매핑 → Firebase 영문 코드 라벨로 변환:
+              - 너트:  ('red','square','nut') → 'R_R_N'  → bin_positions 조회
+              - 볼트:  ('red', any,   'bolt') → 'R_Z_B'  → bin_positions 조회 (모양 무관)
+              - 도구:  obj.name             → 단일 문자 (예: 'hammer' → 'H')
          c. pick & place 시퀀스 실행
 """
 
@@ -64,71 +67,90 @@ JSON_KEY = os.path.join(_THIS_DIR, 'config', 'serviceAccountKey.json')
 DB_URL   = 'https://bingsu-robot-8ee64-default-rtdb.asia-southeast1.firebasedatabase.app'
 
 
-# ── 한↔영 라벨 매핑 ─────────────────────────────────────────────────────
-# Vision 모듈은 영문 (red/triangle/nut), Firebase의 item 필드는 한글(빨강/삼각/너트)
-# → 영문 색·모양·카테고리를 합쳐 한글 item 라벨을 만들어 Firebase 좌표 직접 조회.
-_COLOR_KR    = {"red": "빨강", "blue": "파랑", "green": "초록", "yellow": "노랑"}
-_SHAPE_KR    = {"triangle": "삼각", "square": "사각", "hexagon": "육각", "cross": "십자"}
-_CATEGORY_KR = {"nut": "너트", "bolt": "볼트"}
+# ── 라벨 매핑 (Firebase prosess1의 영문 코드 스키마) ──────────────────
+# Vision 모듈은 영문 풀네임(red/square/nut), Firebase의 item 필드는 영문 단일 문자 코드.
+#
+# 너트:  <COLOR>_<SHAPE>_N   예: "R_R_N" (Red Square Nut), "B_H_N" (Blue Hexagon Nut)
+# 볼트:  <COLOR>_Z_B         예: "R_Z_B" (모양 구분 없음, Z는 placeholder)
+# 도구:  단일 문자          예: "H"(Hammer), "B"(Box-end wrench), "M"(Monkey wrench),
+#                                "P"(Plier), "D"(Driver)
+#
+# 노랑 너트·볼트 슬롯, 삼각 너트 슬롯은 현재 Firebase에 없음 (정리통 12개 + 도구 5개만 운영).
+_COLOR_CODE = {"red": "R", "blue": "B", "green": "G"}
+_SHAPE_CODE = {"square": "R", "hexagon": "H", "cross": "C"}  # square→R(Rectangle)
+# 너트는 N 카테고리, 볼트는 Z 위치자 + B 카테고리로 모양 구분 없이 색별 1슬롯
 
-# exclude entry 파싱용 — 키워드가 어느 차원인지 판별
-_KNOWN_COLORS     = set(_COLOR_KR.keys())     # {"red","blue","green","yellow"}
-_KNOWN_SHAPES     = set(_SHAPE_KR.keys())     # {"triangle","square","hexagon","cross"}
+# 도구 이름 → Firebase 단일 문자 슬롯
+# Vision 모듈이 obj.name으로 출력하는 영문 이름 기준 (모델 확장 시 정합 유지 필요)
+_TOOL_CODE = {
+    "hammer":   "H",
+    "box_end":  "B",   # box-end wrench (스패너)
+    "monkey":   "M",   # 몽키스패너
+    "plier":    "P",
+    "driver":   "D",
+}
+
+# exclude entry 파싱용 — 사용자 친화적 풀네임 기준
+_KNOWN_COLORS     = set(_COLOR_CODE.keys())   # {"red","blue","green"}
+_KNOWN_SHAPES     = set(_SHAPE_CODE.keys())   # {"square","hexagon","cross"}
 _KNOWN_CATEGORIES = {"nut", "bolt", "tool"}
 
 
 def _build_item_label(color: str, shape: str, category: str):
-    """('red','triangle','nut') → '빨강_삼각_너트'. 매핑 실패 시 None."""
-    c = _COLOR_KR.get(color)
-    s = _SHAPE_KR.get(shape)
-    t = _CATEGORY_KR.get(category)
-    if not (c and s and t):
+    """너트/볼트 → Firebase 영문 코드 라벨.
+    너트:  ('red','square','nut')   → 'R_R_N'
+    볼트:  ('red', any,    'bolt')  → 'R_Z_B'  (모양 무관, Z 고정)
+    매핑 실패 시 None.
+    """
+    c = _COLOR_CODE.get(color)
+    if not c:
         return None
-    return f"{c}_{s}_{t}"
+    if category == "bolt":
+        return f"{c}_Z_B"
+    if category == "nut":
+        s = _SHAPE_CODE.get(shape)
+        if not s:
+            return None
+        return f"{c}_{s}_N"
+    return None
+
+
+def _build_tool_label(name: str):
+    """도구 이름 → Firebase 단일 문자 슬롯 ('hammer' → 'H'). 매핑 실패 시 None."""
+    if not name:
+        return None
+    return _TOOL_CODE.get(name)
 
 
 # ── 하드코딩 fallback (Firebase 실패 시 활성화) — 현재 비활성 ────────────
-# 2026-05-04 기준 prosess1 32 step 스냅샷 (16 너트 + 16 볼트).
+# 2026-05-04 기준 prosess1 활성 슬롯 17개 스냅샷 (3색 × 4(볼트1+너트3) + 도구5).
 # 활성화하려면 load_bin_positions_from_firebase의 except 블록에서 이 dict를 리턴.
 # _HARDCODED_BIN_POSITIONS = {
-#     "빨강_삼각_너트": [313.76, -372.89, 323.73, 128.51, 175.19, 132.70],  # step0
-#     "빨강_사각_너트": [313.76, -435.84, 323.79, 128.51, 175.20, 132.70],  # step1
-#     "빨강_육각_너트": [313.78, -499.58, 323.78, 128.53, 175.19, 132.71],  # step2
-#     "빨강_십자_너트": [313.73, -561.92, 323.89, 128.55, 175.20, 132.73],  # step3
-#     "파랑_삼각_너트": [225.52, -374.68, 323.75, 128.51, 175.19, 132.70],  # step4
-#     "파랑_사각_너트": [225.53, -434.34, 323.74, 128.51, 175.19, 132.70],  # step5
-#     "파랑_육각_너트": [225.55, -505.03, 323.77, 128.52, 175.19, 132.71],  # step6
-#     "파랑_십자_너트": [225.53, -558.24, 323.75, 128.51, 175.19, 132.70],  # step7
-#     "초록_삼각_너트": [139.02, -374.82, 323.75, 128.52, 175.19, 132.71],  # step8
-#     "초록_사각_너트": [139.07, -433.00, 323.74, 128.52, 175.19, 132.70],  # step9
-#     "초록_육각_너트": [139.04, -497.05, 323.76, 128.52, 175.19, 132.71],  # step10
-#     "초록_십자_너트": [139.04, -557.57, 323.76, 128.53, 175.19, 132.71],  # step11
-#     "노랑_삼각_너트": [ 54.21, -369.50, 323.74, 128.52, 175.19, 132.70],  # step12
-#     "노랑_사각_너트": [ 54.21, -424.44, 323.72, 128.50, 175.18, 132.68],  # step13
-#     "노랑_육각_너트": [ 54.21, -495.33, 323.73, 128.51, 175.19, 132.69],  # step14
-#     "노랑_십자_너트": [ 54.22, -555.87, 323.74, 128.50, 175.19, 132.68],  # step15
-#     "빨강_삼각_볼트": [-32.81, -367.48, 323.71, 128.47, 175.18, 132.65],  # step16
-#     "빨강_사각_볼트": [-28.74, -426.20, 323.70, 128.46, 175.18, 132.64],  # step17
-#     "빨강_육각_볼트": [-32.26, -492.32, 323.76, 128.54, 175.19, 132.73],  # step18
-#     "빨강_십자_볼트": [-26.22, -557.89, 323.70, 128.46, 175.18, 132.65],  # step19
-#     "파랑_삼각_볼트": [-116.73, -370.16, 323.72, 128.49, 175.18, 132.67],  # step20
-#     "파랑_사각_볼트": [-116.74, -435.86, 323.71, 128.48, 175.19, 132.66],  # step21
-#     "파랑_육각_볼트": [-116.74, -495.73, 323.70, 128.46, 175.18, 132.65],  # step22
-#     "파랑_십자_볼트": [-116.69, -553.04, 323.68, 128.47, 175.18, 132.65],  # step23
-#     "초록_삼각_볼트": [-200.67, -368.44, 323.72, 128.49, 175.19, 132.68],  # step24
-#     "초록_사각_볼트": [-200.70, -422.30, 323.75, 128.53, 175.19, 132.72],  # step25
-#     "초록_육각_볼트": [-200.69, -495.07, 323.75, 128.53, 175.19, 132.71],  # step26
-#     "초록_십자_볼트": [-200.66, -548.81, 323.78, 128.61, 175.19, 132.79],  # step27
-#     "노랑_삼각_볼트": [-279.66, -366.08, 323.73, 128.49, 175.19, 132.68],  # step28
-#     "노랑_사각_볼트": [-279.66, -424.95, 323.73, 128.49, 175.19, 132.67],  # step29
-#     "노랑_육각_볼트": [-279.66, -490.35, 323.74, 128.54, 175.19, 132.73],  # step30
-#     "노랑_십자_볼트": [-279.66, -546.82, 323.81, 128.56, 175.19, 132.74],  # step31
+#     # ── 정리통 (3색 × 4슬롯) — 1열 볼트, 2~4열 사각/육각/십자 너트 ──
+#     "R_Z_B": [ 313.76,  -372.89,  323.73, 128.51, 175.19, 132.70],  # step0  빨강 볼트
+#     "R_R_N": [ 313.76,  -435.84,  323.79, 128.51, 175.20, 132.70],  # step1  빨강 사각 너트
+#     "R_H_N": [ 313.78,  -499.58,  323.78, 128.53, 175.19, 132.71],  # step2  빨강 육각 너트
+#     "R_C_N": [ 313.73,  -561.92,  323.89, 128.55, 175.20, 132.73],  # step3  빨강 십자 너트
+#     "B_Z_B": [ 225.52,  -374.68,  323.75, 128.51, 175.19, 132.70],  # step4  파랑 볼트
+#     "B_R_N": [ 225.53,  -434.34,  323.74, 128.51, 175.19, 132.70],  # step5  파랑 사각 너트
+#     "B_H_N": [ 225.55,  -505.03,  323.77, 128.52, 175.19, 132.71],  # step6  파랑 육각 너트
+#     "B_C_N": [ 225.53,  -558.24,  323.75, 128.51, 175.19, 132.70],  # step7  파랑 십자 너트
+#     "G_Z_B": [ 139.02,  -374.82,  323.75, 128.52, 175.19, 132.71],  # step8  초록 볼트
+#     "G_R_N": [ 139.07,  -433.00,  323.74, 128.52, 175.19, 132.70],  # step9  초록 사각 너트
+#     "G_H_N": [ 139.04,  -497.05,  323.76, 128.52, 175.19, 132.71],  # step10 초록 육각 너트
+#     "G_C_N": [ 139.04,  -557.57,  323.76, 128.53, 175.19, 132.71],  # step11 초록 십자 너트
+#     # ── 도구 5개 ─────────────────────────────────────────────────────
+#     "H":     [ 199.91,  -204.12,  243.52, 134.79, 179.96, 132.07],  # step32 Hammer
+#     "B":     [ 279.90,  -204.12,  243.51, 135.00, 179.96, 132.28],  # step33 Box-end wrench
+#     "M":     [ 369.41,  -204.12,  243.51, 135.23, 179.96, 132.51],  # step34 Monkey wrench
+#     "P":     [ 458.16,  -204.13,  243.52, 134.90, 179.96, 132.18],  # step35 Plier
+#     "D":     [ 541.10,  -204.12,  243.52, 134.91, 179.96, 132.19],  # step36 Driver
 # }
 
 
 def load_bin_positions_from_firebase() -> dict:
     """Firebase prosess1의 모든 step을 item 라벨로 인덱싱한 dict 리턴.
-    예: {"빨강_삼각_너트": [x,y,z,a,b,c], ..., "노랑_십자_볼트": [...]}
+    예: {"R_Z_B": [...], "R_R_N": [...], "B_R_N": [...], ..., "H": [...], "D": [...]}
     """
     import firebase_admin
     from firebase_admin import credentials, db
@@ -241,13 +263,18 @@ class PickPlaceExecutor:
 
     # ── 매핑 로직 ────────────────────────────────────────────────────────
     def _resolve_destination(self, obj: dict, command: dict) -> Optional[list]:
-        """객체 1개 → 매칭되는 슬롯 좌표.
+        """객체 1개 → 매칭되는 Firebase 슬롯 좌표.
 
-        너트/볼트: (color, shape, category)로 한국어 item 라벨을 만들어
-                  Firebase prosess1의 정확 슬롯 좌표 직접 조회
-                  (LLM의 destinations·primary_criteria는 무시 — 16종 슬롯 매핑이라 의미 없음)
-        도구: LLM destinations["tool"]을 사용 (Firebase에 도구 슬롯이 따로 있으면 그 라벨로 조회)
+        너트:  (color, shape, 'nut')  → '<C>_<S>_N' (예: 'R_R_N') → bin_positions
+        볼트:  (color, _,    'bolt')  → '<C>_Z_B'  (예: 'R_Z_B') — 모양 무관
+        도구:  obj.name              → 단일 문자  (예: 'hammer' → 'H') → bin_positions
+                (LLM destinations은 거치지 않음 — 도구마다 자기 슬롯이 정해져 있음)
+
+        매핑 실패 또는 슬롯 미존재 시 None.
         """
+        # command 인자는 현재 매핑에 직접 사용되지 않지만 후속 확장(레시피 등) 대비 유지
+        del command
+
         category = obj.get("category")
 
         if category in ("nut", "bolt"):
@@ -257,11 +284,10 @@ class PickPlaceExecutor:
             return self.bin_positions.get(label)
 
         if category == "tool":
-            destinations = command.get("destinations") or {}
-            bin_name = destinations.get("tool")
-            if not bin_name:
+            label = _build_tool_label(obj.get("name"))
+            if not label:
                 return None
-            return self.bin_positions.get(bin_name)
+            return self.bin_positions.get(label)
 
         return None
 
@@ -432,20 +458,23 @@ class PickPlaceExecutor:
 
 if __name__ == "__main__":
     # 테스트용 더미 (실 동작 시 vision_module + command_parser의 출력 dict 주입)
-    dummy_vision = {
+    # Module 1(vision_module) 출력 JSON을 그대로 복붙해도 동작하도록 json.loads 사용
+    # (JSON의 null/true/false가 Python None/True/False로 자동 변환됨)
+    dummy_vision = json.loads(r"""
+{
   "topic": "/vision/detected_objects",
-  "timestamp": "2026-05-04T05:38:59Z",
-  "total_count": 6,
+  "timestamp": "2026-05-04T09:41:45Z",
+  "total_count": 5,
   "objects": [
     {
       "id": "obj_001",
       "category": "nut",
       "color": "blue",
-      "shape": "square",
+      "shape": "cross",
       "coordinates": {
-        "x": 359.1827523036246,
-        "y": 98.98149677330473,
-        "z": 256.5567756055126
+        "x": 430.2384326037544,
+        "y": 131.3909729968585,
+        "z": 252.81678055893286
       }
     },
     {
@@ -454,57 +483,47 @@ if __name__ == "__main__":
       "color": "green",
       "shape": "cross",
       "coordinates": {
-        "x": 493.8867945853525,
-        "y": -31.017258557359835,
-        "z": 254.80533111029922
+        "x": 532.3964268292485,
+        "y": 177.45109605345817,
+        "z": 255.1814653727701
       }
     },
     {
       "id": "obj_003",
       "category": "nut",
-      "color": "green",
-      "shape": "square",
+      "color": "red",
+      "shape": "hexagon",
       "coordinates": {
-        "x": 435.45125980302527,
-        "y": 135.73127437940252,
-        "z": 256.26399072015624
+        "x": 324.2704393769013,
+        "y": 115.9728649522318,
+        "z": 255.5490268705123
       }
     },
     {
       "id": "obj_004",
       "category": "nut",
-      "color": "blue",
-      "shape": "cross",
+      "color": "red",
+      "shape": "square",
       "coordinates": {
-        "x": 414.1566185577053,
-        "y": 25.542317676421916,
-        "z": 255.22559020130637
+        "x": 378.58812076126367,
+        "y": 223.07375936339406,
+        "z": 255.39777181944612
       }
     },
     {
       "id": "obj_005",
       "category": "nut",
-      "color": "red",
+      "color": "blue",
       "shape": "square",
       "coordinates": {
-        "x": 503.85514352255296,
-        "y": 109.60017640593617,
-        "z": 255.9303553063948
-      }
-    },
-    {
-      "id": "obj_006",
-      "category": "nut",
-      "color": "red",
-      "shape": "hexagon",
-      "coordinates": {
-        "x": 327.2971462539919,
-        "y": -29.64138508334665,
-        "z": 251.5429638320665
+        "x": 485.9438556510916,
+        "y": 250.94030791670167,
+        "z": 255.68368389662913
       }
     }
   ]
 }
+""")
     # ── command 실제 사용 필드 ──────────────────────────────────────
     #   action            : "sort" 또는 "stop" (그 외는 경고)
     #   targets           : 이 카테고리의 객체만 처리 (예: ["nut", "bolt"])
@@ -515,21 +534,21 @@ if __name__ == "__main__":
     #   primary_criteria, destinations.square/triangle/hexagon/cross/red/blue/...
     #   → 너트·볼트는 (color+shape+category)로 한국어 슬롯 라벨을 직접 만들어
     #     bin_positions에서 조회하므로 destinations 4박스 추상화는 사용 안 함
-    dummy_command = {
-        "topic": "/system/command",
-        "command_id": "cmd_test",
-        "raw_text": "노란 사각 너트 빼고 정리해줘",
-        "action": "sort",
-        "primary_criteria": "shape",   # informational only — Module 2 로직에선 미사용
-        "targets": ["nut", "bolt"],    # 처리 대상 카테고리
-        "exclude": ["yellow_square_nut"],  # 이 라벨에 해당하는 객체만 sort 제외
-        "destinations": {
-            # 너트/볼트는 아래 4개 키 무시됨 (16슬롯 매칭이라)
-            "square": "box_A", "triangle": "box_B", "hexagon": "box_C", "cross": "box_D",
-            # 도구일 때만 사용 (현재 모델은 도구 미감지)
-            "tool": "toolbox_main",
-        },
-    }
+    # command_parser 출력 JSON 그대로 복붙 (json.loads가 null → None 자동 변환)
+    dummy_command = json.loads(r"""
+{
+  "topic": "/system/command",
+  "command_id": "cmd_0bf8",
+  "raw_text": "작업대 위에 너트 정리해줘.",
+  "action": "sort",
+  "primary_criteria": null,
+  "targets": [
+    "nut"
+  ],
+  "exclude": [],
+  "destinations": null
+}
+""")
 
     # status_emitter 기본값(stdout) 사용 — Interface 3 dict가 한 줄 JSON으로 출력됨.
     # 통합 시 ROS2 publisher로 교체:

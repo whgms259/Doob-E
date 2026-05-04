@@ -118,7 +118,7 @@ Doosan Robotics Clean up Robot Doobby aka Doob-E lol
 | 위치 | 파일 | 역할 |
 |---|---|---|
 | `vision_duck/vision_duck/vision_module.py` | **Module 1 (Vision)** | YOLO로 카메라 프레임에서 너트 감지 → Interface 1 형식 JSON dict 출력 (모터 동작 없음) |
-| `manage2/manage2/pick_place_module.py` | **Module 2 (Pick & Place)** | Module 1 출력 + LLM 명령 dict를 받아 너트를 Firebase prosess1에 티칭된 정확한 슬롯으로 분류 |
+| `manage2/manage2/pick_place_module.py` | **Module 2 (Pick & Place)** | Module 1 출력 + LLM 명령 dict를 받아 너트/볼트/도구를 Firebase prosess1의 영문 코드 슬롯(`R_R_N`/`R_Z_B`/`H` 등)으로 분류 |
 
 데이터 흐름:
 ```
@@ -181,16 +181,23 @@ python3 src/manage2/manage2/pick_place_module.py
 ```
 파일 안 `if __name__ == "__main__":` 의 `dummy_vision`/`dummy_command`를 사용해 실 로봇 동작.
 
-**매핑 규칙**:
-- 너트/볼트: `(color, shape, category)` → `"빨강_사각_너트"` 같은 한국어 라벨 → Firebase `prosess1`의 정확 슬롯 좌표 직접 조회
-- 도구: LLM command의 `destinations["tool"]` 라벨 사용
-- LLM의 `primary_criteria` / `destinations.square/triangle/hexagon/cross`는 **너트·볼트엔 사용 안 함** (16종 개별 슬롯 매칭이라 4박스 추상화로 표현 불가)
+**매핑 규칙** — Vision의 영문 풀네임 → Firebase 영문 코드:
+- **너트**: `(color, shape, 'nut')` → `<C>_<S>_N` (예: `red+square+nut → R_R_N`, `blue+hexagon+nut → B_H_N`)
+- **볼트**: `(color, _, 'bolt')` → `<C>_Z_B` (모양 무관, Z 고정. 예: `red+bolt → R_Z_B`)
+- **도구**: `obj.name` → 단일 문자 (`hammer→H`, `box_end→B`, `monkey→M`, `plier→P`, `driver→D`)
+  - LLM `destinations["tool"]`은 거치지 않음 — 도구마다 자기 슬롯이 정해져 있음
+- LLM의 `primary_criteria` / `destinations.square/triangle/hexagon/cross/red/blue/...`는 사용 안 함 (개별 슬롯 매핑이라 4박스 추상화로 표현 불가)
 
-**Firebase 키 매칭** (han이 prosess1에 32 step 티칭):
-- step0~15: 16종 너트 (4색 × 4모양)
-- step16~31: 16종 볼트
+**Firebase 키 매칭** (현재 활성 17 슬롯):
 
-Firebase 조회 실패 대비 [pick_place_module.py:74-107](manage2/manage2/pick_place_module.py#L74-L107)에 32 step 좌표 스냅샷이 주석으로 박혀있음. 활성화하려면 주석 해제 후 `load_bin_positions_from_firebase`의 except 블록에서 리턴.
+| 영역 | 슬롯 | 의미 |
+|---|---|---|
+| **정리통** (3색 × 4) | `R_Z_B` `R_R_N` `R_H_N` `R_C_N` `B_Z_B` `B_R_N` `B_H_N` `B_C_N` `G_Z_B` `G_R_N` `G_H_N` `G_C_N` | 색별로 1열 볼트 + 2~4열 사각/육각/십자 너트 |
+| **도구** | `H` `B` `M` `P` `D` | Hammer / Box-end wrench / Monkey wrench / Plier / Driver |
+
+> ⚠ **데이터 한계**: 노랑(Y) 너트·볼트, 삼각(T) 너트는 Firebase 슬롯 부재. 만약 Vision이 감지하면 `매칭 슬롯 없음` 스킵됨. step12~31 (1-indexed 13~32)은 공석(`item="_"`)으로 유지 — 좌표는 남아있지만 라벨이 비어 매핑 안 됨.
+
+Firebase 조회 실패 대비 [pick_place_module.py:128-148](manage2/manage2/pick_place_module.py#L128-L148)에 17 슬롯 스냅샷이 주석으로 박혀있음. 활성화하려면 주석 해제 후 `load_bin_positions_from_firebase`의 except 블록에서 리턴.
 
 ### Interface 3 (Robot Status) emit
 
@@ -244,9 +251,9 @@ UI 측 매핑 가이드:
 
 1. Module 1 실행 → JSON 출력
 2. 출력 JSON을 **복사**
-3. [pick_place_module.py:249](manage2/manage2/pick_place_module.py#L249) `dummy_vision = {...}` 자리에 **붙여넣기**
-   - `null` 안전하게 처리하려면: `dummy_vision = json.loads("""<JSON>""")`
-4. [pick_place_module.py:267](manage2/manage2/pick_place_module.py#L267) `dummy_command`의 `action`/`targets`/`exclude`/`raw_text` 수정
+3. [pick_place_module.py:437](manage2/manage2/pick_place_module.py#L437) `dummy_vision = json.loads(r"""...""")` 의 삼중따옴표 사이에 **JSON 통째로 붙여넣기**
+   - 이미 `json.loads(r"""...""")` 패턴이라 `null`/`true`/`false` 자동 변환됨
+4. [pick_place_module.py:524](manage2/manage2/pick_place_module.py#L524) `dummy_command = json.loads(r"""...""")` 도 동일하게 교체
 5. Module 2 실행
 
 ### 5-2. `dummy_command` 채우는 두 방법
@@ -267,13 +274,15 @@ UI 측 매핑 가이드:
 | 테스트하고 싶은 것 | dummy_command 핵심 필드 |
 |---|---|
 | 모든 너트 정리 | `action="sort"`, `targets=["nut"]`, `exclude=[]` |
-| 노란 사각 너트만 빼고 정리 | `action="sort"`, `targets=["nut"]`, `exclude=["yellow_square_nut"]` |
+| 빨강 사각 너트만 빼고 정리 | `action="sort"`, `targets=["nut"]`, `exclude=["red_square_nut"]` |
 | 너트 + 볼트, 도구는 빼고 | `action="sort"`, `targets=["nut","bolt","tool"]`, `exclude=["tool"]` |
 | 빨강 모두 빼고 정리 (색 단위 일괄 제외) | `targets=["nut"]`, `exclude=["red"]` ← 단일 키워드로 충분 |
 | 빨강 너트만 빼고 (볼트는 정리) | `targets=["nut","bolt"]`, `exclude=["red_nut"]` |
-| 노랑 사각 모두 빼고 (너트·볼트 무관) | `exclude=["yellow_square"]` |
+| 사각 모두 빼고 (너트·볼트 무관) | `exclude=["square"]` |
 | 즉시 중단 | `action="stop"` (다른 필드 무관) |
 | 미지원 액션 경고 확인 | `action="prepare"` |
+
+> ⚠ 현재 Firebase 슬롯 기준 **노랑(Y)·삼각(T)** 너트는 자리가 없어 감지되더라도 매칭 실패 → 스킵. 정상 분류 가능한 조합: 빨강/파랑/초록 × 사각/육각/십자(너트) + 색별 볼트 1슬롯.
 
 > 참고: `exclude` entry는 색·모양·카테고리 키워드의 자유 조합이라 와일드카드 없이도 1줄로 표현 가능 (예: `["red"]`로 빨강 전부). 자세한 규칙은 위 Interface 2 spec 또는 [stt/README.md](stt/README.md) 참조.
 
@@ -281,7 +290,8 @@ UI 측 매핑 가이드:
 
 - LLM `command_parser` 출력을 `dummy_command`로 자동 주입 — 미구현 (현재 dummy 하드코딩)
 - ROS2 노드화 (vision은 publisher, pick_place는 subscriber) — 통합팀 작업
-- 도구(tool) 카테고리 — YOLO 모델이 너트만 학습됨, 볼트·도구는 모델 확장 필요
+- 도구·볼트 감지 — YOLO 모델(dobby5)이 너트 16종 + HAND만 학습됨. 볼트·도구는 모델 확장 필요. Module 2 매핑(`R_Z_B`/`H`/`B`/`M`/`P`/`D`)은 이미 준비돼있어 모델만 확장하면 즉시 동작
+- 노랑(Y)·삼각(T) 슬롯 — 정리통이 12개로 축소되어 자리가 없음. han에게 추가 티칭 요청하거나 vision 출력에서 해당 조합이 안 나오게 모델 라벨 정리 필요
 - 모션 중간 stop / 인터럽트 — Interface 3 emit은 도입됐으나, emit 사이에 들어온 stop을 가로채는 인터럽트 채널 별도 필요
 
 ## 6. 안전 권장사항
