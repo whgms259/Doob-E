@@ -44,6 +44,7 @@ setup(
             'manage_view2     = manage2._entrypoints:view2',
             # ── 개별 탭/도구 ────────────────────────────────────────────
             'manage_rename    = manage2._entrypoints:rename',
+            'manage_renamed2  = manage2._entrypoints:renamed2',
             'manage_controll  = manage2._entrypoints:controll',   # 호환 alias (Manage_rename 으로 매핑)
             'manage_jog       = manage2._entrypoints:jog',
             'manage_save      = manage2._entrypoints:save',

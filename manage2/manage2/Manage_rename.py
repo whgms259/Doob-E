@@ -25,9 +25,16 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget,
     QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QGroupBox, QGridLayout, QScrollArea, QLineEdit, QMessageBox,
-    QSpinBox, QListWidget,
+    QSpinBox, QListWidget, QFileDialog,
 )
 from PySide6.QtCore import Qt, Signal, Slot, QTimer
+
+# ── 제거된 버튼용 더미 — 다른 메서드들이 setEnabled/setStyleSheet 등을 계속 호출해도
+#    AttributeError 안 나도록 모든 메서드 호출을 흡수.
+class _NoOpBtn:
+    def __getattr__(self, name):
+        return lambda *a, **kw: None
+
 
 # ── 공통 상수 ─────────────────────────────────────────────────────────────────
 ROBOT_ID    = "dsr01"
@@ -172,80 +179,70 @@ class DessertRobotUI(QWidget):
         layout  = QVBoxLayout(content)
         main_layout.addWidget(scroll)
 
-        # 1. 제어 센터
-        ctrl_group  = QGroupBox("1. 제어 센터")
-        ctrl_layout = QGridLayout()
+        # 1. 주문 정보 (제거된 버튼들의 더미는 _NoOpBtn 으로 — 다른 메서드들이 계속 호출 가능)
+        # 사용자 요청으로 다음 8개 버튼 UI 제거됨:
+        #   새 주문 생성 / 수동·자동 전환 / 가상모드 / 자동 공정 시작 /
+        #   전체 공정 강제 중단 / 비상 정지 / 로봇 에러 리셋 / 리셋·현재공정 재시작
+        self.btn_new_order      = _NoOpBtn()
+        self.btn_mode_toggle    = _NoOpBtn()
+        self.btn_virtual_toggle = _NoOpBtn()
+        self.btn_auto_start     = _NoOpBtn()
+        self.btn_auto_stop      = _NoOpBtn()
+        self.btn_emg            = _NoOpBtn()
+        self.btn_error_reset    = _NoOpBtn()
+        self.btn_reset          = _NoOpBtn()
 
-        self.btn_new_order = QPushButton("1. 새 주문 생성")
-        self.btn_new_order.setFixedHeight(50)
-        self.btn_new_order.clicked.connect(self.create_new_order)
-
-        self.btn_mode_toggle = QPushButton("🔁 모드: 자동  →  수동으로 전환")
-        self.btn_mode_toggle.setFixedHeight(45)
-        self.btn_mode_toggle.setStyleSheet(
-            "font-weight: bold; background-color: #D6EAF8; color: #1B4F72;")
-        self.btn_mode_toggle.clicked.connect(self._toggle_mode)
-
-        # 가상모드 토글 — 그리퍼 DI 신호 확인을 스킵 (로봇 하드웨어 없이 테스트할 때)
-        self.btn_virtual_toggle = QPushButton("🧪 가상모드: OFF")
-        self.btn_virtual_toggle.setCheckable(True)
-        self.btn_virtual_toggle.setFixedHeight(45)
-        self.btn_virtual_toggle.setStyleSheet(
-            "QPushButton { font-weight: bold; background-color: #FDF2E9; color: #7E5109; }"
-            " QPushButton:checked { background-color: #F39C12; color: white; }")
-        self.btn_virtual_toggle.clicked.connect(self._toggle_virtual_mode)
-
-        self.btn_auto_start = QPushButton("2. 자동 공정 시작 (START_ON)")
-        self.btn_auto_start.setFixedHeight(55)
-        self.btn_auto_start.setStyleSheet(
-            "font-weight: bold; background-color: #E8F5E9; color: #2E7D32;")
-        self.btn_auto_start.setEnabled(False)
-        self.btn_auto_start.clicked.connect(self.start_auto_process)
-
-        self.btn_auto_stop = QPushButton("3. 전체 공정 강제 중단 (START_OFF)")
-        self.btn_auto_stop.setFixedHeight(55)
-        self.btn_auto_stop.setStyleSheet(
-            "font-weight: bold; background-color: #FFF3E0; color: #E65100;")
-        self.btn_auto_stop.clicked.connect(self.stop_and_reset_process)
-
-        self.btn_emg = QPushButton("🚨 비상 정지 (EMG_ON)")
-        self.btn_emg.setFixedHeight(70)
-        self.btn_emg.setStyleSheet(
-            "font-weight: bold; font-size: 16px;"
-            " background-color: #B71C1C; color: white;")
-        self.btn_emg.clicked.connect(self.trigger_emergency_stop)
-
-        self.btn_error_reset = QPushButton("⚠️ 로봇 에러 리셋 (Error Reset)")
-        self.btn_error_reset.setFixedHeight(55)
-        self.btn_error_reset.setStyleSheet(
-            "font-weight: bold; font-size: 14px;"
-            " background-color: #F57F17; color: white;")
-        self.btn_error_reset.clicked.connect(self.reset_robot_error)
-
-        self.btn_reset = QPushButton("🔄 리셋 및 현재 공정 재시작")
-        self.btn_reset.setFixedHeight(60)
-        self.btn_reset.setStyleSheet(
-            "font-weight: bold; font-size: 14px;"
-            " background-color: #1565C0; color: white;")
-        self.btn_reset.setEnabled(False)
-        self.btn_reset.clicked.connect(self.reset_and_restart)
-
+        ctrl_group  = QGroupBox("1. 주문 정보")
+        ctrl_layout = QVBoxLayout()
         self.label_order_id = QLabel("대기 중...")
         self.label_order_id.setAlignment(Qt.AlignCenter)
-
-        ctrl_layout.addWidget(self.btn_new_order,      0, 0)
-        ctrl_layout.addWidget(self.btn_mode_toggle,    0, 1)
-        ctrl_layout.addWidget(self.btn_virtual_toggle, 1, 0, 1, 2)
-        ctrl_layout.addWidget(self.btn_auto_start,     2, 0)
-        ctrl_layout.addWidget(self.btn_auto_stop,      2, 1)
-        ctrl_layout.addWidget(self.btn_emg,            3, 0)
-        ctrl_layout.addWidget(self.btn_error_reset,    3, 1)
-        ctrl_layout.addWidget(self.btn_reset,          4, 0, 1, 2)
-        ctrl_layout.addWidget(self.label_order_id,     5, 0, 1, 2)
-        ctrl_layout.setColumnStretch(0, 1)
-        ctrl_layout.setColumnStretch(1, 1)
+        self.label_order_id.setStyleSheet(
+            "padding: 8px; font-size: 12px; color: #555;"
+            " background: #F4F6F7; border-radius: 4px;")
+        ctrl_layout.addWidget(self.label_order_id)
         ctrl_group.setLayout(ctrl_layout)
         layout.addWidget(ctrl_group)
+
+        # 1-B. DB 좌표 백업 / 복원 (Excel)
+        backup_group  = QGroupBox("1-B. DB 좌표 백업 · 복원 (Excel)")
+        backup_group.setStyleSheet(
+            "QGroupBox { font-weight: bold; font-size: 13px; margin-top: 10px;"
+            " border: 2px solid #7D3C98; border-radius: 6px; }"
+            " QGroupBox::title { color: #7D3C98; padding: 0 6px; }")
+        backup_lay = QHBoxLayout()
+
+        self.btn_db_backup = QPushButton("📦 DB → Excel 백업")
+        self.btn_db_backup.setFixedHeight(36)
+        self.btn_db_backup.setToolTip(
+            "factory_operations/prosess1~40 의 모든 step 좌표를\n"
+            "manage2/backup_codi/backup_codi{N}.xlsx 로 저장 (자동 번호).")
+        self.btn_db_backup.setStyleSheet(
+            "QPushButton { background: #7D3C98; color: white; font-weight: bold;"
+            " padding: 4px 12px; font-size: 12px; }"
+            " QPushButton:hover { background: #5B2C6F; }")
+        self.btn_db_backup.clicked.connect(self._db_backup_to_excel)
+        backup_lay.addWidget(self.btn_db_backup)
+
+        self.btn_db_restore = QPushButton("📥 Excel → DB 복원")
+        self.btn_db_restore.setFixedHeight(36)
+        self.btn_db_restore.setToolTip(
+            "backup_codi/ 폴더의 backup_codi*.xlsx 를 선택해서\n"
+            "공정별로 DB(factory_operations) 에 update.\n"
+            "헤더 행 형식이 백업 파일과 동일해야 함.")
+        self.btn_db_restore.setStyleSheet(
+            "QPushButton { background: #2874A6; color: white; font-weight: bold;"
+            " padding: 4px 12px; font-size: 12px; }"
+            " QPushButton:hover { background: #1B4F72; }")
+        self.btn_db_restore.clicked.connect(self._db_restore_from_excel)
+        backup_lay.addWidget(self.btn_db_restore)
+
+        self.lbl_backup_status = QLabel("대기 중")
+        self.lbl_backup_status.setStyleSheet(
+            "color: #555; font-size: 11px; padding: 4px 8px;")
+        backup_lay.addWidget(self.lbl_backup_status, stretch=1)
+
+        backup_group.setLayout(backup_lay)
+        layout.addWidget(backup_group)
 
         # 2. 공정 횟수 / 공정 순서 설정
         config_group  = QGroupBox("2. 공정 횟수 · 공정 순서 설정 (DB 저장)")
@@ -937,6 +934,248 @@ class DessertRobotUI(QWidget):
         self.buttons[finished_key].setStyleSheet(self._STYLE_DONE)
         self.plan_index += 1
         self.trigger_next_step()
+
+    # ── DB 좌표 백업 / 복원 (Excel) ──────────────────────────────────────
+    def _db_backup_to_excel(self):
+        """factory_operations/prosess1~40 → backup_codi/backup_codi{N}.xlsx 자동 번호."""
+        import os, threading
+        from datetime import datetime
+        _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+        backup_dir = os.path.join(_THIS_DIR, 'backup_codi')
+        os.makedirs(backup_dir, exist_ok=True)
+
+        existing_nums = []
+        for fn in os.listdir(backup_dir):
+            if fn.startswith('backup_codi') and fn.endswith('.xlsx'):
+                base = fn[len('backup_codi'):-len('.xlsx')]
+                try: existing_nums.append(int(base))
+                except ValueError: pass
+        next_n = (max(existing_nums) + 1) if existing_nums else 1
+        out_path = os.path.join(backup_dir, f'backup_codi{next_n}.xlsx')
+
+        self.lbl_backup_status.setText(f"📦 백업 중… backup_codi{next_n}.xlsx")
+        self.btn_db_backup.setEnabled(False)
+        self.btn_db_restore.setEnabled(False)
+
+        def _run():
+            try:
+                from openpyxl import Workbook
+                from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+                from openpyxl.utils import get_column_letter
+
+                FIELD_HEADERS = ['step', 'item(이름)',
+                                 'j1', 'j2', 'j3', 'j4', 'j5', 'j6',
+                                 'x', 'y', 'z', 'a', 'b', 'c',
+                                 'vel', 'grip', 'wait']
+                FIELD_KEYS = ['', 'item',
+                              'j1','j2','j3','j4','j5','j6',
+                              'x','y','z','a','b','c',
+                              'vel','grip','wait']
+                NUMERIC = {'j1','j2','j3','j4','j5','j6',
+                           'x','y','z','a','b','c','vel'}
+                NAVY  = "1F4E79"
+                LIGHT = "DDEBF7"
+                hdr_font = Font(bold=True, color="FFFFFF", size=11)
+                hdr_fill = PatternFill("solid", fgColor=NAVY)
+                center   = Alignment(horizontal="center", vertical="center")
+                thin     = Side(border_style="thin", color="BBBBBB")
+                border   = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+                wb = Workbook(); wb.remove(wb.active)
+                ops_ref = self.root_ref            # factory_operations 참조
+                total_steps = 0
+                non_empty = 0
+                for n in range(1, 41):
+                    p_key = f'prosess{n}'
+                    raw = ops_ref.child(p_key).get()
+                    if isinstance(raw, list):
+                        steps = {str(i): v for i, v in enumerate(raw) if v is not None}
+                    elif isinstance(raw, dict):
+                        steps = {str(k): v for k, v in raw.items()}
+                    else:
+                        steps = {}
+                    ws = wb.create_sheet(title=p_key)
+                    for c_off, h in enumerate(FIELD_HEADERS, 1):
+                        cell = ws.cell(row=1, column=c_off, value=h)
+                        cell.font = hdr_font; cell.fill = hdr_fill
+                        cell.alignment = center; cell.border = border
+                    indices = sorted(int(k) for k in steps.keys() if str(k).isdigit())
+                    for r_off, idx in enumerate(indices, 2):
+                        data = steps.get(str(idx))
+                        if not isinstance(data, dict): continue
+                        c1 = ws.cell(row=r_off, column=1, value=idx + 1)
+                        c1.alignment = center; c1.border = border
+                        for c_off, key in enumerate(FIELD_KEYS[1:], 2):
+                            v = data.get(key, data.get(key.upper(), ""))
+                            if v is None: v = ""
+                            if key in NUMERIC:
+                                try:
+                                    cell = ws.cell(row=r_off, column=c_off,
+                                        value=(float(v) if v != "" else None))
+                                    cell.number_format = "0.00"
+                                except (ValueError, TypeError):
+                                    cell = ws.cell(row=r_off, column=c_off, value=str(v))
+                            else:
+                                cell = ws.cell(row=r_off, column=c_off, value=str(v))
+                            cell.alignment = center; cell.border = border
+                        if r_off % 2 == 0:
+                            for c_off in range(1, len(FIELD_HEADERS) + 1):
+                                ws.cell(row=r_off, column=c_off).fill = PatternFill(
+                                    "solid", fgColor=LIGHT)
+                    widths = [7,18, 9,9,9,9,9,9, 10,10,10,9,9,9, 8,7,7]
+                    for i, w in enumerate(widths, 1):
+                        ws.column_dimensions[get_column_letter(i)].width = w
+                    ws.freeze_panes = "B2"
+                    if indices:
+                        non_empty += 1; total_steps += len(indices)
+
+                wb.save(out_path)
+                ts = datetime.now().strftime("%H:%M:%S")
+                msg = (f"✅ {ts} 백업 완료 → backup_codi{next_n}.xlsx  "
+                       f"({non_empty}/40공정, {total_steps} step)")
+                # 메인 스레드 업데이트는 setText (PySide signal-free 안전 패턴 — 단일 라벨)
+                from PySide6.QtCore import QMetaObject, Q_ARG, Qt as _Qt
+                QMetaObject.invokeMethod(self.lbl_backup_status, "setText",
+                    _Qt.QueuedConnection, Q_ARG(str, msg))
+                QMetaObject.invokeMethod(self.btn_db_backup, "setEnabled",
+                    _Qt.QueuedConnection, Q_ARG(bool, True))
+                QMetaObject.invokeMethod(self.btn_db_restore, "setEnabled",
+                    _Qt.QueuedConnection, Q_ARG(bool, True))
+                print(msg, "→", out_path)
+            except Exception as e:
+                from PySide6.QtCore import QMetaObject, Q_ARG, Qt as _Qt
+                err = f"❌ 백업 실패: {e!r}"
+                QMetaObject.invokeMethod(self.lbl_backup_status, "setText",
+                    _Qt.QueuedConnection, Q_ARG(str, err))
+                QMetaObject.invokeMethod(self.btn_db_backup, "setEnabled",
+                    _Qt.QueuedConnection, Q_ARG(bool, True))
+                QMetaObject.invokeMethod(self.btn_db_restore, "setEnabled",
+                    _Qt.QueuedConnection, Q_ARG(bool, True))
+                print(err)
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _db_restore_from_excel(self):
+        """backup_codi/backup_codi*.xlsx 선택 → 시트별로 prosess DB 에 update.
+        각 시트는 'prosessN' 이름 + 백업 헤더 형식이어야 함."""
+        import os, threading
+        from datetime import datetime
+        _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+        backup_dir = os.path.join(_THIS_DIR, 'backup_codi')
+        os.makedirs(backup_dir, exist_ok=True)
+
+        path, _ = QFileDialog.getOpenFileName(
+            self, "복원할 Excel 파일 선택", backup_dir,
+            "Excel Files (*.xlsx);;All Files (*)")
+        if not path:
+            self.lbl_backup_status.setText("복원 취소")
+            return
+
+        # 사용자 확인
+        if QMessageBox.question(
+                self, "DB 복원 확인",
+                f"선택 파일: {os.path.basename(path)}\n\n"
+                f"각 시트 (prosess1~40) 의 데이터를 DB 에 update 합니다.\n"
+                f"기존 DB 의 step 데이터를 덮어씁니다 (시트에 있는 step만).\n\n"
+                f"진행하시겠습니까?",
+                QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            self.lbl_backup_status.setText("복원 취소")
+            return
+
+        self.lbl_backup_status.setText(f"📥 복원 중… {os.path.basename(path)}")
+        self.btn_db_backup.setEnabled(False)
+        self.btn_db_restore.setEnabled(False)
+
+        def _run():
+            from PySide6.QtCore import QMetaObject, Q_ARG, Qt as _Qt
+            try:
+                from openpyxl import load_workbook
+                wb = load_workbook(path, data_only=True)
+                ops_ref = self.root_ref            # factory_operations 참조
+
+                NUMERIC = {'j1','j2','j3','j4','j5','j6',
+                           'x','y','z','a','b','c','vel'}
+                STR_FIELDS = {'item', 'grip', 'wait'}
+                # 백업 헤더 표준 — 'item(이름)' 같은 친근형도 'item' 으로 매핑
+                HEADER_TO_KEY = {
+                    'item(이름)': 'item', '이름': 'item', 'item': 'item',
+                    'step': '_step', 'STEP': '_step',
+                }
+
+                ok_sheets = 0
+                fail_sheets = 0
+                total_rows = 0
+                for sheet_name in wb.sheetnames:
+                    if not sheet_name.startswith('prosess'):
+                        continue
+                    try:
+                        n = int(sheet_name[len('prosess'):])
+                    except ValueError:
+                        continue
+                    if not (1 <= n <= 40):
+                        continue
+                    ws = wb[sheet_name]
+                    if ws.max_row < 2:
+                        continue
+                    # 헤더 행 읽기
+                    headers = []
+                    for c in range(1, ws.max_column + 1):
+                        h = ws.cell(row=1, column=c).value
+                        h_str = str(h).strip() if h is not None else ""
+                        headers.append(HEADER_TO_KEY.get(h_str, h_str.lower()))
+
+                    rows_payload = {}
+                    for r in range(2, ws.max_row + 1):
+                        row_data = {}
+                        step_idx = None
+                        for c, key in enumerate(headers, 1):
+                            v = ws.cell(row=r, column=c).value
+                            if key == '_step':
+                                if v is not None:
+                                    try: step_idx = int(v) - 1   # 1-based → 0-based
+                                    except (ValueError, TypeError): pass
+                                continue
+                            if not key or v is None:
+                                continue
+                            if key in NUMERIC:
+                                try: row_data[key] = float(v)
+                                except (ValueError, TypeError): row_data[key] = str(v)
+                            elif key in STR_FIELDS:
+                                row_data[key] = str(v)
+                            else:
+                                row_data[key] = v
+                        if step_idx is not None and row_data:
+                            rows_payload[str(step_idx)] = row_data
+
+                    if not rows_payload:
+                        continue
+                    try:
+                        for idx_str, payload in rows_payload.items():
+                            ops_ref.child(sheet_name).child(idx_str).update(payload)
+                        ok_sheets += 1
+                        total_rows += len(rows_payload)
+                    except Exception as e:
+                        fail_sheets += 1
+                        print(f"❌ {sheet_name} 복원 실패: {e}")
+
+                ts = datetime.now().strftime("%H:%M:%S")
+                msg = (f"✅ {ts} 복원 완료 ← {os.path.basename(path)}  "
+                       f"({ok_sheets}공정, {total_rows}행)")
+                if fail_sheets:
+                    msg += f"  ⚠ 실패 시트 {fail_sheets}개"
+                QMetaObject.invokeMethod(self.lbl_backup_status, "setText",
+                    _Qt.QueuedConnection, Q_ARG(str, msg))
+                print(msg)
+            except Exception as e:
+                err = f"❌ 복원 실패: {e!r}"
+                QMetaObject.invokeMethod(self.lbl_backup_status, "setText",
+                    _Qt.QueuedConnection, Q_ARG(str, err))
+                print(err)
+            finally:
+                QMetaObject.invokeMethod(self.btn_db_backup, "setEnabled",
+                    _Qt.QueuedConnection, Q_ARG(bool, True))
+                QMetaObject.invokeMethod(self.btn_db_restore, "setEnabled",
+                    _Qt.QueuedConnection, Q_ARG(bool, True))
+        threading.Thread(target=_run, daemon=True).start()
 
     def finish_all(self):
         self.is_auto_mode = False

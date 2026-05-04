@@ -2,13 +2,13 @@
 
 DB(factory_operations) 의 prosess1, prosess2, prosess14 좌표를 읽어 다음 시퀀스 실행:
 
-    반복문 시작 (process14 의 step_max 만큼)
+    반복문 시작 (process14 의 step_max 만큼, loop_i = 1, 2, …, step_max)
         movel  →  process2 의 step1 좌표
-        movel  →  process14 의 step1 ~ step_max 좌표 (전부)
+        movel  →  process14 의 step{loop_i} 좌표 (1회 반복마다 1개 step만)
         gripper_close
         movel  →  process2 의 step6 좌표
         movel  →  process1 의 step12 좌표
-        gripper_open                        ← 추가됨
+        gripper_open
     반복문 끝
     movel  →  process2 의 step1 좌표        ← 반복문 종료 후 마지막 이동
 
@@ -179,9 +179,9 @@ def get_existing_step_indices(p_key, max_step):
 
 def run_sequence():
     """메인 시퀀스 — 사양:
-        반복(process14 의 step_max 만큼):
+        반복 (loop_i = 1 .. process14.step_max):
             movel  →  process2.step1
-            movel  →  process14.step1 ~ step_max
+            movel  →  process14.step{loop_i}    ← 반복마다 1개 step (i번째 반복 = stepi)
             gripper_close
             movel  →  process2.step6
             movel  →  process1.step12
@@ -219,10 +219,13 @@ def run_sequence():
         # ① process2 의 step1 (= 인덱스 1)
         do_movel(f"[{loop_i}.①] process2 step1", 'prosess2', 1)
 
-        # ② process14 의 step — 실제 DB 에 존재하는 것만
-        for db_idx in existing:
-            s = db_idx + 1   # 1-indexed 표시
-            do_movel(f"[{loop_i}.②.{s}] process14 step{s}", 'prosess14', s)
+        # ② process14 의 step{loop_i} 만 실행 (반복 i 번째 = step i 만)
+        # 사용자 사양: 1번 반복 → step1 좌표, 2번 반복 → step2, … N번 반복 → stepN
+        target_db_idx = loop_i - 1   # 1-indexed loop → 0-indexed db
+        if target_db_idx in existing:
+            do_movel(f"[{loop_i}.②] process14 step{loop_i}", 'prosess14', loop_i)
+        else:
+            print(f"  (② process14 step{loop_i} DB 미저장 — 건너뜀)")
 
         # ③ 그리퍼 닫기
         print(f"▶ [{loop_i}.③] 그리퍼 닫기")

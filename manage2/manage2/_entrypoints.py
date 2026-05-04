@@ -34,6 +34,7 @@ def view2():          _run('Manage_view2.py')
 # ─── 개별 탭/도구 ─────────────────────────────────────────────────────────
 def controll():       _run('Manage_rename.py')   # 호환용 — Manage_controll → Manage_rename 으로 이름 변경됨
 def rename():         _run('Manage_rename.py')
+def renamed2():       _run('Manage_renamed2.py')
 def jog():            _run('Manage_jog.py')
 def save():           _run('Manage_save.py')
 def threed():         _run('Manage_3dview.py')

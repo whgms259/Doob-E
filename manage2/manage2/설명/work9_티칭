@@ -122,3 +122,21 @@ python3 Manage_codi_all.py
 푸시
 
 db백업
+
+Manage_view.py ui에 
+Manage_codi123.py 대신
+Manage_codi_all.py 파일로 바꿔줘.
+
+python3 codi_code.py
+
+Manage_rename.py 
+새주문생성 버튼
+수동/자동 전환 버튼
+자동공정시작 버튼
+비상정지 버튼
+리셋 및 현재공정시작 버튼
+로봇에러리셋 버튼
+가상모드on 버튼
+전체공정 강제중단 버튼
+제거해줘.
+

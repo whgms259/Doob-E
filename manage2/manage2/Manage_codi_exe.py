@@ -12,7 +12,7 @@ import sys
 from datetime import datetime
 
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QGroupBox, QGridLayout, QScrollArea,
     QTextEdit, QSplitter, QSlider,
 )
@@ -23,11 +23,12 @@ _THIS_DIR     = os.path.dirname(os.path.abspath(__file__))
 CODI_CODE_DIR = os.path.join(_THIS_DIR, 'codi_code')
 
 
-class CodiCodeLauncher(QMainWindow):
-    """codi_code/ 폴더 스크립트 런처."""
+class CodiCodeLauncher(QWidget):
+    """codi_code/ 폴더 스크립트 런처.
+    QWidget 기반 — Manage_view 탭에 그대로 임베드 가능 + 단독 실행도 지원."""
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, parent=None):
+        super().__init__(parent)
         self.setWindowTitle("📂 codi_code 스크립트 런처")
         self.resize(1200, 720)
 
@@ -46,9 +47,8 @@ class CodiCodeLauncher(QMainWindow):
 
     # ── UI ───────────────────────────────────────────────────────────────
     def _build_ui(self):
-        central = QWidget(self)
-        self.setCentralWidget(central)
-        outer = QVBoxLayout(central)
+        # QWidget 직접 레이아웃 — setCentralWidget 불필요
+        outer = QVBoxLayout(self)
 
         # 상단 헤더
         header = QLabel(f"📂 codi_code 스크립트 런처   ·   {CODI_CODE_DIR}")

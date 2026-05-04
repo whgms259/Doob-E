@@ -24,6 +24,7 @@ class RobotTeachingUI(QWidget):
     set_clicked_sig  = Signal()      # BTN_TL → btn_set 클릭
     save_clicked_sig = Signal()      # BTN_TR → 현재 공정 save
     grip_state_sig   = Signal(str)   # gripper_cmd 변화 (open/close/stop)
+    joint_pos_signal = Signal(list)  # get_current_posj() 결과 → j1~j6 라이브 표시
 
     def __init__(self):
         super().__init__()
@@ -46,6 +47,9 @@ class RobotTeachingUI(QWidget):
         self.set_clicked_sig.connect(self._on_btn_set_clicked)
         self.save_clicked_sig.connect(self._on_btn_save_clicked)
         self.grip_state_sig.connect(self._apply_grip_state)
+        self.joint_pos_signal.connect(self._apply_joint_pos_sync)
+        self.current_joint_pos = None
+        self._jog_lock = threading.Lock()
 
         # 실시간 데이터 업데이트 (500ms)
         self.timer = QTimer()
@@ -77,6 +81,10 @@ class RobotTeachingUI(QWidget):
         # 1초 주기로 get_current_posx() 호출 → Firebase robot_live_data 에 기록
         # update_robot_live_data 가 같은 키를 읽어 화면에 표시
         threading.Thread(target=self._tcp_pose_loop, daemon=True).start()
+
+        # 관절 좌표 (J1~J6) 라이브 — Manage_jog.py 와 동일하게 get_current_posj() 직접 호출
+        # Firebase 경유 시 /joint_states 매핑 quirk 로 j 가 어긋나는 문제를 우회.
+        threading.Thread(target=self._joint_sync_loop, daemon=True).start()
 
         # 초기 banner 갱신 + Firebase 공유
         self._publish_joystick_state()
@@ -309,19 +317,58 @@ class RobotTeachingUI(QWidget):
                 f"🏷  [시스템] 공정 이름 {changed}개를 DB(order_config/process_names)에서 적용")
 
     def update_robot_live_data(self):
+        """Firebase robot_live_data → live_labels 갱신.
+        단, j1~j6 은 _joint_sync_loop 가 get_current_posj() 직접 호출로 처리하므로
+        여기서는 grip / wait / x / y / z / a / b / c 만 갱신."""
         try:
             data = self.robot_live_ref.get()
             if data:
                 raw_values = {s_name: data.get(s_name) if data.get(s_name) is not None else data.get(s_name.upper()) for s_name in self.states}
-                # J3/J4 교차 교정
-                j3_temp, j4_temp = raw_values.get('j3'), raw_values.get('j4')
-                raw_values['j3'], raw_values['j4'] = j4_temp, j3_temp
-
+                JOINT_KEYS = ('j1', 'j2', 'j3', 'j4', 'j5', 'j6')
                 for s_name, lbl in self.live_labels.items():
+                    if s_name in JOINT_KEYS:
+                        continue   # _joint_sync_loop / _apply_joint_pos_sync 가 처리
                     val = raw_values.get(s_name)
                     if val is not None: lbl.setText(str(val))
                 if self.is_auto_mode: self.set_live_to_target(log_quiet=True)
         except: pass
+
+    def _joint_sync_loop(self):
+        """0.2초 주기로 DSR_ROBOT2.get_current_posj() 를 호출해 j1~j6 를 직접 표시.
+        Manage_jog 의 동일 패턴을 그대로 가져와 좌표값이 두 UI 에서 일치되게 함."""
+        while True:
+            time.sleep(0.2)
+            try:
+                from DSR_ROBOT2 import get_current_posj
+                with self._jog_lock:
+                    pos = get_current_posj()
+                if pos is None:
+                    continue
+                # pos 는 list 또는 (list, sol_space) 튜플 형태
+                joints = None
+                if isinstance(pos, (list, tuple)):
+                    if len(pos) >= 6 and isinstance(pos[0], (int, float)):
+                        joints = list(pos[:6])
+                    elif len(pos) >= 1 and isinstance(pos[0], (list, tuple)):
+                        joints = list(pos[0][:6])
+                if joints and len(joints) == 6:
+                    self.current_joint_pos = joints
+                    self.joint_pos_signal.emit(list(joints))
+            except Exception:
+                pass
+
+    @Slot(list)
+    def _apply_joint_pos_sync(self, pos):
+        """joint_pos_signal 슬롯 — pos[0..5] 를 j1..j6 라이브 라벨에 그대로 표시.
+        (Manage_jog.apply_joint_pos_sync 와 같은 매핑: pos[i] → J(i+1))"""
+        keys = ('j1', 'j2', 'j3', 'j4', 'j5', 'j6')
+        for i, k in enumerate(keys):
+            lbl = self.live_labels.get(k) if hasattr(self, 'live_labels') else None
+            if lbl is not None:
+                try:
+                    lbl.setText(f"{pos[i]:.2f}")
+                except Exception:
+                    pass
 
     def _tcp_pose_loop(self):
         """get_current_posx() → Firebase robot_live_data {x,y,z,a,b,c} 에 1초 주기 기록.
