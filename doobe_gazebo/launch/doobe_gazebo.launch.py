@@ -32,7 +32,7 @@ def generate_launch_description():
                     FindPackageShare('dsr_gazebo2'), '/launch/spawn_objects.launch.py'
                 ]),
                 launch_arguments={
-                    'num_bolts': '3',
+                    'num_bolts': '0',
                     'num_nuts':  '3',
                 }.items(),
             )
