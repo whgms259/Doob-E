@@ -1,27 +1,55 @@
 <?xml version="1.0"?>
 <sdf version="1.7">
   <!--
-    Visual floor marker for the messy_place spawn region.
-    Spawn this model at world pose (0.472, 0.050, 0.001) to show the
-    350x300mm area where bolt/nut objects are placed.
+    Visual floor marker for the messy_place spawn region (350x300mm).
+    4 thin border lines only — no fill. Charcoal color, invisible to YOLO.
+    Spawn at world (0.425, 0.050, 0.002).
   -->
   <model name="messy_place">
     <static>true</static>
     <link name="link">
       <pose>0 0 0 0 0 0</pose>
-      <visual name="visual">
-        <pose>0 0 0 0 0 0</pose>
-        <geometry>
-          <box>
-            <size>0.350 0.300 0.001</size>
-          </box>
-        </geometry>
+
+      <!-- Top edge (y+) -->
+      <visual name="top">
+        <pose>0 0.150 0 0 0 0</pose>
+        <geometry><box><size>0.354 0.004 0.001</size></box></geometry>
         <material>
-          <ambient>0.0 0.0 0.0 0.85</ambient>
-          <diffuse>0.05 0.05 0.05 0.85</diffuse>
-          <specular>0.1 0.1 0.1 1</specular>
+          <ambient>0.15 0.15 0.15 1</ambient>
+          <diffuse>0.15 0.15 0.15 1</diffuse>
         </material>
       </visual>
+
+      <!-- Bottom edge (y-) -->
+      <visual name="bottom">
+        <pose>0 -0.150 0 0 0 0</pose>
+        <geometry><box><size>0.354 0.004 0.001</size></box></geometry>
+        <material>
+          <ambient>0.15 0.15 0.15 1</ambient>
+          <diffuse>0.15 0.15 0.15 1</diffuse>
+        </material>
+      </visual>
+
+      <!-- Left edge (x-) -->
+      <visual name="left">
+        <pose>-0.175 0 0 0 0 0</pose>
+        <geometry><box><size>0.004 0.300 0.001</size></box></geometry>
+        <material>
+          <ambient>0.15 0.15 0.15 1</ambient>
+          <diffuse>0.15 0.15 0.15 1</diffuse>
+        </material>
+      </visual>
+
+      <!-- Right edge (x+) -->
+      <visual name="right">
+        <pose>0.175 0 0 0 0 0</pose>
+        <geometry><box><size>0.004 0.300 0.001</size></box></geometry>
+        <material>
+          <ambient>0.15 0.15 0.15 1</ambient>
+          <diffuse>0.15 0.15 0.15 1</diffuse>
+        </material>
+      </visual>
+
       <!-- No collision — purely visual -->
     </link>
   </model>

@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<!-- v1.6 | 2026.05.04 | 렌즈 위치 재측정 반영: 카메라 바디 위치 유지, 렌즈만 x=+44.5mm 오프셋 -->
+<!-- v1.16 | 2026.05.04 | 렌즈 d435i z=-10mm 이동 -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
   <!--
@@ -8,9 +8,11 @@
 
     Mounting: parent link is link_6 of m0609.
     At home pose (0,0,90,0,90,0)°, link_6 R6 = [[-1,0,0],[0,1,0],[0,0,-1]].
-    Camera body in link_6 frame: (-0.012, 0.080, 0.0) m.
-    RGB lens in link_6 frame: (0.0325, 0.080, 0.0) m (re-measured).
-    Lens offset inside d435i_link (local x): 0.0325 - (-0.012) = 0.0445 m.
+    TCP-based calibration at pose (459.99, -30.0, 445.87, 96.34, 179.97, 93.94):
+      camera above messy_place center (425, 50) mm, z_offset=38.5mm below flange.
+    RGB lens in link_6 frame: (0.0316, 0.0814, 0.0385) m.
+    Camera body origin in link_6 frame: (-0.013, 0.0814, 0.0385) m.
+    Lens offset inside d435i_link (local x): 0.0316 - (-0.013) = 0.0445 m (unchanged).
 
     Ignition Gazebo camera sensor looks along parent link's +Z axis.
     rpy="0 0 0" → camera +Z aligns with link_6 +Z (downward at home) ✓
@@ -22,8 +24,8 @@
     <joint name="d435i_joint" type="fixed">
       <parent link="${parent}"/>
       <child link="d435i_link"/>
-      <!-- Camera body at link_6-frame (-0.012, 0.080, 0.0); rx=-90° -->
-      <origin xyz="-0.012 0.080 0.0" rpy="-1.5707963 0 0"/>
+      <!-- Camera body at link_6-frame (-0.013, 0.0814, 0.0385); rx=-90° -->
+      <origin xyz="-0.013 0.0814 0.0385" rpy="-1.5707963 0 0"/>
     </joint>
 
     <link name="d435i_link">
@@ -49,11 +51,11 @@
       </collision>
     </link>
 
-    <!-- Sensor frame at lens position: +44.5mm in d435i_link x (re-measured from camera body) -->
+    <!-- Sensor frame lens position in d435i_link frame -->
     <joint name="d435i_color_frame_joint" type="fixed">
       <parent link="d435i_link"/>
       <child link="d435i_color_frame"/>
-      <origin xyz="0.0445 0 0" rpy="0 0 0"/>
+      <origin xyz="-0.0455 0.035 -0.035" rpy="0 0 0"/>
     </joint>
     <link name="d435i_color_frame"/>
 
@@ -72,23 +74,22 @@
         <visibility_flags>2</visibility_flags>
       </visual>
       <sensor name="d435i_color" type="camera">
-        <!-- lens at +44.5mm in d435i_link x; rz=-90° for correct FOV direction -->
-        <pose>0.0445 0 0 0 0 -1.5707963</pose>
+        <pose>-0.0455 0.035 -0.035 0 0 -1.5707963</pose>
         <always_on>1</always_on>
         <update_rate>30</update_rate>
         <visualize>false</visualize>
         <topic>/d435i/color/image_raw</topic>
         <visibility_mask>1</visibility_mask>
         <camera name="d435i_color">
-          <!-- RGB D435i: H-FOV 69° (1.2043 rad), 640×480 -->
+          <!-- RGB D435i: H-FOV 69° (1.2043 rad), 1280×720 (depth-aligned, V-FOV≈42°) -->
           <horizontal_fov>1.2043</horizontal_fov>
           <image>
-            <width>640</width>
-            <height>480</height>
+            <width>1280</width>
+            <height>720</height>
             <format>R8G8B8</format>
           </image>
           <clip>
-            <near>0.05</near>
+            <near>0.3</near>
             <far>10.0</far>
           </clip>
           <noise>
