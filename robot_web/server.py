@@ -17,8 +17,17 @@ DEPTH_IMAGE_TOPIC = os.environ.get("ROBOT_DEPTH_TOPIC", "/camera/camera/aligned_
 CAMERA_INFO_TOPIC = os.environ.get("ROBOT_CAMERA_INFO_TOPIC", "/camera/camera/color/camera_info")
 STREAM_FPS = float(os.environ.get("ROBOT_STREAM_FPS", "15"))
 YOLO_ENABLED = os.environ.get("ROBOT_YOLO_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
-YOLO_MODEL_PATH = os.environ.get("ROBOT_YOLO_MODEL", os.path.expanduser("~/.config/Ultralytics/yoloe-26l-seg.pt"))
+LOCAL_YOLO_MODEL_PATH = os.path.join(os.path.dirname(__file__), "best.pt")
+DEFAULT_YOLO_MODEL_PATH = LOCAL_YOLO_MODEL_PATH if os.path.exists(LOCAL_YOLO_MODEL_PATH) else os.path.expanduser("~/.config/Ultralytics/yoloe-26l-seg.pt")
+YOLO_MODEL_PATH = os.environ.get("ROBOT_YOLO_MODEL", DEFAULT_YOLO_MODEL_PATH)
 YOLO_FPS = float(os.environ.get("ROBOT_YOLO_FPS", "5"))
+YOLO_SET_CLASSES = os.environ.get("ROBOT_YOLO_SET_CLASSES", "auto").lower()
+DEFAULT_YOLO_LABEL_SCHEMA = "sungyu_nut" if os.path.basename(YOLO_MODEL_PATH) == "best.pt" else "auto"
+YOLO_LABEL_SCHEMA = os.environ.get("ROBOT_YOLO_LABEL_SCHEMA", DEFAULT_YOLO_LABEL_SCHEMA).lower()
+VISION_COORDINATE_FRAME = os.environ.get("ROBOT_VISION_COORDINATE_FRAME", "camera_depth_optical_frame")
+VISION_COORDINATE_UNIT = os.environ.get("ROBOT_VISION_COORDINATE_UNIT", "mm").lower()
+EXTERNAL_VISION_COORDINATE_FRAME = os.environ.get("ROBOT_EXTERNAL_VISION_COORDINATE_FRAME", VISION_COORDINATE_FRAME)
+EXTERNAL_VISION_COORDINATE_UNIT = os.environ.get("ROBOT_EXTERNAL_VISION_COORDINATE_UNIT", VISION_COORDINATE_UNIT).lower()
 WAKE_WORD_ENABLED = os.environ.get("ROBOT_WAKE_WORD_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
 WAKE_WORD_DEVICE = int(os.environ.get("ROBOT_WAKE_WORD_DEVICE", "10"))
 WAKE_WORD_THRESHOLD = float(os.environ.get("ROBOT_WAKE_WORD_THRESHOLD", "0.5"))
@@ -31,6 +40,14 @@ STT_DEVICE = int(os.environ.get("ROBOT_STT_DEVICE", str(WAKE_WORD_DEVICE)))
 STT_SAMPLE_RATE = int(os.environ.get("ROBOT_STT_SAMPLE_RATE", "16000"))
 SUNGYU_STT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Doob-E-sungyu", "stt", "stt"))
 STT_ENV_FILE = os.environ.get("ROBOT_STT_ENV_FILE", os.path.join(SUNGYU_STT_DIR, ".env"))
+TTS_ENABLED = os.environ.get("ROBOT_TTS_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
+TTS_MODEL = os.environ.get("ROBOT_TTS_MODEL", "gpt-4o-mini-tts")
+TTS_VOICE = os.environ.get("ROBOT_TTS_VOICE", "onyx")
+TTS_INSTRUCTIONS = os.environ.get(
+    "ROBOT_TTS_INSTRUCTIONS",
+    "한국어로 짧고 자연스럽게 말하세요. 정비소 도우미 로봇처럼 낮고 차분한 남성 톤을 유지하세요.",
+)
+TTS_MAX_CHARS = int(os.environ.get("ROBOT_TTS_MAX_CHARS", "160"))
 GRIPPER_TO_CAMERA_PATH = os.environ.get(
     "ROBOT_GRIPPER_TO_CAMERA",
     "/home/rokey/corecode/Calibration_Tutorial/T_gripper2camera.npy",
@@ -48,10 +65,25 @@ COLOR_ALIASES = {
     "green": ["green", "초록", "초록색", "녹색"],
     "yellow": ["yellow", "노란", "노랑", "노란색"],
 }
+SHAPE_ALIASES = {
+    "triangle": ["triangle", "tri", "삼각", "삼각형"],
+    "square": ["square", "rectangle", "rect", "사각", "사각형", "네모"],
+    "hexagon": ["hexagon", "hex", "육각", "육각형"],
+    "cross": ["cross", "십자", "십자형"],
+}
 CATEGORY_ALIASES = {
     "bolt": ["bolt", "볼트"],
     "nut": ["nut", "너트"],
     "tool": ["tool", "공구", "도구"],
+}
+SUNGYU_COLOR_CODES = {"R": "red", "B": "blue", "G": "green", "Y": "yellow"}
+SUNGYU_SHAPE_CODES = {"T": "triangle", "R": "square", "H": "hexagon", "C": "cross"}
+SUNGYU_TYPE_CODES = {"N": "nut", "B": "bolt", "T": "tool"}
+DETECTION_COLOR_BGR = {
+    "red": (0, 0, 255),
+    "blue": (255, 100, 0),
+    "green": (0, 255, 0),
+    "yellow": (0, 255, 255),
 }
 PICK_KEYWORDS = ["pick", "grab", "잡", "집", "들어", "가져"]
 
@@ -129,17 +161,82 @@ APP_STATE = {
 }
 
 
+def parse_detection_label(label):
+    raw_label = str(label or "").strip()
+    if not raw_label:
+        return {"ignored": True, "class_name": raw_label}
+
+    upper_label = raw_label.upper()
+    if upper_label in {"HAND", "BACKGROUND"}:
+        return {"ignored": True, "class_name": raw_label}
+
+    code_parts = upper_label.split("_")
+    if len(code_parts) == 3:
+        color = SUNGYU_COLOR_CODES.get(code_parts[0])
+        shape = SUNGYU_SHAPE_CODES.get(code_parts[1])
+        category = SUNGYU_TYPE_CODES.get(code_parts[2])
+        if color and shape and category:
+            return {
+                "ignored": False,
+                "class_name": raw_label,
+                "category": category,
+                "color": color,
+                "shape": shape,
+                "name": f"{color} {shape} {category}",
+                "label_schema": "sungyu_compound",
+            }
+        if YOLO_LABEL_SCHEMA == "sungyu_nut":
+            return {"ignored": True, "class_name": raw_label}
+
+    text = raw_label.lower().replace("_", " ").replace("-", " ")
+    color = None
+    shape = None
+    category = None
+    for color_name, aliases in COLOR_ALIASES.items():
+        if any(alias in text for alias in aliases):
+            color = color_name
+            break
+    for shape_name, aliases in SHAPE_ALIASES.items():
+        if any(alias in text for alias in aliases):
+            shape = shape_name
+            break
+    for category_name, aliases in CATEGORY_ALIASES.items():
+        if any(alias in text for alias in aliases):
+            category = category_name
+            break
+
+    tokens = text.split()
+    if not category and tokens:
+        category = tokens[-1]
+
+    return {
+        "ignored": False,
+        "class_name": raw_label,
+        "category": category or "unknown",
+        "color": color,
+        "shape": shape,
+        "name": raw_label,
+        "label_schema": "text",
+    }
+
+
 def split_detection_label(label):
-    parts = str(label or "unknown").split()
-    color = parts[0] if len(parts) > 1 else None
-    category = parts[-1] if parts else "unknown"
-    return color, category
+    parsed = parse_detection_label(label)
+    return parsed.get("color"), parsed.get("category")
 
 
-def make_detection_id(color, category, index):
-    parts = [value for value in [color, category] if value]
+def make_detection_id(color, category, index, shape=None):
+    parts = [value for value in [color, shape, category] if value]
     prefix = "_".join(parts) if parts else "object"
     return f"{prefix}_{index:03d}"
+
+
+def should_set_yolo_classes():
+    if YOLO_SET_CLASSES in {"1", "true", "yes", "on"}:
+        return True
+    if YOLO_SET_CLASSES in {"0", "false", "no", "off"}:
+        return False
+    return "yoloe" in os.path.basename(YOLO_MODEL_PATH).lower()
 
 
 def command_text(command):
@@ -149,11 +246,13 @@ def command_text(command):
         command.get("action", ""),
         command.get("primary_criteria", ""),
     ]
-    for key in ("target", "object", "label", "name", "category", "color"):
+    for key in ("target", "object", "label", "name", "category", "color", "shape"):
         if command.get(key):
             pieces.append(str(command.get(key)).replace("_", " "))
     for target in command.get("targets") or []:
         pieces.append(str(target).replace("_", " "))
+    for exclude in command.get("exclude") or []:
+        pieces.append(str(exclude).replace("_", " "))
     return " ".join(str(piece) for piece in pieces if piece).lower()
 
 
@@ -186,19 +285,68 @@ def infer_requested_categories(command):
     return categories
 
 
+def infer_requested_shapes(command):
+    text = command_text(command)
+    explicit = command.get("shape")
+    shapes = {str(explicit).lower()} if explicit else set()
+    for shape, aliases in SHAPE_ALIASES.items():
+        if any(alias in text for alias in aliases):
+            shapes.add(shape)
+    return {shape for shape in shapes if shape}
+
+
 def is_pick_command(command):
     text = command_text(command)
     return command.get("action") in {"pick", "grab"} or any(keyword in text for keyword in PICK_KEYWORDS)
 
 
-def score_target_object(obj, requested_colors, requested_categories):
+def parse_object_selector(entry):
+    if not entry:
+        return {}
+    text = str(entry).lower().strip().replace("-", "_").replace(" ", "_")
+    if text.startswith("tool_") and len(text) > 5:
+        return {"category": "tool", "name": text[5:]}
+
+    selector = {}
+    for token in text.split("_"):
+        for color, aliases in COLOR_ALIASES.items():
+            if token == color or token in aliases:
+                selector["color"] = color
+        for shape, aliases in SHAPE_ALIASES.items():
+            if token == shape or token in aliases:
+                selector["shape"] = shape
+        for category, aliases in CATEGORY_ALIASES.items():
+            if token == category or token in aliases:
+                selector["category"] = category
+    return selector
+
+
+def object_matches_selector(obj, selector):
+    if not selector:
+        return False
+    if selector.get("name") and str(obj.get("name") or "").lower() != selector["name"]:
+        return False
+    for key in ("color", "shape", "category"):
+        if selector.get(key) and obj.get(key) != selector[key]:
+            return False
+    return True
+
+
+def object_is_excluded(obj, exclude_list):
+    return any(object_matches_selector(obj, parse_object_selector(entry)) for entry in (exclude_list or []))
+
+
+def score_target_object(obj, requested_colors, requested_categories, requested_shapes):
     category = obj.get("category")
     color = obj.get("color")
+    shape = obj.get("shape")
     name = str(obj.get("name") or "").lower()
 
     if requested_categories and category not in requested_categories:
         return None
     if requested_colors and color not in requested_colors and not any(color_name in name for color_name in requested_colors):
+        return None
+    if requested_shapes and shape not in requested_shapes and not any(shape_name in name for shape_name in requested_shapes):
         return None
 
     score = 0.0
@@ -206,6 +354,8 @@ def score_target_object(obj, requested_colors, requested_categories):
         score += 10.0
     if color in requested_colors or any(color_name in name for color_name in requested_colors):
         score += 5.0
+    if shape in requested_shapes or any(shape_name in name for shape_name in requested_shapes):
+        score += 3.0
     try:
         score += float(obj.get("confidence") or 0.0)
     except (TypeError, ValueError):
@@ -220,12 +370,15 @@ def select_command_target(command, vision):
 
     requested_colors = infer_requested_colors(command)
     requested_categories = infer_requested_categories(command)
-    if not requested_colors and not requested_categories:
+    requested_shapes = infer_requested_shapes(command)
+    if not requested_colors and not requested_categories and not requested_shapes:
         return None
 
     candidates = []
     for obj in objects:
-        score = score_target_object(obj, requested_colors, requested_categories)
+        if object_is_excluded(obj, command.get("exclude")):
+            continue
+        score = score_target_object(obj, requested_colors, requested_categories, requested_shapes)
         if score is not None:
             candidates.append((score, obj))
 
@@ -264,14 +417,38 @@ def get_current_robot_pose_optional():
         return None, str(exc)
 
 
-def transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera_path):
+def coordinate_unit_scale(unit):
+    normalized = str(unit or "mm").lower()
+    if normalized in {"m", "meter", "meters"}:
+        return 1000.0
+    if normalized in {"cm", "centimeter", "centimeters"}:
+        return 10.0
+    return 1.0
+
+
+def coordinates_to_mm(coords, unit):
+    scale = coordinate_unit_scale(unit)
+    return {
+        "x": float(coords["x"]) * scale,
+        "y": float(coords["y"]) * scale,
+        "z": float(coords["z"]) * scale,
+    }
+
+
+def is_robot_base_frame(frame):
+    normalized = str(frame or "").lower()
+    return normalized in {"robot_base", "base", "dsr_base", "base_link", "robot"} or normalized.endswith("/base_link")
+
+
+def transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera_path, coordinate_unit="mm"):
     import numpy as np
 
     gripper_to_camera = np.load(gripper_to_camera_path)
+    coords_mm = coordinates_to_mm(camera_coords, coordinate_unit)
     camera_coord_mm = np.array([
-        float(camera_coords["x"]) * 1000.0,
-        float(camera_coords["y"]) * 1000.0,
-        float(camera_coords["z"]) * 1000.0,
+        coords_mm["x"],
+        coords_mm["y"],
+        coords_mm["z"],
         1.0,
     ])
 
@@ -286,23 +463,32 @@ def transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera_path):
 
 
 def make_target_pose_preview(target):
-    camera_coords = target.get("coordinates")
+    coords = target.get("coordinates")
+    coordinate_unit = str(target.get("coordinate_unit") or target.get("camera_unit") or VISION_COORDINATE_UNIT).lower()
+    coordinate_frame = target.get("coordinate_frame") or target.get("frame_id") or VISION_COORDINATE_FRAME
+    source = "robot_base" if is_robot_base_frame(coordinate_frame) else "camera"
     preview = {
-        "source": "camera",
+        "source": source,
         "object_id": target.get("id"),
-        "camera_coordinates": camera_coords,
+        "coordinate_frame": coordinate_frame,
+        "coordinate_unit": coordinate_unit,
+        "camera_coordinates": coords if source == "camera" else None,
         "pixel": target.get("pixel"),
         "depth_mm": target.get("depth_mm"),
         "bbox": target.get("bbox"),
-        "camera_unit": "m",
+        "camera_unit": coordinate_unit if source == "camera" else None,
         "robot_base_coordinates": None,
         "robot_base_unit": "mm",
         "robot_pose": None,
         "calibration_path": GRIPPER_TO_CAMERA_PATH,
     }
 
-    if not camera_coords:
+    if not coords:
         return preview
+    if source == "robot_base":
+        preview["robot_base_coordinates"] = coordinates_to_mm(coords, coordinate_unit)
+        return preview
+
     if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
         preview["robot_base_error"] = "calibration_file_missing"
         return preview
@@ -319,9 +505,10 @@ def make_target_pose_preview(target):
     try:
         preview["robot_pose"] = robot_pose
         preview["robot_base_coordinates"] = transform_camera_to_base(
-            camera_coords,
+            coords,
             robot_pose,
             GRIPPER_TO_CAMERA_PATH,
+            coordinate_unit,
         )
     except Exception as exc:
         preview["robot_base_error"] = str(exc)
@@ -341,8 +528,12 @@ def make_target_candidate(command, target, preview):
         "color": target.get("color"),
         "shape": target.get("shape"),
         "confidence": target.get("confidence"),
+        "coordinate_frame": preview.get("coordinate_frame"),
+        "coordinate_unit": preview.get("coordinate_unit"),
         "camera_coordinates": preview.get("camera_coordinates"),
         "camera_unit": preview.get("camera_unit"),
+        "robot_base_coordinates": preview.get("robot_base_coordinates"),
+        "robot_base_unit": preview.get("robot_base_unit"),
         "pixel": preview.get("pixel"),
         "depth_mm": preview.get("depth_mm"),
         "bbox": preview.get("bbox"),
@@ -385,13 +576,15 @@ def refresh_robot_target():
     })
 
     if target:
-        ACTIVE_COMMAND_CONSUMED = True
+        should_execute_pick = is_pick_command(command)
+        if should_execute_pick:
+            ACTIVE_COMMAND_CONSUMED = True
         preview = make_target_pose_preview(target)
         candidate = make_target_candidate(command, target, preview)
         robot.update({
-            "state": "target_locked",
+            "state": "target_locked" if should_execute_pick else "target_preview",
             "current_target_id": target.get("id"),
-            "message": target_message(command, target),
+            "message": target_message(command, target) if should_execute_pick else "어떻게 해드릴까요?",
             "target": target,
             "target_pose_preview": preview,
             "task_progress": {
@@ -399,7 +592,8 @@ def refresh_robot_target():
                 "total": len(vision.get("objects") or []),
             },
         })
-        publish_target_candidate(candidate)
+        if should_execute_pick:
+            publish_target_candidate(candidate)
     elif command.get("raw_text") and is_pick_command(command):
         robot.update({
             "state": "waiting_target",
@@ -431,6 +625,37 @@ def update_state_and_target(section, payload):
 def read_state():
     with STATE_LOCK:
         return json.loads(json.dumps(APP_STATE, ensure_ascii=False))
+
+
+def normalize_external_vision_payload(payload):
+    vision = dict(payload or {})
+    frame = vision.get("coordinate_frame") or vision.get("frame_id") or EXTERNAL_VISION_COORDINATE_FRAME
+    unit = str(vision.get("coordinate_unit") or EXTERNAL_VISION_COORDINATE_UNIT).lower()
+    objects = []
+    for index, raw_obj in enumerate(vision.get("objects") or []):
+        obj = dict(raw_obj)
+        parsed = parse_detection_label(obj.get("class_name") or obj.get("label") or obj.get("name") or "")
+        if not obj.get("category") and not parsed.get("ignored"):
+            obj["category"] = parsed.get("category")
+        if obj.get("color") is None and not parsed.get("ignored"):
+            obj["color"] = parsed.get("color")
+        if obj.get("shape") is None and not parsed.get("ignored"):
+            obj["shape"] = parsed.get("shape")
+        if not obj.get("name") and parsed.get("name"):
+            obj["name"] = parsed.get("name")
+        if not obj.get("id"):
+            obj["id"] = make_detection_id(obj.get("color"), obj.get("category"), index + 1, obj.get("shape"))
+        obj.setdefault("coordinate_frame", frame)
+        obj.setdefault("coordinate_unit", unit)
+        objects.append(obj)
+
+    vision["objects"] = objects
+    vision["total_count"] = vision.get("total_count", len(objects))
+    vision["coordinate_frame"] = frame
+    vision["coordinate_unit"] = unit
+    if "frame_id" not in vision:
+        vision["frame_id"] = frame
+    return vision
 
 
 def update_frame(kind, frame):
@@ -482,6 +707,43 @@ def load_stt_tools():
     import numpy as np
     import sounddevice as sd
     return parse_command, OpenAI, np, sd
+
+
+def load_openai_client():
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(STT_ENV_FILE)
+    except Exception as exc:
+        print(f"[robot_web] dotenv load skipped: {exc}")
+    from openai import OpenAI
+    return OpenAI()
+
+
+def synthesize_speech(text):
+    if not TTS_ENABLED:
+        raise RuntimeError("TTS disabled by ROBOT_TTS_ENABLED")
+
+    text = str(text or "").strip()
+    if not text:
+        raise ValueError("empty TTS text")
+    if len(text) > TTS_MAX_CHARS:
+        text = text[:TTS_MAX_CHARS].rstrip() + "..."
+
+    client = load_openai_client()
+    tmp = NamedTemporaryFile(suffix=".mp3", delete=False)
+    tmp_path = tmp.name
+    tmp.close()
+    try:
+        with client.audio.speech.with_streaming_response.create(
+            model=TTS_MODEL,
+            voice=TTS_VOICE,
+            input=text,
+            instructions=TTS_INSTRUCTIONS,
+        ) as response:
+            response.stream_to_file(tmp_path)
+        return Path(tmp_path).read_bytes()
+    finally:
+        Path(tmp_path).unlink(missing_ok=True)
 
 
 def record_fixed_seconds(sd, np):
@@ -607,6 +869,14 @@ class RobotWebHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_audio(self, audio, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", "audio/mpeg")
+        self.send_header("Content-Length", str(len(audio)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(audio)
+
     def do_GET(self):
         if self.path == "/api/status":
             self.send_json(read_state())
@@ -620,6 +890,16 @@ class RobotWebHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self):
+        if self.path == "/api/tts":
+            length = int(self.headers.get("Content-Length", "0"))
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                audio = synthesize_speech(payload.get("text", ""))
+                self.send_audio(audio)
+            except Exception as exc:
+                self.send_json({"ok": False, "error": str(exc)}, status=500)
+            return
+
         if self.path != "/api/command":
             self.send_json({"error": "not_found"}, status=404)
             return
@@ -720,18 +1000,24 @@ def start_ros_bridge():
                 return
             try:
                 self.yolo_model = YOLO(YOLO_MODEL_PATH)
-                self.yolo_model.set_classes(YOLO_CLASSES)
+                if should_set_yolo_classes():
+                    self.yolo_model.set_classes(YOLO_CLASSES)
                 period = 1.0 / max(YOLO_FPS, 0.1)
                 self.create_timer(period, self.run_yolo_detection)
-                self.get_logger().info(f"YOLOE model loaded: {YOLO_MODEL_PATH}")
-                self.get_logger().info(f"YOLO classes: {YOLO_CLASSES}")
+                self.get_logger().info(f"YOLO model loaded: {YOLO_MODEL_PATH}")
+                if should_set_yolo_classes():
+                    self.get_logger().info(f"YOLO text classes: {YOLO_CLASSES}")
+                self.get_logger().info(f"YOLO label schema: {YOLO_LABEL_SCHEMA}")
             except Exception as exc:
                 self.yolo_model = None
                 self.get_logger().warn(f"YOLO model load failed: {exc}")
 
         def parse_json(self, msg, section):
             try:
-                update_state_and_target(section, json.loads(msg.data))
+                payload = json.loads(msg.data)
+                if section == "vision":
+                    payload = normalize_external_vision_payload(payload)
+                update_state_and_target(section, payload)
             except json.JSONDecodeError as exc:
                 self.get_logger().warn(f"Invalid JSON on {section}: {exc}")
 
@@ -820,10 +1106,64 @@ def start_ros_bridge():
         def pixel_to_3d(self, x, y, z_mm):
             if self.intrinsics is None:
                 return None
-            z = z_mm / 1000.0
-            x_m = (x - self.intrinsics["ppx"]) * z / self.intrinsics["fx"]
-            y_m = (y - self.intrinsics["ppy"]) * z / self.intrinsics["fy"]
-            return x_m, y_m, z
+            x_mm = (x - self.intrinsics["ppx"]) * z_mm / self.intrinsics["fx"]
+            y_mm = (y - self.intrinsics["ppy"]) * z_mm / self.intrinsics["fy"]
+            return x_mm, y_mm, z_mm
+
+        def scalar(self, value):
+            if hasattr(value, "item"):
+                return value.item()
+            return value
+
+        def array_values(self, value):
+            if hasattr(value, "detach"):
+                value = value.detach().cpu().numpy()
+            return value
+
+        def extract_yolo_detections(self, result):
+            detections = []
+            boxes = getattr(result, "boxes", None)
+            if boxes is not None:
+                for box in boxes:
+                    cls_index = int(self.scalar(box.cls[0] if hasattr(box.cls, "__len__") else box.cls))
+                    conf = float(self.scalar(box.conf[0] if hasattr(box.conf, "__len__") else box.conf))
+                    x1, y1, x2, y2 = map(int, self.array_values(box.xyxy[0]))
+                    detections.append({
+                        "class_name": result.names[cls_index],
+                        "x1": x1,
+                        "y1": y1,
+                        "x2": x2,
+                        "y2": y2,
+                        "confidence": conf,
+                        "bbox_mode": "xyxy",
+                    })
+
+            obb = getattr(result, "obb", None)
+            if obb is not None:
+                for box in obb:
+                    cls_index = int(self.scalar(box.cls[0] if hasattr(box.cls, "__len__") else box.cls))
+                    conf = float(self.scalar(box.conf[0] if hasattr(box.conf, "__len__") else box.conf))
+                    points = None
+                    if hasattr(box, "xyxyxyxy"):
+                        points = self.array_values(box.xyxyxyxy[0]).reshape(-1, 2)
+                    if points is not None:
+                        x1, y1 = points.min(axis=0)
+                        x2, y2 = points.max(axis=0)
+                        obb_points = [{"x": round(float(x), 1), "y": round(float(y), 1)} for x, y in points]
+                    else:
+                        x1, y1, x2, y2 = map(float, self.array_values(box.xyxy[0]))
+                        obb_points = None
+                    detections.append({
+                        "class_name": result.names[cls_index],
+                        "x1": int(x1),
+                        "y1": int(y1),
+                        "x2": int(x2),
+                        "y2": int(y2),
+                        "confidence": conf,
+                        "bbox_mode": "obb",
+                        "obb_points": obb_points,
+                    })
+            return detections
 
         def run_yolo_detection(self):
             if self.yolo_model is None or self.color_frame is None:
@@ -835,52 +1175,69 @@ def start_ros_bridge():
                 objects = []
                 detections = []
                 for result in results:
-                    for box in result.boxes:
-                        cls_name = result.names[int(box.cls)]
-                        conf = float(box.conf)
-                        x1, y1, x2, y2 = map(int, box.xyxy[0])
-                        detections.append((cls_name, x1, y1, x2, y2, conf))
+                    detections.extend(self.extract_yolo_detections(result))
 
-                detections.sort(key=lambda item: (item[0], item[1], item[2]))
+                detections.sort(key=lambda item: (item["class_name"], item["x1"], item["y1"]))
                 class_counts = {}
-                for cls_name, x1, y1, x2, y2, conf in detections:
-                        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-                        z_mm = self.get_depth_at(cx, cy)
-                        coords = self.pixel_to_3d(cx, cy, z_mm) if z_mm else None
-                        color_name, category = split_detection_label(cls_name)
-                        class_counts[cls_name] = class_counts.get(cls_name, 0) + 1
-                        object_id = make_detection_id(color_name, category, class_counts[cls_name])
-                        coordinates = {
-                            "x": round(coords[0], 4) if coords else cx,
-                            "y": round(coords[1], 4) if coords else cy,
-                            "z": round(coords[2], 4) if coords else (round(z_mm / 1000.0, 4) if z_mm else 0),
-                        }
-                        objects.append({
-                            "id": object_id,
-                            "category": category,
-                            "name": cls_name,
-                            "color": color_name,
-                            "shape": None,
-                            "confidence": round(conf, 4),
-                            "bbox": {
-                                "x_min": x1,
-                                "y_min": y1,
-                                "x_max": x2,
-                                "y_max": y2,
-                                "width": x2 - x1,
-                                "height": y2 - y1,
-                                "cx": cx,
-                                "cy": cy,
-                            },
-                            "pixel": {"x": cx, "y": cy},
-                            "depth_mm": z_mm,
-                            "coordinates": coordinates,
-                        })
+                for detection in detections:
+                    cls_name = detection["class_name"]
+                    parsed = parse_detection_label(cls_name)
+                    if parsed.get("ignored"):
+                        continue
+
+                    x1 = detection["x1"]
+                    y1 = detection["y1"]
+                    x2 = detection["x2"]
+                    y2 = detection["y2"]
+                    conf = detection["confidence"]
+                    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+                    z_mm = self.get_depth_at(cx, cy)
+                    coords = self.pixel_to_3d(cx, cy, z_mm) if z_mm else None
+                    color_name = parsed.get("color")
+                    shape = parsed.get("shape")
+                    category = parsed.get("category")
+                    class_counts[cls_name] = class_counts.get(cls_name, 0) + 1
+                    object_id = make_detection_id(color_name, category, class_counts[cls_name], shape)
+                    coordinates = {
+                        "x": round(coords[0], 1) if coords else cx,
+                        "y": round(coords[1], 1) if coords else cy,
+                        "z": round(coords[2], 1) if coords else (round(z_mm, 1) if z_mm else 0),
+                    }
+                    bbox = {
+                        "x_min": x1,
+                        "y_min": y1,
+                        "x_max": x2,
+                        "y_max": y2,
+                        "width": x2 - x1,
+                        "height": y2 - y1,
+                        "cx": cx,
+                        "cy": cy,
+                        "mode": detection["bbox_mode"],
+                    }
+                    if detection.get("obb_points"):
+                        bbox["points"] = detection["obb_points"]
+                    objects.append({
+                        "id": object_id,
+                        "category": category,
+                        "name": parsed.get("name") or cls_name,
+                        "class_name": cls_name,
+                        "color": color_name,
+                        "shape": shape,
+                        "confidence": round(conf, 4),
+                        "bbox": bbox,
+                        "pixel": {"x": cx, "y": cy},
+                        "depth_mm": z_mm,
+                        "coordinate_frame": VISION_COORDINATE_FRAME,
+                        "coordinate_unit": VISION_COORDINATE_UNIT,
+                        "coordinates": coordinates,
+                    })
 
                 update_state_and_target("vision", {
                     "topic": "/vision/detected_objects",
                     "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    "frame_id": "camera_depth_optical_frame",
+                    "frame_id": VISION_COORDINATE_FRAME,
+                    "coordinate_frame": VISION_COORDINATE_FRAME,
+                    "coordinate_unit": VISION_COORDINATE_UNIT,
                     "image_width": width,
                     "image_height": height,
                     "total_count": len(objects),
@@ -907,7 +1264,8 @@ def start_ros_bridge():
                 conf = obj.get("confidence")
                 if conf is not None:
                     label = f"{label} {float(conf):.2f}"
-                color = YOLO_CLASS_COLORS.get(obj.get("name"), (0, 255, 0))
+                color = YOLO_CLASS_COLORS.get(obj.get("class_name")) or YOLO_CLASS_COLORS.get(obj.get("name"))
+                color = color or DETECTION_COLOR_BGR.get(obj.get("color"), (0, 255, 0))
                 cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
                 cv2.putText(image, label, (x1, max(18, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
 
@@ -933,6 +1291,9 @@ def main():
     print("[robot_web] Camera: GET /api/camera/color.mjpg")
     print("[robot_web] Camera: GET /api/camera/depth.mjpg")
     print(f"[robot_web] YOLO: {'enabled' if YOLO_ENABLED else 'disabled'} ({YOLO_MODEL_PATH})")
+    print(f"[robot_web] YOLO label schema: {YOLO_LABEL_SCHEMA}, set_classes={YOLO_SET_CLASSES}")
+    print(f"[robot_web] Vision coordinates: frame={VISION_COORDINATE_FRAME} unit={VISION_COORDINATE_UNIT}")
+    print(f"[robot_web] External vision default: frame={EXTERNAL_VISION_COORDINATE_FRAME} unit={EXTERNAL_VISION_COORDINATE_UNIT}")
     print(f"[robot_web] Wake word: {'enabled' if WAKE_WORD_ENABLED else 'disabled'} ({WAKE_WORD_MODEL})")
     print(f"[robot_web] STT: {'enabled' if STT_ENABLED else 'disabled'} record={STT_RECORD_SECONDS:.1f}s device={STT_DEVICE}")
     server.serve_forever()

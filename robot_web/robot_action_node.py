@@ -38,12 +38,13 @@ def get_robot_pose_matrix(x, y, z, rx, ry, rz):
     return transform
 
 
-def transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera_path):
+def transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera_path, coordinate_unit="mm"):
     gripper_to_camera = np.load(gripper_to_camera_path)
+    camera_coords = coordinates_to_mm(camera_coords, coordinate_unit)
     camera_coord_mm = np.array([
-        float(camera_coords["x"]) * 1000.0,
-        float(camera_coords["y"]) * 1000.0,
-        float(camera_coords["z"]) * 1000.0,
+        float(camera_coords["x"]),
+        float(camera_coords["y"]),
+        float(camera_coords["z"]),
         1.0,
     ])
     base_to_gripper = get_robot_pose_matrix(*robot_pose)
@@ -53,6 +54,24 @@ def transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera_path):
         "x": round(float(base_coord_mm[0]), 3),
         "y": round(float(base_coord_mm[1]), 3),
         "z": round(float(base_coord_mm[2]), 3),
+    }
+
+
+def coordinate_unit_scale(unit):
+    normalized = str(unit or "mm").lower()
+    if normalized in {"m", "meter", "meters"}:
+        return 1000.0
+    if normalized in {"cm", "centimeter", "centimeters"}:
+        return 10.0
+    return 1.0
+
+
+def coordinates_to_mm(coords, unit="mm"):
+    scale = coordinate_unit_scale(unit)
+    return {
+        "x": float(coords["x"]) * scale,
+        "y": float(coords["y"]) * scale,
+        "z": float(coords["z"]) * scale,
     }
 
 
@@ -166,17 +185,26 @@ class RobotActionNode(Node):
         try:
             object_id = candidate.get("object_id")
             camera_coords = candidate.get("camera_coordinates")
-            if not camera_coords:
-                raise ValueError("target candidate has no camera_coordinates")
-            if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
-                raise FileNotFoundError(GRIPPER_TO_CAMERA_PATH)
-
+            camera_unit = candidate.get("camera_unit") or candidate.get("coordinate_unit") or "mm"
+            robot_base_coords = candidate.get("robot_base_coordinates")
+            robot_base_unit = candidate.get("robot_base_unit") or candidate.get("coordinate_unit") or "mm"
             robot_pose = self.get_current_pose()
-            base_coords = transform_camera_to_base(camera_coords, robot_pose, GRIPPER_TO_CAMERA_PATH)
+            if robot_base_coords:
+                base_coords = coordinates_to_mm(robot_base_coords, robot_base_unit)
+                source = "robot_base_coordinates"
+            else:
+                if not camera_coords:
+                    raise ValueError("target candidate has no camera_coordinates or robot_base_coordinates")
+                if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
+                    raise FileNotFoundError(GRIPPER_TO_CAMERA_PATH)
+                base_coords = transform_camera_to_base(camera_coords, robot_pose, GRIPPER_TO_CAMERA_PATH, camera_unit)
+                source = "camera_coordinates"
             approach_pose = make_approach_pose(base_coords, robot_pose)
             pick_pose = make_pick_pose(base_coords, robot_pose)
             self.get_logger().info(f"Target: {object_id}")
-            self.get_logger().info(f"Camera XYZ(m): {camera_coords}")
+            self.get_logger().info(f"Coordinate source: {source}")
+            if camera_coords:
+                self.get_logger().info(f"Camera XYZ({camera_unit}): {camera_coords}")
             self.get_logger().info(f"Robot pose(mm): {robot_pose}")
             self.get_logger().info(f"Robot Base XYZ(mm): {base_coords}")
             self.get_logger().info(f"Approach pose(mm,deg): {approach_pose}")

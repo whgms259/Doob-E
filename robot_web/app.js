@@ -23,6 +23,7 @@ let targetColor = new THREE.Color(BASE_PARTICLE_COLOR);
 let wakePulseUntil = 0;
 let wakeRestoreTimer = null;
 let lastWakeEventId = 0;
+let wakeAudioContext = null;
 let hasReceivedInitialStatus = false;
 let morphSpeed = DEFAULT_MORPH_SPEED;
 let hoverModeActive = false;
@@ -45,6 +46,10 @@ let debugCanvas = null;
 let debugCtx = null;
 let debugAnimationFrame = null;
 let lastHandDebugResults = null;
+let lastSpokenVoiceSignature = "";
+let lastSpokenRobotSignature = "";
+let ttsPlaybackChain = Promise.resolve();
+let ttsCaptionTimer = null;
 const handConnectionsFallback = [
     [0, 1], [1, 2], [2, 3], [3, 4],
     [0, 5], [5, 6], [6, 7], [7, 8],
@@ -137,10 +142,15 @@ function normalizeVisionObject(object, index, imageWidth, imageHeight) {
         id: object.id || object.track_id || `obj_${String(index + 1).padStart(3, "0")}`,
         category: object.category || object.class_name || object.label || "unknown",
         name: object.name || null,
+        class_name: object.class_name || object.label || null,
         color: object.color ?? null,
         shape: object.shape ?? null,
         confidence: object.confidence ?? object.conf ?? object.score ?? null,
         bbox,
+        pixel,
+        depth_mm: object.depth_mm ?? object.depth ?? null,
+        coordinate_frame: object.coordinate_frame || object.frame_id || null,
+        coordinate_unit: object.coordinate_unit || object.unit || null,
         coordinates: {
             x: object.coordinates?.x ?? object.x ?? object.center_x ?? pixel.x ?? bbox?.cx ?? 0,
             y: object.coordinates?.y ?? object.y ?? object.center_y ?? pixel.y ?? bbox?.cy ?? 0,
@@ -219,6 +229,7 @@ function normalizeCommandData(rawCommand) {
         action: rawCommand?.action || "sort",
         primary_criteria: rawCommand?.primary_criteria ?? "shape",
         targets: Array.isArray(rawCommand?.targets) ? rawCommand.targets : ["bolt", "nut", "tool"],
+        exclude: Array.isArray(rawCommand?.exclude) ? rawCommand.exclude : [],
         destinations: rawCommand?.destinations || {}
     };
 }
@@ -248,7 +259,10 @@ function normalizeVoiceState(rawVoice) {
         state: rawVoice?.state || "idle",
         event_id: Number.isFinite(Number(rawVoice?.event_id)) ? Number(rawVoice.event_id) : 0,
         wake_word: rawVoice?.wake_word || null,
-        confidence: rawVoice?.confidence ?? null
+        confidence: rawVoice?.confidence ?? null,
+        transcript: rawVoice?.transcript || "",
+        command_id: rawVoice?.command_id || "",
+        error: rawVoice?.error || ""
     };
 }
 
@@ -261,9 +275,93 @@ function normalizeAppState(rawState) {
     };
 }
 
+async function playTts(text) {
+    const phrase = String(text || "").trim();
+    if (!phrase) return;
+    showTtsCaption(phrase);
+
+    ttsPlaybackChain = ttsPlaybackChain
+        .catch(() => {})
+        .then(async () => {
+            const response = await fetch("/api/tts", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ text: phrase }),
+            });
+            if (!response.ok) throw new Error(`TTS failed: ${response.status}`);
+            const blob = await response.blob();
+            const url = URL.createObjectURL(blob);
+            try {
+                const audio = new Audio(url);
+                await audio.play();
+                await new Promise((resolve) => {
+                    audio.onended = resolve;
+                    audio.onerror = resolve;
+                    window.setTimeout(resolve, 8000);
+                });
+            } finally {
+                URL.revokeObjectURL(url);
+            }
+        })
+        .catch((error) => {
+            console.warn("TTS playback skipped:", error);
+        });
+}
+
+function showTtsCaption(text) {
+    const caption = document.getElementById("ttsCaption");
+    if (!caption) return;
+
+    caption.textContent = text;
+    caption.classList.add("visible");
+    if (ttsCaptionTimer) window.clearTimeout(ttsCaptionTimer);
+    const visibleMs = Math.max(2400, Math.min(6000, String(text).length * 150));
+    ttsCaptionTimer = window.setTimeout(() => {
+        caption.classList.remove("visible");
+        ttsCaptionTimer = null;
+    }, visibleMs);
+}
+
+function getVoiceReply(voice) {
+    if (voice.state === "error") return "다시 말씀해주세요.";
+    return null;
+}
+
+function getRobotReply(robot) {
+    if (!robot?.state) return null;
+    if (robot.state === "target_preview") return robot.message || "어떻게 해드릴까요?";
+    if (robot.state === "target_locked") return "대상을 잡겠습니다.";
+    if (robot.state === "waiting_target") return robot.message || "조건에 맞는 대상을 찾는 중입니다.";
+    if (robot.state === "picked") return "집기 완료했습니다.";
+    if (robot.state === "target_pose_error" || robot.state === "error") return robot.message || "로봇 동작 중 오류가 발생했습니다.";
+    return null;
+}
+
+function maybeSpeakState(state) {
+    const voiceSignature = `${state.voice.event_id}:${state.voice.state}:${state.voice.command_id || ""}:${state.voice.error || ""}`;
+    const voiceReply = getVoiceReply(state.voice);
+    if (voiceReply && voiceSignature !== lastSpokenVoiceSignature) {
+        lastSpokenVoiceSignature = voiceSignature;
+        playTts(voiceReply);
+    }
+
+    const robotSignature = [
+        state.robot.state,
+        state.robot.current_target_id || "",
+        state.robot.message || "",
+        state.robot.raw_text || "",
+    ].join("|");
+    const robotReply = getRobotReply(state.robot);
+    if (robotReply && robotSignature !== lastSpokenRobotSignature) {
+        lastSpokenRobotSignature = robotSignature;
+        playTts(robotReply);
+    }
+}
+
 function applyAppState(nextState) {
     const normalizedState = normalizeAppState(nextState);
     const wakeEventId = normalizedState.voice.event_id;
+    const wasInitialized = hasReceivedInitialStatus;
     const shouldTriggerWake =
         hasReceivedInitialStatus &&
         wakeEventId &&
@@ -273,6 +371,7 @@ function applyAppState(nextState) {
     hasReceivedInitialStatus = true;
     appState = normalizedState;
     if (shouldTriggerWake) onWakeWordDetected(normalizedState.voice);
+    if (wasInitialized) maybeSpeakState(normalizedState);
     if (adminMode) renderAdminHud();
 }
 
@@ -431,9 +530,73 @@ function getCurrentModeColor() {
     return hoverModeActive ? HOVER_PARTICLE_COLOR : BASE_PARTICLE_COLOR;
 }
 
+function playWakeDing() {
+    try {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContext) return;
+        wakeAudioContext = wakeAudioContext || new AudioContext();
+        if (wakeAudioContext.state === "suspended") wakeAudioContext.resume();
+
+        const now = wakeAudioContext.currentTime;
+        const masterGain = wakeAudioContext.createGain();
+        const compressor = wakeAudioContext.createDynamicsCompressor();
+        const filter = wakeAudioContext.createBiquadFilter();
+        const delay = wakeAudioContext.createDelay(0.18);
+        const feedback = wakeAudioContext.createGain();
+        const echoGain = wakeAudioContext.createGain();
+
+        compressor.threshold.setValueAtTime(-18, now);
+        compressor.knee.setValueAtTime(18, now);
+        compressor.ratio.setValueAtTime(5, now);
+        compressor.attack.setValueAtTime(0.004, now);
+        compressor.release.setValueAtTime(0.16, now);
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(4400, now);
+        filter.Q.setValueAtTime(0.55, now);
+        delay.delayTime.setValueAtTime(0.075, now);
+        feedback.gain.setValueAtTime(0.2, now);
+        echoGain.gain.setValueAtTime(0.24, now);
+
+        masterGain.gain.setValueAtTime(0.0001, now);
+        masterGain.gain.linearRampToValueAtTime(0.34, now + 0.04);
+        masterGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.72);
+
+        filter.connect(masterGain);
+        filter.connect(delay);
+        delay.connect(feedback);
+        feedback.connect(delay);
+        delay.connect(echoGain);
+        echoGain.connect(masterGain);
+        masterGain.connect(compressor);
+        compressor.connect(wakeAudioContext.destination);
+
+        [
+            { frequency: 587.33, start: 0.0, duration: 0.34, level: 0.95 },
+            { frequency: 880.0, start: 0.055, duration: 0.42, level: 0.62 },
+            { frequency: 1174.66, start: 0.13, duration: 0.36, level: 0.38 },
+        ].forEach(({ frequency, start, duration, level }) => {
+            const oscillator = wakeAudioContext.createOscillator();
+            const gain = wakeAudioContext.createGain();
+            oscillator.type = "sine";
+            oscillator.frequency.setValueAtTime(frequency, now + start);
+            oscillator.frequency.exponentialRampToValueAtTime(frequency * 1.018, now + start + duration);
+            gain.gain.setValueAtTime(0.0001, now + start);
+            gain.gain.linearRampToValueAtTime(level, now + start + 0.025);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + start + duration);
+            oscillator.connect(gain);
+            gain.connect(filter);
+            oscillator.start(now + start);
+            oscillator.stop(now + start + duration + 0.04);
+        });
+    } catch (error) {
+        console.warn("Wake ding skipped:", error);
+    }
+}
+
 function onWakeWordDetected(voiceEvent = {}) {
     const voiceStatus = document.getElementById("voiceStatus");
     if (voiceStatus) voiceStatus.textContent = "listening";
+    playWakeDing();
     document.body.classList.add("voice-awake");
     wakePulseUntil = performance.now() + WAKE_LISTENING_MS;
     updateColor(getCurrentModeColor());
@@ -606,8 +769,14 @@ function renderAdminHud() {
     const state = appState.robot.state;
     const stateColors = {
         idle: "#8affb6",
+        target_preview: "#66a3ff",
+        target_locked: "#00ffff",
+        waiting_target: "#ffcc66",
         moving: "#00ffff",
+        moving_approach: "#00ffff",
+        approach_reached: "#8affb6",
         picking: "#ffcc66",
+        picked: "#8affb6",
         placing: "#66a3ff",
         error: "#ff4d4d"
     };
@@ -633,9 +802,12 @@ function renderAdminHud() {
             <dt>Shape</dt><dd>${currentObject.shape || "-"}</dd>
             <dt>Destination</dt><dd>${destination || "unassigned"}</dd>
             <dt>Coordinate</dt><dd>${formatCoordinates(currentObject.coordinates)}</dd>
+            <dt>Coord Unit</dt><dd>${currentObject.coordinate_unit || "-"}</dd>
+            <dt>Coord Frame</dt><dd>${currentObject.coordinate_frame || "-"}</dd>
             ${preview ? `
                 <dt>Preview</dt><dd>${preview.source || "camera"}</dd>
                 <dt>Camera XYZ</dt><dd>${formatCoordinates(preview.camera_coordinates)}</dd>
+                <dt>Camera Unit</dt><dd>${preview.camera_unit || "-"}</dd>
                 <dt>Pixel</dt><dd>${formatPixel(preview.pixel)}</dd>
                 <dt>Depth</dt><dd>${formatDepth(preview.depth_mm)}</dd>
                 <dt>Robot Base XYZ</dt><dd>${formatCoordinates(preview.robot_base_coordinates)}</dd>
@@ -798,6 +970,7 @@ function resetDwellClick(options = {}) {
         if (hideCursor) cursor.classList.remove("visible");
         cursor.style.setProperty("--dwell-progress", "0%");
     }
+    if (hideCursor) document.body.classList.remove("hand-ui-hover");
 }
 
 function updateHandCursor(indexTip) {
@@ -808,6 +981,7 @@ function updateHandCursor(indexTip) {
     cursor.style.left = `${x}px`;
     cursor.style.top = `${y}px`;
     cursor.classList.add("visible");
+    updateHandUiHover(x, y);
 }
 
 function getHandCursorPoint(indexTip) {
@@ -817,15 +991,27 @@ function getHandCursorPoint(indexTip) {
     };
 }
 
+function updateHandUiHover(x, y) {
+    const ui = document.getElementById("ui");
+    document.body.classList.toggle("hand-ui-hover", adminMode && isPointInsideElement(x, y, ui));
+}
+
 function setHoverZoneProgress(progress) {
     const hoverZone = document.getElementById("hoverZone");
     const progressBar = document.getElementById("hoverZoneProgress");
     const state = document.getElementById("hoverZoneState");
+    const adminPill = document.getElementById("adminHoverPill");
+    const adminState = document.getElementById("adminHoverState");
     const normalized = Math.max(0, Math.min(100, progress));
 
     if (hoverZone) hoverZone.classList.toggle("arming", normalized > 0 && normalized < 100);
+    if (adminPill) {
+        adminPill.classList.toggle("arming", normalized > 0 && normalized < 100);
+        adminPill.style.setProperty("--hover-progress", `${normalized}%`);
+    }
     if (progressBar) progressBar.style.width = `${normalized}%`;
     if (state && normalized === 0) state.textContent = hoverModeActive ? "Active" : "Standby";
+    if (adminState && normalized === 0) adminState.textContent = hoverModeActive ? "Active" : "Standby";
 }
 
 function showHoverModeNotice(message) {
@@ -858,11 +1044,12 @@ function resetHoverZone() {
 
 function updateHoverZone(indexTip) {
     const hoverZone = document.getElementById("hoverZone");
-    if (!hoverZone) return;
+    const adminPill = document.getElementById("adminHoverPill");
+    if (!hoverZone && !adminPill) return;
 
     const { x, y } = getHandCursorPoint(indexTip);
-    const rect = hoverZone.getBoundingClientRect();
-    const inZone = x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    const zoneElement = adminMode && adminPill ? adminPill : hoverZone;
+    const inZone = isPointInsideElement(x, y, zoneElement);
     const now = performance.now();
 
     if (!inZone) {
@@ -886,6 +1073,8 @@ function updateHoverZone(indexTip) {
 
     const state = document.getElementById("hoverZoneState");
     if (state) state.textContent = hoverModeActive ? "Hold to deactivate" : "Hold to activate";
+    const adminState = document.getElementById("adminHoverState");
+    if (adminState) adminState.textContent = hoverModeActive ? "Deactivate" : "Activate";
 
     if (elapsed >= HOVER_ZONE_DWELL_MS && now - lastHoverZoneToggleAt >= HOVER_ZONE_COOLDOWN_MS) {
         lastHoverZoneToggleAt = now;
