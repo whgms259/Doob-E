@@ -63,10 +63,33 @@ Gazebo 시뮬레이션 스폰 시 초기 조인트 각도: `(0°, 0°, 90°, 0°
 ## Gazebo 시뮬레이션 구현 내용
 
 - **로봇 모델**: M0609 + OnRobot RG2 그리퍼 (`gripper:=rg2`)
-- **카메라**: D435i가 link_6에 부착되어 Gazebo 시뮬레이션 시 자동 포함 (`gz:=true` 시)
+- **카메라**: D435i가 link_6에 부착, TCP 기반 캘리브레이션 완료, 1280×720 해상도, H-FOV 69°
+  - 카메라 바디: link_6 로컬 프레임 `(-0.013, 0.0814, 0.0385)m`
+  - near clip 0.3m — 그리퍼가 카메라 센서 화면에 나타나지 않음
+  - RG2 그리퍼에 `visibility_flags=2` 적용 (GUI는 보이고 카메라 센서에만 비표시)
 - **컨트롤러**: `ign_ros2_control` + joint trajectory controller
-- **월드**: empty world (`dsr_gazebo2/worlds/`)
-- **추가 모델**: bolt, nut, messy_place 오브젝트 (`dsr_gazebo2/model/`)
+- **월드**: `doobe.sdf` — scene ambient 0.5 (그림자 완화), black ground plane
+- **messy_place**: 350×300mm 차콜 테두리 선 마커 (작업 영역 시각화, YOLO 미검출)
+- **오브젝트 모델**: bolt, nut, messy_place, 공구 5종 (`dsr_gazebo2/model/`)
+
+---
+
+## YOLO 인식 대상 클래스 (총 17개)
+
+| 분류 | 세부 항목 | 수량 |
+|------|----------|------|
+| 볼트 | Red / Green / Blue | 3 |
+| 너트 | Red × (육각/사각/십자) | 3 |
+| 너트 | Green × (육각/사각/십자) | 3 |
+| 너트 | Blue × (육각/사각/십자) | 3 |
+| 공구 | 드라이버, 망치, 칼, 스패너, 니퍼 | 5 |
+
+### 오브젝트 spawn 구성 (`spawn_objects.launch.py`)
+
+- **messy_place 영역**: 중심 `(0.425, 0.050)m`, 범위 350×300mm
+- **볼트**: 사각 헤드(40×40×14mm) + 고마찰(μ=50) + 반발 감쇠 → 스폰 후 굴러가지 않음
+- **너트**: 육각/사각/십자 형태별 SDF 박스 조합
+- **공구**: SDF 모델 완성, spawn 로직은 추후 추가 예정
 
 ---
 
@@ -120,6 +143,12 @@ ros2 launch dsr_bringup2 dsr_bringup2_gazebo.launch.py \
     mode:=virtual model:=m0609 color:=white gripper:=rg2
 ```
 
+### 오브젝트 스폰 (별도 터미널)
+
+```bash
+ros2 launch dsr_gazebo2 spawn_objects.launch.py
+```
+
 ### RViz2 시각화 (가상 모드)
 
 ```bash
@@ -157,9 +186,15 @@ ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py \
 |------|------|------|
 | M0609 Gazebo 시뮬레이션 | ✅ 완료 | RG2 그리퍼, D435i 카메라 포함 |
 | 초기 자세 설정 (0,0,90,0,90,0) | ✅ 완료 | SDF `<initial_position>` 적용 |
-| D435i 카메라 텍스처 | ✅ 완료 | 경로 수정 완료 |
+| D435i 카메라 TCP 캘리브레이션 | ✅ 완료 | 실제 카메라와 화각/위치 일치 |
+| D435i 카메라 센서 (1280×720) | ✅ 완료 | `/d435i/color/image_raw` 토픽 발행 |
+| RG2 그리퍼 카메라 미표시 | ✅ 완료 | near clip 0.3m 적용 |
+| 볼트/너트 랜덤 스폰 | ✅ 완료 | R/G/B × 형태별, 고마찰 물리 설정 |
+| 공구 SDF 모델 | ✅ 완료 | 5종 (spawn 로직 미포함) |
+| messy_place 시각 마커 | ✅ 완료 | 차콜 테두리 선, YOLO 미검출 |
 | RViz2 시각화 | ✅ 완료 | |
 | MoveIt2 연동 | ✅ 완료 | `dsr_moveit_config_m0609` |
+| 공구 spawn 로직 | 🔲 미완 | SDF 준비 완료, 추후 추가 |
 | 실제 로봇 연결 | 🔲 미완 | 캘리브레이션, 그리퍼 IP 설정 필요 |
 | Gazebo Pick & Place 연동 | 🔲 미완 | `integration` 패키지와 연동 예정 |
 
@@ -168,7 +203,7 @@ ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py \
 ## 최종 목표
 
 실제 M0609 로봇에서 두비 음성 명령 파이프라인과 완전히 연동하여:
-1. D435i로 작업대 위 물체(볼트, 너트 등)를 인식
+1. D435i로 작업대 위 물체(볼트, 너트, 공구)를 인식
 2. 음성 명령에 따라 형태/색상별로 분류하여 지정 위치에 배치
 3. 작업 완료 후 홈 포지션으로 복귀
 
