@@ -205,3 +205,14 @@ Manage_rename.py
 가상모드on 버튼
 전체공정 강제중단 버튼
 제거해줘.
+
+
+
+codi_code 폴더 안에 
+cdi_code_process1~.py 모들 파일 동작 수정해줘.
+2
+movel명령 process4~25 에 step1~(step_max까지) 좌표 이동
+전체 반복할 때 
+첫번째 step1 좌표만 실행하고
+두번째 step2 좌표만 실행하는 형태로 바꿔줘.
+

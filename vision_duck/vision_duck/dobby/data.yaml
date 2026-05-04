@@ -1,0 +1,13 @@
+train: /home/kimd/doobE/src/vision_duck/vision_duck/dobby/train/images
+val: /home/kimd/doobE/src/vision_duck/vision_duck/dobby/train/images
+test: /home/kimd/doobE/src/vision_duck/vision_duck/dobby/test/images
+
+nc: 1
+names: ['bolt']
+
+roboflow:
+  workspace: kd56s-workspace
+  project: my-first-project-hihdz
+  version: 1
+  license: Private
+  url: https://app.roboflow.com/kd56s-workspace/my-first-project-hihdz/1
