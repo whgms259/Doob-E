@@ -86,12 +86,19 @@ DETECTION_COLOR_BGR = {
     "yellow": (0, 255, 255),
 }
 PICK_KEYWORDS = ["pick", "grab", "잡", "집", "들어", "가져"]
+SORT_KEYWORDS = ["sort", "arrange", "organize", "정리", "분류", "치워"]
+VISION_HISTORY_SECONDS = float(os.environ.get("ROBOT_VISION_HISTORY_SECONDS", "1.5"))
+VISION_HISTORY_MAX = int(os.environ.get("ROBOT_VISION_HISTORY_MAX", "20"))
 
 STATE_LOCK = threading.Lock()
 FRAME_LOCK = threading.Lock()
+VISION_HISTORY_LOCK = threading.Lock()
 ACTIVE_COMMAND_ID = None
 ACTIVE_COMMAND_CONSUMED = False
 TARGET_CANDIDATE_PUBLISHER = None
+SORT_TASK_PUBLISHER = None
+VISION_HISTORY = []
+YOLO_PAUSED_FOR_SORT = False
 FRAMES = {
     "color": None,
     "depth": None,
@@ -298,6 +305,11 @@ def infer_requested_shapes(command):
 def is_pick_command(command):
     text = command_text(command)
     return command.get("action") in {"pick", "grab"} or any(keyword in text for keyword in PICK_KEYWORDS)
+
+
+def is_sort_command(command):
+    text = command_text(command)
+    return command.get("action") == "sort" or any(keyword in text for keyword in SORT_KEYWORDS)
 
 
 def parse_object_selector(entry):
@@ -555,6 +567,189 @@ def publish_target_candidate(candidate):
         print(f"[robot_web] Failed to publish target candidate: {exc}")
 
 
+def remember_vision_snapshot(vision):
+    snapshot = json.loads(json.dumps(vision or {}, ensure_ascii=False))
+    now = time.time()
+    with VISION_HISTORY_LOCK:
+        VISION_HISTORY.append((now, snapshot))
+        cutoff = now - VISION_HISTORY_SECONDS
+        while VISION_HISTORY and (VISION_HISTORY[0][0] < cutoff or len(VISION_HISTORY) > VISION_HISTORY_MAX):
+            VISION_HISTORY.pop(0)
+
+
+def read_recent_vision_snapshots():
+    now = time.time()
+    cutoff = now - VISION_HISTORY_SECONDS
+    with VISION_HISTORY_LOCK:
+        return [
+            json.loads(json.dumps(snapshot, ensure_ascii=False))
+            for ts, snapshot in VISION_HISTORY
+            if ts >= cutoff
+        ]
+
+
+def stable_object_key(obj):
+    bbox = obj.get("bbox") or {}
+    pixel = obj.get("pixel") or {}
+    cx = bbox.get("cx", pixel.get("x"))
+    cy = bbox.get("cy", pixel.get("y"))
+    bucket_x = int(float(cx) // 80) if cx is not None else 0
+    bucket_y = int(float(cy) // 80) if cy is not None else 0
+    return (
+        obj.get("category"),
+        obj.get("color"),
+        obj.get("shape"),
+        obj.get("name") or obj.get("class_name"),
+        bucket_x,
+        bucket_y,
+    )
+
+
+def object_confidence(obj):
+    try:
+        return float(obj.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def make_stable_sort_vision(command, vision):
+    snapshots = read_recent_vision_snapshots()
+    if not snapshots:
+        snapshots = [vision]
+
+    requested_targets = set(command.get("targets") or [])
+    merged = {}
+    for snapshot in snapshots:
+        for obj in (snapshot.get("objects") or []):
+            if requested_targets and obj.get("category") not in requested_targets:
+                continue
+            if object_is_excluded(obj, command.get("exclude")):
+                continue
+            key = stable_object_key(obj)
+            current = merged.get(key)
+            if current is None:
+                merged[key] = {
+                    "object": obj,
+                    "seen_count": 1,
+                    "confidence": object_confidence(obj),
+                }
+                continue
+            current["seen_count"] += 1
+            confidence = object_confidence(obj)
+            if confidence >= current["confidence"]:
+                current["object"] = obj
+                current["confidence"] = confidence
+
+    objects = []
+    for item in merged.values():
+        obj = json.loads(json.dumps(item["object"], ensure_ascii=False))
+        obj["stable_seen_count"] = item["seen_count"]
+        objects.append(obj)
+
+    objects.sort(key=lambda obj: (
+        str(obj.get("category") or ""),
+        str(obj.get("color") or ""),
+        str(obj.get("shape") or ""),
+        str(obj.get("id") or ""),
+    ))
+
+    return {
+        **vision,
+        "objects": objects,
+        "total_count": len(objects),
+        "snapshot": {
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "source": "recent_vision_history",
+            "history_seconds": VISION_HISTORY_SECONDS,
+            "history_frames": len(snapshots),
+            "object_count": len(objects),
+            "frozen": True,
+        },
+    }
+
+
+def summarize_object_categories(objects):
+    summary = {"bolt": 0, "nut": 0, "tool": 0, "total": 0}
+    for obj in objects or []:
+        category = obj.get("category") or "unknown"
+        if category not in summary:
+            summary[category] = 0
+        summary[category] += 1
+        summary["total"] += 1
+    return summary
+
+
+def make_sort_task(command, vision):
+    objects = []
+    for obj in (vision.get("objects") or []):
+        if object_is_excluded(obj, command.get("exclude")):
+            continue
+        preview = make_target_pose_preview(obj)
+        objects.append({
+            **obj,
+            "target_pose_preview": preview,
+            "robot_base_coordinates": preview.get("robot_base_coordinates"),
+            "robot_base_unit": preview.get("robot_base_unit"),
+            "camera_coordinates": preview.get("camera_coordinates"),
+            "camera_unit": preview.get("camera_unit"),
+            "coordinate_frame": preview.get("coordinate_frame"),
+            "coordinate_unit": preview.get("coordinate_unit"),
+            "robot_base_error": preview.get("robot_base_error"),
+        })
+    return {
+        "topic": "/robot/sort_task",
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "snapshot": vision.get("snapshot"),
+        "command": command,
+        "vision": {
+            **vision,
+            "objects": objects,
+            "total_count": len(objects),
+        },
+    }
+
+
+def publish_sort_task(task):
+    publisher = SORT_TASK_PUBLISHER
+    if publisher is None:
+        print("[robot_web] /robot/sort_task publisher is not ready.")
+        return
+    try:
+        from std_msgs.msg import String
+        msg = String()
+        msg.data = json.dumps(task, ensure_ascii=False)
+        publisher.publish(msg)
+        command_id = (task.get("command") or {}).get("command_id")
+        count = len(((task.get("vision") or {}).get("objects") or []))
+        snapshot = task.get("snapshot") or {}
+        frames = snapshot.get("history_frames", "-")
+        seconds = snapshot.get("history_seconds", "-")
+        print(f"[robot_web] Published sort task: {command_id} objects={count} history_frames={frames} history_seconds={seconds}")
+    except Exception as exc:
+        print(f"[robot_web] Failed to publish sort task: {exc}")
+
+
+def is_sort_work_state(state):
+    return state in {
+        "sort_requested",
+        "sorting",
+        "sort_item_ready",
+        "moving",
+        "picking",
+        "placing",
+        "sort_item_done",
+    }
+
+
+def sync_yolo_pause_from_robot(robot):
+    global YOLO_PAUSED_FOR_SORT
+    state = (robot or {}).get("state")
+    should_pause = is_sort_work_state(state)
+    if should_pause != YOLO_PAUSED_FOR_SORT:
+        YOLO_PAUSED_FOR_SORT = should_pause
+        print(f"[robot_web] YOLO {'paused for sort task' if should_pause else 'resumed'}")
+
+
 def refresh_robot_target():
     global ACTIVE_COMMAND_CONSUMED
     if not ACTIVE_COMMAND_ID or ACTIVE_COMMAND_CONSUMED:
@@ -575,7 +770,30 @@ def refresh_robot_target():
         "raw_text": command.get("raw_text", robot.get("raw_text", "")),
     })
 
-    if target:
+    if is_sort_command(command) and not is_pick_command(command):
+        stable_vision = make_stable_sort_vision(command, vision)
+        filtered_objects = stable_vision.get("objects") or []
+        task = make_sort_task(command, stable_vision)
+        ACTIVE_COMMAND_CONSUMED = True
+        sync_yolo_pause_from_robot({"state": "sort_requested"})
+        robot.update({
+            "state": "sort_requested",
+            "current_target_id": None,
+            "message": f"최근 화면을 고정했습니다. 정리 대상 {len(filtered_objects)}개",
+            "target": None,
+            "target_pose_preview": {
+                "snapshot": stable_vision.get("snapshot"),
+                "object_count": len(filtered_objects),
+                "remaining_summary": summarize_object_categories(filtered_objects),
+                "frozen": True,
+            },
+            "task_progress": {
+                "current": 0,
+                "total": len(filtered_objects),
+            },
+        })
+        publish_sort_task(task)
+    elif target:
         should_execute_pick = is_pick_command(command)
         if should_execute_pick:
             ACTIVE_COMMAND_CONSUMED = True
@@ -607,6 +825,8 @@ def refresh_robot_target():
 def update_state(section, payload):
     with STATE_LOCK:
         APP_STATE[section] = payload
+    if section == "vision":
+        remember_vision_snapshot(payload)
 
 
 def update_state_and_target(section, payload):
@@ -965,13 +1185,14 @@ def start_ros_bridge():
 
     class RobotWebBridge(Node):
         def __init__(self):
-            global TARGET_CANDIDATE_PUBLISHER
+            global TARGET_CANDIDATE_PUBLISHER, SORT_TASK_PUBLISHER
             super().__init__("robot_web_bridge")
             self.create_subscription(String, "/vision/detected_objects", self.on_vision, 10)
             self.create_subscription(String, "/system/command", self.on_command, 10)
             self.create_subscription(String, "/robot/status", self.on_robot, 10)
             self.create_subscription(String, "/voice/wake_word", self.on_voice, 10)
             TARGET_CANDIDATE_PUBLISHER = self.create_publisher(String, "/robot/target_candidate", 10)
+            SORT_TASK_PUBLISHER = self.create_publisher(String, "/robot/sort_task", 10)
             self.bridge = CvBridge() if CvBridge else None
             self.color_frame = None
             self.depth_frame = None
@@ -983,6 +1204,7 @@ def start_ros_bridge():
                 self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.on_camera_info, 10)
                 self.setup_yolo()
             self.get_logger().info("Subscribed to /vision/detected_objects, /system/command, /robot/status, /voice/wake_word")
+            self.get_logger().info("Publishing /robot/target_candidate and /robot/sort_task")
             if self.bridge:
                 self.get_logger().info(f"Streaming color image topic: {COLOR_IMAGE_TOPIC}")
                 self.get_logger().info(f"Streaming depth image topic: {DEPTH_IMAGE_TOPIC}")
@@ -1017,6 +1239,8 @@ def start_ros_bridge():
                 payload = json.loads(msg.data)
                 if section == "vision":
                     payload = normalize_external_vision_payload(payload)
+                if section == "robot":
+                    sync_yolo_pause_from_robot(payload)
                 update_state_and_target(section, payload)
             except json.JSONDecodeError as exc:
                 self.get_logger().warn(f"Invalid JSON on {section}: {exc}")
@@ -1168,6 +1392,8 @@ def start_ros_bridge():
         def run_yolo_detection(self):
             if self.yolo_model is None or self.color_frame is None:
                 return
+            if YOLO_PAUSED_FOR_SORT:
+                return
             try:
                 image = self.color_frame.copy()
                 height, width = image.shape[:2]
@@ -1247,6 +1473,8 @@ def start_ros_bridge():
                 self.get_logger().warn(f"YOLO detection failed: {exc}")
 
         def draw_detections(self, image):
+            if YOLO_PAUSED_FOR_SORT:
+                return
             vision = read_state().get("vision", {})
             source_width = vision.get("image_width") or image.shape[1]
             source_height = vision.get("image_height") or image.shape[0]

@@ -119,6 +119,7 @@ let appState = normalizeAppState({
     command: mockCommandData,
     robot: mockRobotStatus
 });
+let remainingSnapshot = null;
 
 function normalizeVisionData(rawVision) {
     const objects = Array.isArray(rawVision?.objects) ? rawVision.objects : [];
@@ -369,6 +370,7 @@ function applyAppState(nextState) {
 
     lastWakeEventId = wakeEventId || 0;
     hasReceivedInitialStatus = true;
+    syncRemainingSnapshot(normalizedState);
     appState = normalizedState;
     if (shouldTriggerWake) onWakeWordDetected(normalizedState.voice);
     if (wasInitialized) maybeSpeakState(normalizedState);
@@ -651,13 +653,72 @@ function getProgressPercent() {
 }
 
 function summarizeRemainingObjects() {
-    return appState.vision.objects.reduce((summary, object) => {
+    if (remainingSnapshot) return { ...remainingSnapshot.remaining };
+    return summarizeObjects(appState.vision.objects);
+}
+
+function summarizeObjects(objects) {
+    return (objects || []).reduce((summary, object) => {
         const category = object.category || "unknown";
         if (summary[category] == null) summary[category] = 0;
         summary[category] += 1;
         summary.total += 1;
         return summary;
     }, { bolt: 0, nut: 0, tool: 0, total: 0 });
+}
+
+function isSortFlowState(state) {
+    return [
+        "sort_requested",
+        "sorting",
+        "sort_item_ready",
+        "sort_item_done",
+        "moving",
+        "picking",
+        "placing"
+    ].includes(state);
+}
+
+function makeRemainingSnapshot(state) {
+    const targetObjects = state.command.targets?.length
+        ? state.vision.objects.filter((object) => state.command.targets.includes(object.category))
+        : state.vision.objects;
+    const serverSummary = state.robot.target_pose_preview?.remaining_summary;
+    return {
+        commandId: state.command.command_id,
+        total: state.robot.task_progress.total || targetObjects.length,
+        remaining: serverSummary ? { bolt: 0, nut: 0, tool: 0, total: 0, ...serverSummary } : summarizeObjects(targetObjects),
+        completedIds: new Set(),
+    };
+}
+
+function syncRemainingSnapshot(state) {
+    const robot = state.robot;
+    const progress = robot.task_progress || {};
+    const commandId = state.command.command_id;
+
+    if (!isSortFlowState(robot.state)) {
+        return;
+    }
+
+    if (!remainingSnapshot || remainingSnapshot.commandId !== commandId) {
+        remainingSnapshot = makeRemainingSnapshot(state);
+    }
+
+    const target = robot.target || state.vision.objects.find((object) => object.id === robot.current_target_id);
+    const shouldDecrement =
+        target &&
+        robot.current_target_id &&
+        robot.state === "sort_item_done" &&
+        !remainingSnapshot.completedIds.has(robot.current_target_id);
+
+    if (shouldDecrement) {
+        const category = target.category || "unknown";
+        if (remainingSnapshot.remaining[category] == null) remainingSnapshot.remaining[category] = 0;
+        remainingSnapshot.remaining[category] = Math.max(0, remainingSnapshot.remaining[category] - 1);
+        remainingSnapshot.remaining.total = Math.max(0, remainingSnapshot.remaining.total - 1);
+        remainingSnapshot.completedIds.add(robot.current_target_id);
+    }
 }
 
 function formatObjectLabel(object) {

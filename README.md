@@ -10,9 +10,10 @@ Doob-E는 두산로보틱스 M0609, RealSense depth camera, YOLO, wake word, STT
 - YOLO 결과와 command를 매칭해서 target 선택
 - "잡아줘/집어줘" 의도가 있을 때만 로봇 액션 노드로 target publish
 - 로봇이 대상 위로 이동하고, 설정에 따라 pick 동작 수행
+- "정리해줘" 명령은 sort task로 분리하여 정리 노드에서 dry-run/실행 가능
 - TTS 응답과 메인 화면 자막 표시
 
-박스에 놓는 place/sort 전체 동작은 아직 최종 통합 전입니다.
+place/sort는 별도 `robot_sort_node.py`로 분리되어 있으며, 기본은 dry-run입니다.
 
 ## 1. 브랜치 준비
 
@@ -141,6 +142,8 @@ http://서버_PC_IP:8000
 
 ### 터미널 4: 로봇 액션 노드
 
+단일 물체를 "잡아줘"로 집는 노드입니다.
+
 안전 확인용 dry-run:
 
 ```bash
@@ -169,6 +172,45 @@ cd ~/doobE/src/robot_web
 ROBOT_ACTION_DRY_RUN=0 ROBOT_ENABLE_PICK=1 python3 robot_action_node.py
 ```
 
+### 터미널 5: 정리/상자 이동 노드
+
+여러 물체를 "정리해줘"로 상자/슬롯에 옮기는 노드입니다.
+
+기본 dry-run:
+
+```bash
+source /opt/ros/humble/setup.bash
+cd ~/doobE
+source install/setup.bash
+export ROS_DOMAIN_ID=본인_DOMAIN_ID
+
+cd ~/doobE/src/robot_web
+python3 robot_sort_node.py
+```
+
+Firebase 대신 팀원이 준 슬롯 좌표 JSON을 직접 쓰려면:
+
+```bash
+cd ~/doobE/src/robot_web
+ROBOT_BIN_POSITIONS_JSON=/path/to/bin_positions.json python3 robot_sort_node.py
+```
+
+실제 sort/place 실행:
+
+```bash
+cd ~/doobE/src/robot_web
+ROBOT_SORT_DRY_RUN=0 ROBOT_EXECUTE_SORT=1 ROBOT_BIN_POSITIONS_JSON=/path/to/bin_positions.json python3 robot_sort_node.py
+```
+
+속도를 낮춰 테스트하려면:
+
+```bash
+ROBOT_SORT_DRY_RUN=0 ROBOT_EXECUTE_SORT=1 \
+ROBOT_SORT_VEL=10 ROBOT_SORT_ACC=10 \
+ROBOT_BIN_POSITIONS_JSON=/path/to/bin_positions.json \
+python3 robot_sort_node.py
+```
+
 ## 5. 음성 명령 예시
 
 웹 서버가 켜진 상태에서 말합니다.
@@ -183,6 +225,20 @@ ROBOT_ACTION_DRY_RUN=0 ROBOT_ENABLE_PICK=1 python3 robot_action_node.py
 ```text
 두비야
 빨간 삼각 너트 잡아줘
+```
+
+정리 명령:
+
+```text
+두비야
+작업대 위 너트 전부 정리해줘
+```
+
+제외 조건도 command JSON에 들어오면 반영됩니다.
+
+```text
+두비야
+빨간 사각 너트 빼고 정리해줘
 ```
 
 대상만 말하면 로봇은 움직이지 않고 웹/TTS가 되묻습니다.
@@ -243,6 +299,14 @@ Vision 감지 결과:
 
 웹 서버가 음성 명령과 YOLO 결과를 매칭한 뒤 `robot_action_node.py`로 보내는 토픽입니다.
 
+정리 작업:
+
+```text
+/robot/sort_task
+```
+
+웹 서버가 `sort` 명령과 현재 vision 데이터를 묶어서 `robot_sort_node.py`로 보내는 토픽입니다.
+
 로봇 상태:
 
 ```text
@@ -268,6 +332,21 @@ Wake word
 -> 웹 UI + TTS + 자막 출력
 ```
 
+정리 명령일 때:
+
+```text
+Wake word
+-> STT
+-> LLM command JSON(action=sort)
+-> 현재 YOLO 감지 결과와 command를 /robot/sort_task로 publish
+-> robot_sort_node.py
+-> Firebase 또는 JSON에서 목적지 슬롯 좌표 조회
+-> pick
+-> place
+-> /robot/status publish
+-> 웹 UI + TTS + 자막 출력
+```
+
 자세한 통합 구조는 아래 문서를 참고합니다.
 
 ```text
@@ -282,6 +361,6 @@ robot_web/INTEGRATION_FLOW.md
 - 처음 실제 로봇 테스트는 반드시 `DRY_RUN=True`로 좌표를 먼저 확인합니다.
 - 그 다음 `ROBOT_ENABLE_PICK=0`으로 approach 위치만 확인합니다.
 - 마지막에 `ROBOT_ENABLE_PICK=1`로 실제 pick을 실행합니다.
+- 정리 노드는 `ROBOT_SORT_DRY_RUN=0 ROBOT_EXECUTE_SORT=1`을 둘 다 켜야 실제로 움직입니다.
 - 실제 로봇을 움직일 때는 주변을 비우고 낮은 속도로 먼저 테스트합니다.
 - `ROS_DOMAIN_ID`는 팀원마다 다를 수 있으므로 본인 환경값을 사용합니다.
-
