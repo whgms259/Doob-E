@@ -1,10 +1,19 @@
-# v1.2 | 2026.05.04 | gripper:=rg2 추가 (누락 수정)
+# v1.6 | 2026.05.06 | PICK_Z_OFFSET_MM 5→15 (fingertip이 attach_link보다 15mm 아래라 바닥 접촉 회피)
+
+import os
+import sys
 
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription, TimerAction
+from launch.actions import ExecuteProcess, IncludeLaunchDescription, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
+
+
+WORLD_NAME = 'doobe'
+# spawn_objects.launch.py에 전달하는 값과 일치해야 함
+NUM_BOLTS = 0
+NUM_NUTS  = 3
 
 
 def generate_launch_description():
@@ -48,12 +57,64 @@ def generate_launch_description():
         output='log',
     )
 
-    # 4. Gazebo용 task executor
-    #    (/system/command 수신 → gz_motion으로 pick/place → /robot/status 발행)
-    gz_task_executor = Node(
+    # 4. robot_action_node (Phase 3: SIM_MODE=gazebo로 실물과 동일 코드 실행)
+    #    /robot/target_candidate 수신 → sim_dsr_shim.movel(IK) → sim_gripper → /robot/status
+    robot_action_node = ExecuteProcess(
+        cmd=[
+            sys.executable,
+            os.path.expanduser('~/doobE/src/robot_web/robot_action_node.py'),
+        ],
+        additional_env={
+            'ROBOT_SIM_MODE':            'gazebo',
+            'ROBOT_ACTION_DRY_RUN':      '0',  # 실제 모션 실행
+            'ROBOT_ENABLE_PICK':         '1',  # 풀 pick 사이클
+            # 시뮬용 pick offset:
+            #  - attach_link는 fingertip보다 15mm 위
+            #  - IK settle 오차 ~11mm + 물리 진동 마진까지 고려
+            #  - PICK_Z_OFFSET_MM=15 → attach_link target z=28mm (너트 top 13mm + 15)
+            #    → fingertip target z=13mm (지면 위 13mm), 오차 발생해도 바닥 안 닿음
+            'ROBOT_PICK_Z_OFFSET_MM':    '15',
+            'ROBOT_APPROACH_OFFSET_MM':  '100',
+        },
+        output='screen',
+    )
+
+    # 5. dynamic_pose 브리지 — gz의 model pose info를 ROS TFMessage로
+    #    gz_gripper가 오브젝트 위치를 알기 위해 필요
+    pose_bridge = Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        name='gz_pose_bridge',
+        arguments=[
+            f'/world/{WORLD_NAME}/dynamic_pose/info@tf2_msgs/msg/TFMessage[ignition.msgs.Pose_V',
+        ],
+        output='log',
+    )
+
+    # 6. attach/detach 토픽 ROS→GZ 브리지
+    #    DetachableJoint plugin은 ignition transport 토픽만 인식하므로,
+    #    gz_gripper가 발행하는 ROS std_msgs/Empty를 GZ ignition.msgs.Empty로 변환해 forward
+    gripper_topic_bridge_args = []
+    for i in range(NUM_BOLTS):
+        gripper_topic_bridge_args.append(f'/gz/attach/bolt_{i}@std_msgs/msg/Empty]ignition.msgs.Empty')
+        gripper_topic_bridge_args.append(f'/gz/detach/bolt_{i}@std_msgs/msg/Empty]ignition.msgs.Empty')
+    for i in range(NUM_NUTS):
+        gripper_topic_bridge_args.append(f'/gz/attach/nut_{i}@std_msgs/msg/Empty]ignition.msgs.Empty')
+        gripper_topic_bridge_args.append(f'/gz/detach/nut_{i}@std_msgs/msg/Empty]ignition.msgs.Empty')
+
+    gripper_topic_bridge = Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        name='gz_gripper_topic_bridge',
+        arguments=gripper_topic_bridge_args,
+        output='log',
+    )
+
+    # 7. gripper 브리지 — /gz/gripper/cmd → DetachableJoint attach/detach
+    gz_gripper = Node(
         package='doobe_gazebo',
-        executable='gz_task_executor',
-        name='gz_task_executor',
+        executable='gz_gripper',
+        name='gz_gripper',
         output='screen',
     )
 
@@ -61,5 +122,8 @@ def generate_launch_description():
         dsr_gazebo,
         spawn_objects,
         gz_camera_relay,
-        gz_task_executor,
+        robot_action_node,
+        pose_bridge,
+        gripper_topic_bridge,
+        gz_gripper,
     ])

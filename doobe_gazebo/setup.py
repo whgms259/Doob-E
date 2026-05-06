@@ -1,4 +1,4 @@
-# v1.0 | 2026.05.04 | 최초 작성 - launch 디렉토리 등록
+# v1.1 | 2026.05.06 | gz_gripper executable 등록
 from setuptools import find_packages, setup
 import os
 from glob import glob
@@ -30,6 +30,7 @@ setup(
         'console_scripts': [
             'gz_camera_relay  = doobe_gazebo.gz_camera_relay:main',
             'gz_task_executor = doobe_gazebo.gz_task_executor:main',
+            'gz_gripper       = doobe_gazebo.gz_gripper:main',
         ],
     },
 )

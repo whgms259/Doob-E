@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# v1.1 | 2026.05.06 | 선형 보간으로 급격한 조인트 움직임 완화
+# v1.3 | 2026.05.06 | 실물 TCP 비교 결과 반영 — LOWER를 너트 그립 높이까지 내림
 
 import math
 import time
@@ -7,9 +7,13 @@ import time
 from std_msgs.msg import Float64MultiArray
 
 _DEG = math.pi / 180.0
-HOME_JOINTS     = [0.0, 0.0,  90*_DEG, 0.0, 90*_DEG, 0.0]
-APPROACH_JOINTS = [0.0, 20*_DEG, 80*_DEG, 0.0, 80*_DEG, 0.0]
-LOWER_JOINTS    = [0.0, 30*_DEG, 70*_DEG, 0.0, 80*_DEG, 0.0]
+# 실물 TCP 측정과 비교한 결과:
+#   HOME     → flange z=425 mm  (attach_link z≈234 mm) — 안전 자세
+#   APPROACH → flange z=306 mm  (attach_link z≈115 mm) — 너트 위 ~10cm
+#   LOWER    → flange z=202 mm  (attach_link z≈12  mm) — 너트와 일치 (그립 위치)
+HOME_JOINTS     = [0.0, 0.0,      90*_DEG, 0.0, 90*_DEG, 0.0]
+APPROACH_JOINTS = [0.0, 30*_DEG,  70*_DEG, 0.0, 80*_DEG, 0.0]
+LOWER_JOINTS    = [0.0, 30*_DEG,  90*_DEG, 0.0, 90*_DEG, 0.0]
 
 _CONTROLLER_TOPIC = "/gz/dsr_position_controller/commands"
 _pub = None
@@ -22,7 +26,7 @@ def init(node):
     node.get_logger().info(f"gz_motion: publisher → {_CONTROLLER_TOPIC}")
 
 
-def _send_smooth(target_joints: list, total_time: float = 2.0, steps: int = 40):
+def _send_smooth(target_joints: list, total_time: float = 3.0, steps: int = 60):
     """현재 위치에서 목표 joint 위치까지 선형 보간하여 steps 단계로 부드럽게 이동.
 
     ForwardCommandController에 한 번에 큰 위치 변화를 보내면 컨트롤러가
@@ -44,19 +48,19 @@ def _send_smooth(target_joints: list, total_time: float = 2.0, steps: int = 40):
 
 
 def go_home():
-    _send_smooth(HOME_JOINTS, total_time=2.5, steps=40)
+    _send_smooth(HOME_JOINTS, total_time=3.5, steps=60)
 
 
 def pick(x_mm: float, y_mm: float, z_mm: float,
          rx: float = 0, ry: float = 180, rz: float = 0) -> None:
-    _send_smooth(APPROACH_JOINTS, total_time=2.0, steps=40)
-    _send_smooth(LOWER_JOINTS,    total_time=1.5, steps=30)
+    _send_smooth(APPROACH_JOINTS, total_time=3.0, steps=60)
+    _send_smooth(LOWER_JOINTS,    total_time=2.5, steps=50)
     time.sleep(0.4)
-    _send_smooth(APPROACH_JOINTS, total_time=1.5, steps=30)
+    _send_smooth(APPROACH_JOINTS, total_time=2.5, steps=50)
 
 
 def place(destination_key: str) -> None:
-    _send_smooth(APPROACH_JOINTS, total_time=2.0, steps=40)
-    _send_smooth(LOWER_JOINTS,    total_time=1.2, steps=25)
+    _send_smooth(APPROACH_JOINTS, total_time=3.0, steps=60)
+    _send_smooth(LOWER_JOINTS,    total_time=2.0, steps=40)
     time.sleep(0.4)
-    _send_smooth(APPROACH_JOINTS, total_time=1.5, steps=30)
+    _send_smooth(APPROACH_JOINTS, total_time=2.5, steps=50)

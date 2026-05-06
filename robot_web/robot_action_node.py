@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# v1.1 | 2026.05.06 | ROBOT_SIM_MODE=gazebo 분기 — sim_dsr_shim / sim_gripper 사용
 import json
 import os
 import time
@@ -9,6 +10,8 @@ from rclpy.node import Node
 from scipy.spatial.transform import Rotation
 from std_msgs.msg import String
 
+
+SIM_MODE = os.environ.get("ROBOT_SIM_MODE", "").lower() == "gazebo"
 
 ROBOT_ID = os.environ.get("ROBOT_ID", "dsr01")
 ROBOT_MODEL = os.environ.get("ROBOT_MODEL", "m0609")
@@ -38,8 +41,11 @@ def get_robot_pose_matrix(x, y, z, rx, ry, rz):
     return transform
 
 
-def transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera_path, coordinate_unit="mm"):
-    gripper_to_camera = np.load(gripper_to_camera_path)
+def transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera, coordinate_unit="mm"):
+    """gripper_to_camera: 4x4 numpy matrix (translation in mm)."""
+    if isinstance(gripper_to_camera, str):
+        # Backward compat: caller passed a .npy path
+        gripper_to_camera = np.load(gripper_to_camera)
     camera_coords = coordinates_to_mm(camera_coords, coordinate_unit)
     camera_coord_mm = np.array([
         float(camera_coords["x"]),
@@ -99,6 +105,13 @@ def make_pick_pose(base_coords, robot_pose):
 
 def load_dsr_api(node):
     try:
+        if SIM_MODE:
+            import sim_dsr_shim as api
+            return {
+                "get_current_posx": api.get_current_posx,
+                "movel": api.movel,
+                "mwait": api.mwait,
+            }, None
         import DR_init
         DR_init.__dsr__id = ROBOT_ID
         DR_init.__dsr__model = ROBOT_MODEL
@@ -136,10 +149,62 @@ class RobotActionNode(Node):
         if not GRIPPER_ENABLED:
             return None, "gripper disabled by ROBOT_GRIPPER_ENABLED"
         try:
-            from robot_control.onrobot import RG
+            if SIM_MODE:
+                from sim_gripper import RG
+            else:
+                from robot_control.onrobot import RG
             return RG(GRIPPER_NAME, TOOLCHARGER_IP, TOOLCHARGER_PORT), None
         except Exception as exc:
             return None, str(exc)
+
+    def get_gripper_to_camera(self):
+        """Return 4x4 gripper→camera transform (translation in mm). Cached.
+
+        SIM_MODE: TF lookup link_6 → d435i_color_optical_frame (URDF static).
+        Else: load .npy from GRIPPER_TO_CAMERA_PATH (real-robot hand-eye calibration).
+        """
+        if hasattr(self, "_gripper_to_camera_cache"):
+            return self._gripper_to_camera_cache
+
+        if SIM_MODE:
+            import tf2_ros
+            if not hasattr(self, "_tf_buffer"):
+                self._tf_buffer = tf2_ros.Buffer()
+                self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
+
+            target_frame = os.environ.get("ROBOT_SIM_CAMERA_FRAME", "d435i_color_optical_frame")
+            # gripper frame = TCP convention (matches sim_dsr_shim TIP_LINK=attach_link)
+            source_frame = os.environ.get("ROBOT_SIM_GRIPPER_FRAME", "attach_link")
+            deadline = time.monotonic() + 10.0
+            last_exc = None
+            while time.monotonic() < deadline:
+                try:
+                    tf = self._tf_buffer.lookup_transform(
+                        source_frame, target_frame, rclpy.time.Time(),
+                        timeout=rclpy.duration.Duration(seconds=0.5),
+                    )
+                    t = tf.transform.translation
+                    r = tf.transform.rotation
+                    M = np.eye(4)
+                    M[:3, :3] = Rotation.from_quat([r.x, r.y, r.z, r.w]).as_matrix()
+                    M[:3, 3] = [t.x * 1000, t.y * 1000, t.z * 1000]  # m → mm
+                    self._gripper_to_camera_cache = M
+                    self.get_logger().info(
+                        f"sim gripper→camera (TF {source_frame}→{target_frame}): "
+                        f"xyz_mm=({M[0,3]:.1f}, {M[1,3]:.1f}, {M[2,3]:.1f})"
+                    )
+                    return M
+                except Exception as exc:
+                    last_exc = exc
+                    time.sleep(0.3)
+            raise RuntimeError(
+                f"TF lookup {source_frame}→{target_frame} timeout: {last_exc}"
+            )
+
+        if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
+            raise FileNotFoundError(GRIPPER_TO_CAMERA_PATH)
+        self._gripper_to_camera_cache = np.load(GRIPPER_TO_CAMERA_PATH)
+        return self._gripper_to_camera_cache
 
     def publish_status(self, **payload):
         message = {
@@ -195,9 +260,8 @@ class RobotActionNode(Node):
             else:
                 if not camera_coords:
                     raise ValueError("target candidate has no camera_coordinates or robot_base_coordinates")
-                if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
-                    raise FileNotFoundError(GRIPPER_TO_CAMERA_PATH)
-                base_coords = transform_camera_to_base(camera_coords, robot_pose, GRIPPER_TO_CAMERA_PATH, camera_unit)
+                gripper_to_camera = self.get_gripper_to_camera()
+                base_coords = transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera, camera_unit)
                 source = "camera_coordinates"
             approach_pose = make_approach_pose(base_coords, robot_pose)
             pick_pose = make_pick_pose(base_coords, robot_pose)
