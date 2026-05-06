@@ -1,4 +1,4 @@
-# v1.6 | 2026.05.06 | PICK_Z_OFFSET_MM 5→15 (fingertip이 attach_link보다 15mm 아래라 바닥 접촉 회피)
+# v1.7 | 2026.05.06 17:07 | place 시퀀스 sim 기본값 추가 (drop zone (300, -200, 30) mm)
 
 import os
 import sys
@@ -75,6 +75,14 @@ def generate_launch_description():
             #    → fingertip target z=13mm (지면 위 13mm), 오차 발생해도 바닥 안 닿음
             'ROBOT_PICK_Z_OFFSET_MM':    '15',
             'ROBOT_APPROACH_OFFSET_MM':  '100',
+            # 시뮬용 place drop zone — messy_place(425,50) 반대편에 안전 위치
+            #  drop_pose: attach_link가 (300,-200,30)mm로 강하 → 그리퍼 open → 너트가
+            #  17mm 자유낙하해 바닥에 안착. messy_place와 충분히 떨어져 충돌 없음.
+            'ROBOT_ENABLE_PLACE':              '1',
+            'ROBOT_PLACE_X_MM':                '300',
+            'ROBOT_PLACE_Y_MM':                '-200',
+            'ROBOT_PLACE_Z_MM':                '30',
+            'ROBOT_PLACE_APPROACH_OFFSET_MM':  '100',
         },
         output='screen',
     )

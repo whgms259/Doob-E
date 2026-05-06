@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# v1.4 | 2026.05.06 16:57 | gripper→camera 행렬 + 좌표 변환 단계별 디버그 로그 추가 (transform 정합성 검증용)
+# v1.5 | 2026.05.06 17:07 | place 시퀀스 추가 — pick 후 목적지로 이동해 그리퍼 open
 import json
 import os
 import time
@@ -23,6 +23,13 @@ APPROACH_ACCEL = float(os.environ.get("ROBOT_APPROACH_ACC", "20.0"))
 PICK_Z_OFFSET_MM = float(os.environ.get("ROBOT_PICK_Z_OFFSET_MM", "-30.0"))
 PICK_VELOCITY = float(os.environ.get("ROBOT_PICK_VEL", "10.0"))
 PICK_ACCEL = float(os.environ.get("ROBOT_PICK_ACC", "10.0"))
+ENABLE_PLACE = os.environ.get("ROBOT_ENABLE_PLACE", "1").lower() in {"1", "true", "yes", "on"}
+PLACE_X_MM = float(os.environ.get("ROBOT_PLACE_X_MM", "300.0"))
+PLACE_Y_MM = float(os.environ.get("ROBOT_PLACE_Y_MM", "-200.0"))
+PLACE_Z_MM = float(os.environ.get("ROBOT_PLACE_Z_MM", "30.0"))
+PLACE_APPROACH_OFFSET_MM = float(os.environ.get("ROBOT_PLACE_APPROACH_OFFSET_MM", "100.0"))
+PLACE_VELOCITY = float(os.environ.get("ROBOT_PLACE_VEL", "20.0"))
+PLACE_ACCEL = float(os.environ.get("ROBOT_PLACE_ACC", "20.0"))
 GRIPPER_ENABLED = os.environ.get("ROBOT_GRIPPER_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
 GRIPPER_NAME = os.environ.get("ROBOT_GRIPPER_NAME", "rg2")
 TOOLCHARGER_IP = os.environ.get("ROBOT_TOOLCHARGER_IP", "192.168.1.1")
@@ -112,6 +119,30 @@ def make_pick_pose(base_coords, robot_pose):
         float(base_coords["x"]),
         float(base_coords["y"]),
         float(base_coords["z"]) + PICK_Z_OFFSET_MM,
+        float(robot_pose[3]),
+        float(robot_pose[4]),
+        float(robot_pose[5]),
+    ]
+
+
+def make_place_pose(robot_pose):
+    """그리퍼가 너트를 release할 위치 — 환경변수로 정의되는 고정 drop zone."""
+    return [
+        PLACE_X_MM,
+        PLACE_Y_MM,
+        PLACE_Z_MM,
+        float(robot_pose[3]),
+        float(robot_pose[4]),
+        float(robot_pose[5]),
+    ]
+
+
+def make_place_approach_pose(robot_pose):
+    """place_pose 위쪽 안전 자세 — 수직 강하 시작점."""
+    return [
+        PLACE_X_MM,
+        PLACE_Y_MM,
+        PLACE_Z_MM + PLACE_APPROACH_OFFSET_MM,
         float(robot_pose[3]),
         float(robot_pose[4]),
         float(robot_pose[5]),
@@ -401,10 +432,13 @@ class RobotActionNode(Node):
             self.close_gripper()
             self.dsr_api["movel"](approach_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL)
             self.dsr_api["mwait"]()
+
+            total_steps = 6 if ENABLE_PLACE else 3
             self.publish_status(
                 state="picked",
                 current_target_id=object_id,
-                message=f"{object_id} 집기 동작 완료. 현재 approach pose에서 대기 중입니다.",
+                message=f"{object_id} 집기 완료, place 단계로 진행합니다." if ENABLE_PLACE
+                        else f"{object_id} 집기 동작 완료. 현재 approach pose에서 대기 중입니다.",
                 raw_text=candidate.get("raw_text", ""),
                 target=candidate,
                 target_pose_preview={
@@ -417,9 +451,72 @@ class RobotActionNode(Node):
                     "pick_pose": pick_pose,
                     "pick_z_offset_mm": PICK_Z_OFFSET_MM,
                     "enable_pick": ENABLE_PICK,
+                    "enable_place": ENABLE_PLACE,
                     "dry_run": DRY_RUN,
                 },
-                task_progress={"current": 3, "total": 3},
+                task_progress={"current": 3, "total": total_steps},
+            )
+
+            if not ENABLE_PLACE:
+                self.get_logger().info("ROBOT_ENABLE_PLACE is off: stopping at approach pose with object held.")
+                return
+
+            # ── Place 시퀀스 ─────────────────────────────────────────────
+            place_approach = make_place_approach_pose(robot_pose)
+            place_pose = make_place_pose(robot_pose)
+            self.get_logger().info(f"Place approach pose(mm,deg): {place_approach}")
+            self.get_logger().info(f"Place pose(mm,deg): {place_pose}")
+
+            place_preview = {
+                **candidate,
+                "robot_pose": robot_pose,
+                "robot_base_coordinates": base_coords,
+                "robot_base_unit": "mm",
+                "approach_pose": approach_pose,
+                "pick_pose": pick_pose,
+                "place_approach_pose": place_approach,
+                "place_pose": place_pose,
+                "place_approach_offset_mm": PLACE_APPROACH_OFFSET_MM,
+                "enable_pick": ENABLE_PICK,
+                "enable_place": ENABLE_PLACE,
+                "dry_run": DRY_RUN,
+            }
+
+            self.publish_status(
+                state="moving_place",
+                current_target_id=object_id,
+                message=f"{object_id} place 위치로 이동 중입니다.",
+                raw_text=candidate.get("raw_text", ""),
+                target=candidate,
+                target_pose_preview=place_preview,
+                task_progress={"current": 4, "total": total_steps},
+            )
+            self.dsr_api["movel"](place_approach, vel=PLACE_VELOCITY, acc=PLACE_ACCEL)
+            self.dsr_api["mwait"]()
+
+            self.publish_status(
+                state="placing",
+                current_target_id=object_id,
+                message=f"{object_id} place pose로 강하 후 그리퍼를 엽니다.",
+                raw_text=candidate.get("raw_text", ""),
+                target=candidate,
+                target_pose_preview=place_preview,
+                task_progress={"current": 5, "total": total_steps},
+            )
+            self.dsr_api["movel"](place_pose, vel=PLACE_VELOCITY, acc=PLACE_ACCEL)
+            self.dsr_api["mwait"]()
+            self.open_gripper()
+            self.dsr_api["movel"](place_approach, vel=PLACE_VELOCITY, acc=PLACE_ACCEL)
+            self.dsr_api["mwait"]()
+
+            self.publish_status(
+                state="placed",
+                current_target_id=object_id,
+                message=f"{object_id} place 완료.",
+                raw_text=candidate.get("raw_text", ""),
+                target=candidate,
+                target_pose_preview=place_preview,
+                task_progress={"current": total_steps, "total": total_steps},
             )
         except Exception as exc:
             self.get_logger().error(f"Target candidate handling failed: {exc}")
