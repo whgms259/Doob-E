@@ -1,25 +1,27 @@
-.env
-*.env
-**/.env
-**/*.env
-serviceAccountKey.json
-**/serviceAccountKey.json
-firebase*.json
-**/firebase*.json
+# IDE / Editor
+.vscode/
+.claude/
 
+# ROS2 colcon build artifacts
+../build/
+../install/
+../log/
+
+# Python
 __pycache__/
 *.py[cod]
 *.egg-info/
 
-.vscode/
-.idea/
-.claude/
-.codex
+# 환경 변수 / API 키
+.env
+*.env
 
-.DS_Store
-
-# Large local model artifacts
-mobileclip2_b.ts
+# ML 모델
 *.pt
-*.onnx
-*.engine
+*.pth
+*.pkl
+
+# 기타 안쓰는 파일
+./stt/
+./wake_word_training/
+./integration/

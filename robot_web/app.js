@@ -58,37 +58,66 @@ const handConnectionsFallback = [
     [13, 17], [0, 17], [17, 18], [18, 19], [19, 20]
 ];
 
-const initialVisionState = {
+const mockVisionData = {
     topic: "/vision/detected_objects",
-    timestamp: null,
-    total_count: 0,
-    objects: []
+    timestamp: "2026-04-30T15:00:00Z",
+    total_count: 3,
+    objects: [
+        {
+            id: "obj_001",
+            category: "bolt",
+            color: "red",
+            shape: "hexagon",
+            coordinates: { x: 125.5, y: 340.2, z: 15.0 }
+        },
+        {
+            id: "obj_002",
+            category: "nut",
+            color: "yellow",
+            shape: "square",
+            coordinates: { x: 260.8, y: 211.4, z: 18.0 }
+        },
+        {
+            id: "obj_003",
+            category: "tool",
+            name: "wrench",
+            color: null,
+            shape: null,
+            coordinates: { x: 400.1, y: 120.5, z: 20.0 }
+        }
+    ]
 };
 
-const initialCommandState = {
+const mockCommandData = {
     topic: "/system/command",
-    command_id: null,
-    raw_text: "",
-    action: null,
-    primary_criteria: null,
-    targets: [],
-    destinations: {}
+    command_id: "cmd_1001",
+    raw_text: "모양에 따라 볼트, 너트를 각각 정리해주고 공구 또한 공구통에 정리해줘.",
+    action: "sort",
+    primary_criteria: "shape",
+    targets: ["bolt", "nut", "tool"],
+    destinations: {
+        square: "box_A",
+        triangle: "box_B",
+        hexagon: "box_C",
+        cross: "box_D",
+        tool: "toolbox_main"
+    }
 };
 
-const initialRobotState = {
+const mockRobotStatus = {
     topic: "/robot/status",
-    timestamp: null,
-    state: "idle",
-    current_target_id: null,
-    task_progress: { current: 0, total: 0 },
-    message: "비전/명령 입력을 기다리는 중입니다.",
-    raw_text: ""
+    timestamp: "2026-04-30T15:00:05Z",
+    state: "moving",
+    current_target_id: "obj_001",
+    task_progress: { current: 1, total: 8 },
+    message: "빨간색 육각 볼트를 box_C로 이동 중입니다.",
+    raw_text: "빨간색 육각 볼트 잡아서 C 상자에 넣어줘"
 };
 
 let appState = normalizeAppState({
-    vision: initialVisionState,
-    command: initialCommandState,
-    robot: initialRobotState
+    vision: mockVisionData,
+    command: mockCommandData,
+    robot: mockRobotStatus
 });
 let remainingSnapshot = null;
 
@@ -243,8 +272,7 @@ function normalizeAppState(rawState) {
         vision: normalizeVisionData(rawState?.vision),
         command: normalizeCommandData(rawState?.command),
         robot: normalizeRobotStatus(rawState?.robot),
-        voice: normalizeVoiceState(rawState?.voice),
-        connection: rawState?.connection || null
+        voice: normalizeVoiceState(rawState?.voice)
     };
 }
 
@@ -603,39 +631,6 @@ function syncVoiceStatus() {
     voiceStatus.textContent = appState.voice.state || "idle";
 }
 
-function updateConnectionPills(connection) {
-    const robotEl = document.getElementById("robotConnection");
-    const robotPill = document.getElementById("robotConnectionPill");
-    const depthEl = document.getElementById("depthCameraConnection");
-    const depthPill = document.getElementById("depthCameraPill");
-    const conn = connection || {};
-
-    if (robotEl && robotPill) {
-        const ok = conn.robot_connected === true;
-        const known = conn.robot_connected === true || conn.robot_connected === false;
-        robotEl.textContent = !known ? "Unknown" : ok ? "Connected" : "Disconnected";
-        robotPill.classList.toggle("status-ok", ok);
-        robotPill.classList.toggle("status-bad", known && !ok);
-        const age = conn.robot_heartbeat_age_sec;
-        const topic = conn.robot_heartbeat_topic || "/joint_states";
-        robotPill.title = age == null
-            ? `Waiting for heartbeat on ${topic}`
-            : `Last heartbeat ${age}s ago on ${topic}`;
-    }
-
-    if (depthEl && depthPill) {
-        const ok = conn.depth_camera_online === true;
-        const known = conn.depth_camera_online === true || conn.depth_camera_online === false;
-        depthEl.textContent = !known ? "Unknown" : ok ? "Online" : "Offline";
-        depthPill.classList.toggle("status-ok", ok);
-        depthPill.classList.toggle("status-bad", known && !ok);
-        const age = conn.depth_frame_age_sec;
-        depthPill.title = age == null
-            ? "Waiting for depth frame"
-            : `Last depth frame ${age}s ago`;
-    }
-}
-
 function getDestination(object, command) {
     if (!object || !command) return null;
     if (object.category === "tool") return command.destinations.tool;
@@ -799,17 +794,14 @@ function renderDetectionMap() {
              <div class="camera-grid"></div>
              <div class="camera-crosshair"></div>
              <svg class="camera-bbox-layer" preserveAspectRatio="xMidYMid meet" aria-hidden="true"></svg>
-             <div class="camera-marker-layer"></div>
-             <div class="camera-empty-overlay" hidden>Waiting for vision...</div>`;
+             <div class="camera-marker-layer"></div>`;
     }
 
     const bboxLayer = detectionMap.querySelector(".camera-bbox-layer");
     const markerLayer = detectionMap.querySelector(".camera-marker-layer");
-    const emptyOverlay = detectionMap.querySelector(".camera-empty-overlay");
     bboxLayer.setAttribute("viewBox", `0 0 ${imageWidth} ${imageHeight}`);
     bboxLayer.innerHTML = bboxOverlays;
     markerLayer.innerHTML = objectMarkers;
-    if (emptyOverlay) emptyOverlay.hidden = appState.vision.objects.length > 0;
 }
 
 function renderObjectQueue() {
@@ -860,7 +852,6 @@ function renderAdminHud() {
     document.getElementById("stateDot").style.boxShadow = `0 0 16px ${stateColor}`;
     document.getElementById("visionTimestamp").textContent = `Vision timestamp: ${appState.vision.timestamp}`;
     syncVoiceStatus();
-    updateConnectionPills(appState.connection);
 
     if (currentObject) {
         const preview = appState.robot.target_pose_preview;

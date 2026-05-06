@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# v1.2 | 2026.05.06 16:57 | WAKE_WORD_DEVICE 6, WAKE_WORD_DIR/STT_DIR 잘못된 Doob-E-{yun,sungyu}/ 경로 수정
 import json
 import os
 import sys
@@ -29,16 +30,16 @@ VISION_COORDINATE_UNIT = os.environ.get("ROBOT_VISION_COORDINATE_UNIT", "mm").lo
 EXTERNAL_VISION_COORDINATE_FRAME = os.environ.get("ROBOT_EXTERNAL_VISION_COORDINATE_FRAME", VISION_COORDINATE_FRAME)
 EXTERNAL_VISION_COORDINATE_UNIT = os.environ.get("ROBOT_EXTERNAL_VISION_COORDINATE_UNIT", VISION_COORDINATE_UNIT).lower()
 WAKE_WORD_ENABLED = os.environ.get("ROBOT_WAKE_WORD_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
-WAKE_WORD_DEVICE = int(os.environ.get("ROBOT_WAKE_WORD_DEVICE", "10"))
-WAKE_WORD_THRESHOLD = float(os.environ.get("ROBOT_WAKE_WORD_THRESHOLD", "0.5"))
+WAKE_WORD_DEVICE = int(os.environ.get("ROBOT_WAKE_WORD_DEVICE", "6"))
+WAKE_WORD_THRESHOLD = float(os.environ.get("ROBOT_WAKE_WORD_THRESHOLD", "0.7"))
 WAKE_WORD_LABEL = os.environ.get("ROBOT_WAKE_WORD_LABEL", "두비야")
-WAKE_WORD_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Doob-E-yun", "wake_word_training"))
+WAKE_WORD_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "wake_word_training"))
 WAKE_WORD_MODEL = os.environ.get("ROBOT_WAKE_WORD_MODEL", os.path.join(WAKE_WORD_DIR, "models", "doobE.pkl"))
 STT_ENABLED = os.environ.get("ROBOT_STT_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
 STT_RECORD_SECONDS = float(os.environ.get("ROBOT_STT_RECORD_SECONDS", "5"))
 STT_DEVICE = int(os.environ.get("ROBOT_STT_DEVICE", str(WAKE_WORD_DEVICE)))
 STT_SAMPLE_RATE = int(os.environ.get("ROBOT_STT_SAMPLE_RATE", "16000"))
-SUNGYU_STT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Doob-E-sungyu", "stt", "stt"))
+SUNGYU_STT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "stt", "stt"))
 STT_ENV_FILE = os.environ.get("ROBOT_STT_ENV_FILE", os.path.join(SUNGYU_STT_DIR, ".env"))
 TTS_ENABLED = os.environ.get("ROBOT_TTS_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
 TTS_MODEL = os.environ.get("ROBOT_TTS_MODEL", "gpt-4o-mini-tts")
@@ -89,9 +90,6 @@ PICK_KEYWORDS = ["pick", "grab", "잡", "집", "들어", "가져"]
 SORT_KEYWORDS = ["sort", "arrange", "organize", "정리", "분류", "치워"]
 VISION_HISTORY_SECONDS = float(os.environ.get("ROBOT_VISION_HISTORY_SECONDS", "1.5"))
 VISION_HISTORY_MAX = int(os.environ.get("ROBOT_VISION_HISTORY_MAX", "20"))
-ROBOT_HEARTBEAT_TOPIC = os.environ.get("ROBOT_HEARTBEAT_TOPIC", "/joint_states")
-ROBOT_HEARTBEAT_TIMEOUT_SEC = float(os.environ.get("ROBOT_HEARTBEAT_TIMEOUT_SEC", "2.0"))
-DEPTH_HEARTBEAT_TIMEOUT_SEC = float(os.environ.get("ROBOT_DEPTH_HEARTBEAT_TIMEOUT_SEC", "2.0"))
 
 STATE_LOCK = threading.Lock()
 FRAME_LOCK = threading.Lock()
@@ -102,8 +100,6 @@ TARGET_CANDIDATE_PUBLISHER = None
 SORT_TASK_PUBLISHER = None
 VISION_HISTORY = []
 YOLO_PAUSED_FOR_SORT = False
-LAST_ROBOT_HEARTBEAT = 0.0
-LAST_DEPTH_FRAME = 0.0
 FRAMES = {
     "color": None,
     "depth": None,
@@ -111,27 +107,56 @@ FRAMES = {
 APP_STATE = {
     "vision": {
         "topic": "/vision/detected_objects",
-        "timestamp": None,
-        "total_count": 0,
-        "objects": [],
+        "timestamp": "2026-04-30T15:00:00Z",
+        "total_count": 3,
+        "objects": [
+            {
+                "id": "obj_001",
+                "category": "bolt",
+                "color": "red",
+                "shape": "hexagon",
+                "coordinates": {"x": 125.5, "y": 340.2, "z": 15.0},
+            },
+            {
+                "id": "obj_002",
+                "category": "nut",
+                "color": "yellow",
+                "shape": "square",
+                "coordinates": {"x": 260.8, "y": 211.4, "z": 18.0},
+            },
+            {
+                "id": "obj_003",
+                "category": "tool",
+                "name": "wrench",
+                "color": None,
+                "shape": None,
+                "coordinates": {"x": 400.1, "y": 120.5, "z": 20.0},
+            },
+        ],
     },
     "command": {
         "topic": "/system/command",
-        "command_id": None,
-        "raw_text": "",
-        "action": None,
-        "primary_criteria": None,
-        "targets": [],
-        "destinations": {},
+        "command_id": "cmd_1001",
+        "raw_text": "모양에 따라 볼트, 너트를 각각 정리해주고 공구 또한 공구통에 정리해줘.",
+        "action": "sort",
+        "primary_criteria": "shape",
+        "targets": ["bolt", "nut", "tool"],
+        "destinations": {
+            "square": "box_A",
+            "triangle": "box_B",
+            "hexagon": "box_C",
+            "cross": "box_D",
+            "tool": "toolbox_main",
+        },
     },
     "robot": {
         "topic": "/robot/status",
-        "timestamp": None,
-        "state": "idle",
-        "current_target_id": None,
-        "task_progress": {"current": 0, "total": 0},
-        "message": "비전/명령 입력을 기다리는 중입니다.",
-        "raw_text": "",
+        "timestamp": "2026-04-30T15:00:05Z",
+        "state": "moving",
+        "current_target_id": "obj_001",
+        "task_progress": {"current": 1, "total": 8},
+        "message": "빨간색 육각 볼트를 box_C로 이동 중입니다.",
+        "raw_text": "빨간색 육각 볼트 잡아서 C 상자에 넣어줘",
     },
     "voice": {
         "topic": "/voice/wake_word",
@@ -823,19 +848,6 @@ def read_state():
         return json.loads(json.dumps(APP_STATE, ensure_ascii=False))
 
 
-def compute_connection_state():
-    now = time.time()
-    robot_age = (now - LAST_ROBOT_HEARTBEAT) if LAST_ROBOT_HEARTBEAT else None
-    depth_age = (now - LAST_DEPTH_FRAME) if LAST_DEPTH_FRAME else None
-    return {
-        "robot_connected": robot_age is not None and robot_age < ROBOT_HEARTBEAT_TIMEOUT_SEC,
-        "depth_camera_online": depth_age is not None and depth_age < DEPTH_HEARTBEAT_TIMEOUT_SEC,
-        "robot_heartbeat_age_sec": round(robot_age, 2) if robot_age is not None else None,
-        "depth_frame_age_sec": round(depth_age, 2) if depth_age is not None else None,
-        "robot_heartbeat_topic": ROBOT_HEARTBEAT_TOPIC,
-    }
-
-
 def normalize_external_vision_payload(payload):
     vision = dict(payload or {})
     frame = vision.get("coordinate_frame") or vision.get("frame_id") or EXTERNAL_VISION_COORDINATE_FRAME
@@ -1088,9 +1100,7 @@ class RobotWebHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/api/status":
-            payload = read_state()
-            payload["connection"] = compute_connection_state()
-            self.send_json(payload)
+            self.send_json(read_state())
             return
         if self.path == "/api/camera/color.mjpg":
             self.stream_mjpeg("color")
@@ -1153,7 +1163,7 @@ def start_ros_bridge():
     try:
         import rclpy
         from rclpy.node import Node
-        from sensor_msgs.msg import CameraInfo, Image, JointState
+        from sensor_msgs.msg import CameraInfo, Image
         from std_msgs.msg import String
     except ImportError:
         print("[robot_web] ROS2 Python packages not found. Serving mock /api/status only.")
@@ -1182,7 +1192,6 @@ def start_ros_bridge():
             self.create_subscription(String, "/system/command", self.on_command, 10)
             self.create_subscription(String, "/robot/status", self.on_robot, 10)
             self.create_subscription(String, "/voice/wake_word", self.on_voice, 10)
-            self.create_subscription(JointState, ROBOT_HEARTBEAT_TOPIC, self.on_robot_heartbeat, 10)
             TARGET_CANDIDATE_PUBLISHER = self.create_publisher(String, "/robot/target_candidate", 10)
             SORT_TASK_PUBLISHER = self.create_publisher(String, "/robot/sort_task", 10)
             self.bridge = CvBridge() if CvBridge else None
@@ -1270,10 +1279,6 @@ def start_ros_bridge():
                 "ppy": msg.k[5],
             }
 
-        def on_robot_heartbeat(self, msg):
-            global LAST_ROBOT_HEARTBEAT
-            LAST_ROBOT_HEARTBEAT = time.time()
-
         def encode_jpeg(self, image):
             ok, buffer = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
             if not ok:
@@ -1293,8 +1298,6 @@ def start_ros_bridge():
                 self.get_logger().warn(f"Color image conversion failed: {exc}")
 
         def on_depth_image(self, msg):
-            global LAST_DEPTH_FRAME
-            LAST_DEPTH_FRAME = time.time()
             if not self.bridge:
                 return
             try:
@@ -1522,7 +1525,6 @@ def main():
     print(f"[robot_web] External vision default: frame={EXTERNAL_VISION_COORDINATE_FRAME} unit={EXTERNAL_VISION_COORDINATE_UNIT}")
     print(f"[robot_web] Wake word: {'enabled' if WAKE_WORD_ENABLED else 'disabled'} ({WAKE_WORD_MODEL})")
     print(f"[robot_web] STT: {'enabled' if STT_ENABLED else 'disabled'} record={STT_RECORD_SECONDS:.1f}s device={STT_DEVICE}")
-    print(f"[robot_web] Health check: robot heartbeat topic={ROBOT_HEARTBEAT_TOPIC} timeout={ROBOT_HEARTBEAT_TIMEOUT_SEC:.1f}s, depth timeout={DEPTH_HEARTBEAT_TIMEOUT_SEC:.1f}s")
     server.serve_forever()
 
 
