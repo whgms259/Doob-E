@@ -50,6 +50,41 @@ let lastSpokenVoiceSignature = "";
 let lastSpokenRobotSignature = "";
 let ttsPlaybackChain = Promise.resolve();
 let ttsCaptionTimer = null;
+let sortCompletedIds = new Set();
+let prevSortCurrentId = null;
+let prevSortActive = false;
+
+const SORT_ACTIVE_STATES = new Set([
+    "sort_requested", "sorting", "sort_item_ready",
+    "moving", "picking", "placing", "sort_item_done",
+]);
+
+function isSortInProgressState(state) {
+    return SORT_ACTIVE_STATES.has(state);
+}
+
+function updateSortProgress(robot) {
+    const state = robot && robot.state;
+    const sortActive = isSortInProgressState(state);
+    const currentId = (robot && robot.current_target_id) || null;
+
+    if (sortActive && !prevSortActive) {
+        sortCompletedIds = new Set();
+        prevSortCurrentId = null;
+    }
+
+    if (sortActive && currentId !== prevSortCurrentId) {
+        if (prevSortCurrentId) sortCompletedIds.add(prevSortCurrentId);
+        prevSortCurrentId = currentId;
+    }
+
+    if (!sortActive && prevSortActive) {
+        if (prevSortCurrentId) sortCompletedIds.add(prevSortCurrentId);
+        prevSortCurrentId = null;
+    }
+
+    prevSortActive = sortActive;
+}
 const handConnectionsFallback = [
     [0, 1], [1, 2], [2, 3], [3, 4],
     [0, 5], [5, 6], [6, 7], [7, 8],
@@ -344,6 +379,7 @@ function applyAppState(nextState) {
     hasReceivedInitialStatus = true;
     syncRemainingSnapshot(normalizedState);
     appState = normalizedState;
+    updateSortProgress(normalizedState.robot);
     if (shouldTriggerWake) onWakeWordDetected(normalizedState.voice);
     if (wasInitialized) maybeSpeakState(normalizedState);
     if (adminMode) renderAdminHud();
@@ -765,15 +801,27 @@ function escapeHtml(value) {
 
 function renderDetectionMap() {
     const currentId = appState.robot.current_target_id;
+    const robotState = appState.robot.state;
+    const isSortActive = isSortInProgressState(robotState);
     const imageWidth = appState.vision.image_width || 640;
     const imageHeight = appState.vision.image_height || 480;
+
+    function classify(object) {
+        const classes = [];
+        if (isSortActive) classes.push("frozen");
+        if (object.id === currentId) classes.push("current");
+        if (sortCompletedIds.has(object.id)) classes.push("processed");
+        return classes.join(" ");
+    }
+
     const bboxOverlays = appState.vision.objects.filter((object) => object.bbox).map((object) => {
         const { x, y, width, height } = object.bbox;
         const destination = getDestination(object, appState.command) || "-";
-        const currentClass = object.id === currentId ? " current" : "";
-        const label = `${object.name || formatObjectLabel(object)} ${formatConfidence(object.confidence)} -> ${destination}`;
+        const extraClass = classify(object);
+        const checkmark = sortCompletedIds.has(object.id) ? "✓ " : "";
+        const label = `${checkmark}${object.name || formatObjectLabel(object)} ${formatConfidence(object.confidence)} -> ${destination}`;
         return `
-            <g class="camera-bbox${currentClass}">
+            <g class="camera-bbox ${extraClass}">
                 <rect x="${x}" y="${y}" width="${width}" height="${height}" rx="0" />
                 <text x="${x}" y="${Math.max(16, y - 8)}">${escapeHtml(label)}</text>
             </g>
@@ -783,10 +831,11 @@ function renderDetectionMap() {
         const left = Math.max(8, Math.min(92, (object.coordinates.x / 500) * 100));
         const top = Math.max(10, Math.min(90, (object.coordinates.y / 420) * 100));
         const destination = getDestination(object, appState.command) || "-";
-        const currentClass = object.id === currentId ? " current" : "";
+        const extraClass = classify(object);
+        const checkmark = sortCompletedIds.has(object.id) ? "✓ " : "";
         return `
-            <div class="camera-object${currentClass}" style="left:${left}%; top:${top}%;">
-                <strong>${object.id}</strong>
+            <div class="camera-object ${extraClass}" style="left:${left}%; top:${top}%;">
+                <strong>${checkmark}${object.id}</strong>
                 ${formatObjectLabel(object)}<br>
                 target ${destination}
             </div>
@@ -800,16 +849,30 @@ function renderDetectionMap() {
              <div class="camera-crosshair"></div>
              <svg class="camera-bbox-layer" preserveAspectRatio="xMidYMid meet" aria-hidden="true"></svg>
              <div class="camera-marker-layer"></div>
-             <div class="camera-empty-overlay" hidden>Waiting for vision...</div>`;
+             <div class="camera-empty-overlay" hidden>Waiting for vision...</div>
+             <div class="snapshot-overlay" hidden></div>`;
     }
 
     const bboxLayer = detectionMap.querySelector(".camera-bbox-layer");
     const markerLayer = detectionMap.querySelector(".camera-marker-layer");
     const emptyOverlay = detectionMap.querySelector(".camera-empty-overlay");
+    const snapshotOverlay = detectionMap.querySelector(".snapshot-overlay");
     bboxLayer.setAttribute("viewBox", `0 0 ${imageWidth} ${imageHeight}`);
     bboxLayer.innerHTML = bboxOverlays;
     markerLayer.innerHTML = objectMarkers;
     if (emptyOverlay) emptyOverlay.hidden = appState.vision.objects.length > 0;
+    if (snapshotOverlay) {
+        if (isSortActive) {
+            const total = (appState.robot.task_progress && appState.robot.task_progress.total) || 0;
+            const current = (appState.robot.task_progress && appState.robot.task_progress.current) || 0;
+            snapshotOverlay.textContent = total > 0
+                ? `📸 Snapshot frozen — Sorting ${current}/${total}`
+                : "📸 Snapshot frozen — Sort in progress";
+            snapshotOverlay.hidden = false;
+        } else {
+            snapshotOverlay.hidden = true;
+        }
+    }
 }
 
 function renderObjectQueue() {
