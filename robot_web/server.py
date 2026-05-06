@@ -30,7 +30,7 @@ EXTERNAL_VISION_COORDINATE_FRAME = os.environ.get("ROBOT_EXTERNAL_VISION_COORDIN
 EXTERNAL_VISION_COORDINATE_UNIT = os.environ.get("ROBOT_EXTERNAL_VISION_COORDINATE_UNIT", VISION_COORDINATE_UNIT).lower()
 WAKE_WORD_ENABLED = os.environ.get("ROBOT_WAKE_WORD_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
 WAKE_WORD_DEVICE = int(os.environ.get("ROBOT_WAKE_WORD_DEVICE", "10"))
-WAKE_WORD_THRESHOLD = float(os.environ.get("ROBOT_WAKE_WORD_THRESHOLD", "0.5"))
+WAKE_WORD_THRESHOLD = float(os.environ.get("ROBOT_WAKE_WORD_THRESHOLD", "0.6"))
 WAKE_WORD_LABEL = os.environ.get("ROBOT_WAKE_WORD_LABEL", "두비야")
 WAKE_WORD_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Doob-E-yun", "wake_word_training"))
 WAKE_WORD_MODEL = os.environ.get("ROBOT_WAKE_WORD_MODEL", os.path.join(WAKE_WORD_DIR, "models", "doobE.pkl"))
@@ -243,9 +243,12 @@ def split_detection_label(label):
     return parsed.get("color"), parsed.get("category")
 
 
-def make_detection_id(color, category, index, shape=None):
-    parts = [value for value in [color, shape, category] if value]
-    prefix = "_".join(parts) if parts else "object"
+def make_detection_id(color, category, index, shape=None, name=None):
+    if category == "tool" and name:
+        prefix = f"tool_{str(name).lower().replace(' ', '_')}"
+    else:
+        parts = [value for value in [color, shape, category] if value]
+        prefix = "_".join(parts) if parts else "object"
     return f"{prefix}_{index:03d}"
 
 
@@ -369,7 +372,7 @@ def score_target_object(obj, requested_colors, requested_categories, requested_s
         return None
     if requested_colors and color not in requested_colors and not any(color_name in name for color_name in requested_colors):
         return None
-    if requested_shapes and shape not in requested_shapes and not any(shape_name in name for shape_name in requested_shapes):
+    if requested_shapes and shape is not None and shape not in requested_shapes and not any(shape_name in name for shape_name in requested_shapes):
         return None
 
     score = 0.0
@@ -888,7 +891,7 @@ def normalize_external_vision_payload(payload):
         if not obj.get("name") and parsed.get("name"):
             obj["name"] = parsed.get("name")
         if not obj.get("id"):
-            obj["id"] = make_detection_id(obj.get("color"), obj.get("category"), index + 1, obj.get("shape"))
+            obj["id"] = make_detection_id(obj.get("color"), obj.get("category"), index + 1, obj.get("shape"), obj.get("name"))
         obj.setdefault("coordinate_frame", frame)
         obj.setdefault("coordinate_unit", unit)
         objects.append(obj)
@@ -1456,7 +1459,7 @@ def start_ros_bridge():
                     shape = parsed.get("shape")
                     category = parsed.get("category")
                     class_counts[cls_name] = class_counts.get(cls_name, 0) + 1
-                    object_id = make_detection_id(color_name, category, class_counts[cls_name], shape)
+                    object_id = make_detection_id(color_name, category, class_counts[cls_name], shape, parsed.get("name"))
                     coordinates = {
                         "x": round(coords[0], 1) if coords else cx,
                         "y": round(coords[1], 1) if coords else cy,
