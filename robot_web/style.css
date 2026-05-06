@@ -476,12 +476,13 @@ body.admin-mode #status {
 }
 
 .dashboard {
-    min-height: 100vh;
+    height: 100vh;
     display: grid;
     grid-template-rows: auto 1fr auto;
     gap: 16px;
     padding: 18px 22px;
     box-sizing: border-box;
+    overflow: hidden;
 }
 
 .dashboard-header {
@@ -571,7 +572,7 @@ body.admin-mode #status {
 .dashboard-main {
     display: grid;
     grid-template-columns: minmax(360px, 1.35fr) minmax(300px, 0.9fr) minmax(280px, 0.8fr);
-    grid-template-rows: 1fr auto;
+    grid-template-rows: minmax(0, 1fr) minmax(136px, 28vh);
     gap: 16px;
     min-height: 0;
 }
@@ -758,6 +759,15 @@ body.admin-mode #status {
 
 .queue-panel {
     grid-column: 2 / span 2;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    min-height: 0;
+}
+
+.queue-table-wrap {
+    min-height: 0;
+    overflow: auto;
+    border-top: 1px solid rgba(255,255,255,0.08);
 }
 
 .object-table {
@@ -776,6 +786,10 @@ body.admin-mode #status {
 .object-table th {
     color: rgba(255,255,255,0.52);
     font-weight: 500;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: #141b23;
 }
 
 .object-table tr.current-row td {

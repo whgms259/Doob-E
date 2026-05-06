@@ -25,6 +25,13 @@ RealSense + YOLO
   -> robot_action_node.py
   -> 카메라 좌표 또는 로봇 base 좌표를 해석
   -> approach / pick 동작
+
+정리 명령
+  -> command.action == "sort"
+  -> 현재 vision + command를 /robot/sort_task로 publish
+  -> robot_sort_node.py
+  -> Firebase 또는 local JSON에서 목적지 슬롯 좌표 조회
+  -> dry-run 또는 pick/place 실행
 ```
 
 ## 2. 현재 통합된 부분
@@ -73,6 +80,36 @@ HAND              -> 무시
   "camera_coordinates": {"x": 101.1, "y": -4.8, "z": 198.0},
   "camera_unit": "mm"
 }
+```
+
+### Sort / Place
+
+- `server.py`는 `action=sort` 명령을 받으면 `/robot/sort_task`로 현재 vision과 command를 함께 publish합니다.
+- `robot_sort_node.py`가 이 토픽을 받아 정리 계획을 만듭니다.
+- 기본은 dry-run이며, 실제 이동은 `ROBOT_SORT_DRY_RUN=0 ROBOT_EXECUTE_SORT=1`을 둘 다 켜야 실행됩니다.
+- 목적지 슬롯은 Firebase 또는 local JSON에서 가져옵니다.
+
+최신 sungyu Firebase 코드 스키마:
+
+```text
+red square nut   -> R_R_N
+blue hexagon nut -> B_H_N
+green cross nut  -> G_C_N
+red bolt         -> R_Z_B
+hammer           -> H
+box_end          -> B
+monkey           -> M
+plier            -> P
+driver           -> D
+```
+
+현재 지원 슬롯:
+
+```text
+색상: red, blue, green
+너트 모양: square, hexagon, cross
+볼트: 색상별 1슬롯, 모양 무관
+도구: hammer, box_end, monkey, plier, driver
 ```
 
 ```json
@@ -136,11 +173,28 @@ cd /home/rokey/doobE/src/robot_web
 python3 robot_action_node.py
 ```
 
+터미널 3: 정리 노드 dry-run
+
+```bash
+cd /home/rokey/doobE/src/robot_web
+ROBOT_BIN_POSITIONS_JSON=/path/to/bin_positions.json python3 robot_sort_node.py
+```
+
 터미널 2: 실제 approach/pick
 
 ```bash
 cd /home/rokey/doobE/src/robot_web
 ROBOT_ACTION_DRY_RUN=0 ROBOT_ENABLE_PICK=1 python3 robot_action_node.py
+```
+
+터미널 3: 실제 sort/place
+
+```bash
+cd /home/rokey/doobE/src/robot_web
+ROBOT_SORT_DRY_RUN=0 ROBOT_EXECUTE_SORT=1 \
+ROBOT_SORT_VEL=10 ROBOT_SORT_ACC=10 \
+ROBOT_BIN_POSITIONS_JSON=/path/to/bin_positions.json \
+python3 robot_sort_node.py
 ```
 
 브라우저:
@@ -151,6 +205,6 @@ http://127.0.0.1:8000
 
 ## 5. 현재 의도적으로 남겨둔 부분
 
-- 박스에 놓는 place 동작은 아직 `robot_action_node.py` 기본 경로에 넣지 않았습니다.
-- sungyu `manage2/pick_place_module.py`는 sort/place 전체 시퀀스 구조가 있으므로, 실제 박스 좌표와 최종 제어팀 JSON이 확정되면 별도 sort executor로 붙이는 것이 좋습니다.
-- 현재는 안전을 위해 “대상 선택 -> pick 의도 확인 -> 집기”까지만 직접 연결했습니다.
+- 단일 pick은 `robot_action_node.py`, 정리/place는 `robot_sort_node.py`로 분리했습니다.
+- `robot_sort_node.py`는 sungyu Firebase 코드 스키마를 반영했지만, 실제 실행 전에는 반드시 dry-run으로 목적지 매핑을 확인해야 합니다.
+- yellow/triangle 슬롯은 현재 최신 sungyu 스키마에 없으므로 목적지 매핑에 실패할 수 있습니다.
