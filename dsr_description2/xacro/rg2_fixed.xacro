@@ -1,10 +1,14 @@
 <?xml version="1.0"?>
+<!-- v1.1 | 2026.05.06 | DetachableJoint용 attach_link 추가 (TCP 위치) -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
   <!--
     OnRobot RG2 — fixed-joint version for RViz visualization.
     Uses real STL meshes from onrobot_rg_description.
     All joints are fixed (gripper open/close is handled via Modbus TCP, not ROS2).
+
+    `attach_link` (TCP 사이): Gazebo DetachableJointSystem이 부착 대상으로 사용.
+    rg2_base_link 기준 z=0.190 m — fingertip 영역 중심 근처.
   -->
 
   <xacro:macro name="rg2_fixed" params="parent">
@@ -197,6 +201,25 @@
         </geometry>
       </collision>
     </link>
+
+    <!-- TCP attach point for Gazebo DetachableJoint -->
+    <joint name="rg2_attach_joint" type="fixed">
+      <parent link="rg2_base_link"/>
+      <child link="attach_link"/>
+      <origin xyz="0 0 0.190" rpy="0 0 0"/>
+    </joint>
+    <link name="attach_link">
+      <inertial>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <mass value="0.001"/>
+        <inertia ixx="1e-7" ixy="0" ixz="0" iyy="1e-7" iyz="0" izz="1e-7"/>
+      </inertial>
+    </link>
+    <!-- Prevent SDFormat from lumping attach_link into its parent -->
+    <gazebo reference="rg2_attach_joint">
+      <preserveFixedJoint>true</preserveFixedJoint>
+      <disableFixedJointLumping>true</disableFixedJointLumping>
+    </gazebo>
 
   </xacro:macro>
 </robot>

@@ -1,4 +1,4 @@
-# v1.6 | 2026.05.04 | depth_camera bridge 추가 (/d435i/depth/image_raw)
+# v1.7 | 2026.05.06 | joint_state_broadcaster 누락 수정 (TF 트리 끊김 해결)
 #  dsr_bringup2
 #  Author: Minsoo Song (minsoo.song@doosan.com)
 #
@@ -183,6 +183,13 @@ def generate_launch_description():
         actions=[dsr_position_controller_spawner]
     )
 
+    # joint_state_broadcaster: gz_ros2_control이 시뮬레이션 joint 상태를
+    # /gz/joint_states로 발행 → robot_state_publisher가 TF 계산
+    joint_state_broadcaster_spawner_action = TimerAction(
+        period=2.0,
+        actions=[joint_state_broadcaster_spawner]
+    )
+
     # launch issue position controller
     # joint_state_broadcaster_spawner_action = TimerAction(
     #     period=2.0,
@@ -217,6 +224,7 @@ def generate_launch_description():
         remapped_tf_nodes,
         gz_spawn_entity,
         dsr_position_controller_spawner_action,
+        joint_state_broadcaster_spawner_action,
         camera_bridge,
         # delay_dsr_position_controller_spawner_after_joint_state_broadcaster_spawner
     ]

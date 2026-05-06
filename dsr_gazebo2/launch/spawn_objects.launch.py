@@ -1,4 +1,4 @@
-# v1.8 | 2026.05.04 17:45 | 볼트 물리: 헤드 사각화, 마찰/감쇠 강화, 낙하 높이 감소
+# v1.9 | 2026.05.06 | 각 오브젝트에 DetachableJoint 플러그인 주입 (gripper attach/detach 지원)
 #
 #  DooB-E — spawn_objects.launch.py
 #  Spawns bolt / nut objects randomly within messy_place region.
@@ -52,6 +52,30 @@ TOOL_TYPES  = ['screwdriver', 'hammer', 'knife', 'wrench', 'pliers']
 
 FRICTION_MU = 30.0
 
+# Robot model name spawned in Gazebo (matches '-name' arg in dsr_gazebo.launch.py)
+ROBOT_MODEL_NAME = 'm0609'
+ROBOT_ATTACH_LINK = 'attach_link'
+
+
+def _detachable_joint_plugin(instance_name: str) -> str:
+    """DetachableJoint plugin block embedded in each spawnable object.
+
+    parent_link is the object's own 'link'. When attach_topic receives Empty,
+    Gazebo creates a fixed joint to (ROBOT_MODEL_NAME, ROBOT_ATTACH_LINK).
+    Plugin loads in detached state (no auto-attach).
+    """
+    return f"""
+    <plugin filename="ignition-gazebo-detachable-joint-system"
+            name="ignition::gazebo::systems::DetachableJoint">
+      <parent_link>link</parent_link>
+      <child_model>{ROBOT_MODEL_NAME}</child_model>
+      <child_link>{ROBOT_ATTACH_LINK}</child_link>
+      <attach_topic>/gz/attach/{instance_name}</attach_topic>
+      <detach_topic>/gz/detach/{instance_name}</detach_topic>
+      <output_topic>/gz/joint_state/{instance_name}</output_topic>
+      <suppress_child_warning>true</suppress_child_warning>
+    </plugin>"""
+
 _FRICTION_BLOCK = lambda: f"""
           <friction>
             <ode>
@@ -96,7 +120,7 @@ def _bolt_sdf(color_name: str, instance_name: str) -> str:
     return f"""<?xml version="1.0"?>
 <sdf version="1.7">
   <model name="{instance_name}">
-    <static>false</static>
+    <static>false</static>{_detachable_joint_plugin(instance_name)}
     <link name="link">
       <inertial>
         <pose>0 0 0.0285 0 0 0</pose>
@@ -202,7 +226,7 @@ def _nut_sdf(color_name: str, shape: str, instance_name: str) -> str:
     return f"""<?xml version="1.0"?>
 <sdf version="1.7">
   <model name="{instance_name}">
-    <static>false</static>
+    <static>false</static>{_detachable_joint_plugin(instance_name)}
     <link name="link">
       <inertial>
         <pose>0 0 0.0065 0 0 0</pose>
