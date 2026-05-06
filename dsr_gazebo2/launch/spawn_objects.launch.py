@@ -1,4 +1,4 @@
-# v1.9 | 2026.05.06 | 각 오브젝트에 DetachableJoint 플러그인 주입 (gripper attach/detach 지원)
+# v1.10 | 2026.05.06 18:45 | name_seed 파라미터 추가 — 가제보 켜둔 채 추가 spawn 가능 (이름 중복 회피)
 #
 #  DooB-E — spawn_objects.launch.py
 #  Spawns bolt / nut objects randomly within messy_place region.
@@ -413,6 +413,10 @@ def spawn_nodes(context, *args, **kwargs):
     num_nuts   = int(LaunchConfiguration('num_nuts').perform(context))
     min_sep    = float(LaunchConfiguration('min_separation').perform(context))
     world_name = LaunchConfiguration('world').perform(context)
+    # name_seed: bolt_{seed}, bolt_{seed+1}, ..., nut_{seed}, ... 에서 시작.
+    # 가제보 켜둔 채 두 번째 spawn 시 기존 이름과 충돌 회피용.
+    # seed > 0이면 messy_place도 재spawn 안 함 (이미 있다고 가정).
+    name_seed  = int(LaunchConfiguration('name_seed').perform(context))
 
     model_dir  = os.path.join(get_package_share_directory('dsr_gazebo2'), 'model')
     temp_files = []
@@ -427,7 +431,7 @@ def spawn_nodes(context, *args, **kwargs):
     # ── Bolts ────────────────────────────────────────────────────────────────
     for i, (x, y) in enumerate(all_pos[:num_bolts]):
         color = random.choice(COLOR_NAMES)
-        name  = f'bolt_{i}'
+        name  = f'bolt_{i + name_seed}'
         roll  = math.pi / 2.0
         yaw   = random.uniform(-math.pi, math.pi)
 
@@ -450,7 +454,7 @@ def spawn_nodes(context, *args, **kwargs):
     for i, (x, y) in enumerate(all_pos[num_bolts:num_bolts + num_nuts]):
         color = random.choice(COLOR_NAMES)
         shape = random.choice(NUT_SHAPES)
-        name  = f'nut_{i}'
+        name  = f'nut_{i + name_seed}'
         yaw   = random.uniform(-math.pi, math.pi)
 
         sdf_content = _nut_sdf(color, shape, name)
@@ -469,15 +473,17 @@ def spawn_nodes(context, *args, **kwargs):
         ))
 
     # ── messy_place visual marker ─────────────────────────────────────────────
-    messy_sdf = os.path.join(model_dir, 'messy_place', 'model.sdf')
-    nodes.append(ExecuteProcess(
-        cmd=[
-            'ros2', 'run', 'ros_gz_sim', 'create',
-            '-world', world_name, '-name', 'messy_place', '-file', messy_sdf,
-            '-x', f'{MESSY_PLACE_CENTER_X}', '-y', f'{MESSY_PLACE_CENTER_Y}', '-z', '0.001',
-        ],
-        output='log',
-    ))
+    # name_seed > 0이면 추가 spawn으로 간주 — 이미 messy_place 있으니 skip.
+    if name_seed == 0:
+        messy_sdf = os.path.join(model_dir, 'messy_place', 'model.sdf')
+        nodes.append(ExecuteProcess(
+            cmd=[
+                'ros2', 'run', 'ros_gz_sim', 'create',
+                '-world', world_name, '-name', 'messy_place', '-file', messy_sdf,
+                '-x', f'{MESSY_PLACE_CENTER_X}', '-y', f'{MESSY_PLACE_CENTER_Y}', '-z', '0.001',
+            ],
+            output='log',
+        ))
 
     return nodes
 
@@ -488,5 +494,9 @@ def generate_launch_description():
         DeclareLaunchArgument('num_nuts',      default_value='3',     description='Number of nuts to spawn'),
         DeclareLaunchArgument('min_separation',default_value='0.06',  description='Minimum distance between objects (m)'),
         DeclareLaunchArgument('world',         default_value='doobe', description='Ignition Gazebo world name'),
+        DeclareLaunchArgument('name_seed',     default_value='0',
+            description='Index offset for object names (e.g. 3 → bolt_3, nut_3, ...). '
+                        '가제보 켜둔 채 추가 spawn 시 기존 이름과 안 겹치게 사용. '
+                        '0보다 크면 messy_place 재spawn 안 함.'),
     ]
     return LaunchDescription(args + [OpaqueFunction(function=spawn_nodes)])

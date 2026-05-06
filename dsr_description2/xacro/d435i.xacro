@@ -96,7 +96,7 @@
             <format>R8G8B8</format>
           </image>
           <clip>
-            <near>0.17</near>
+            <near>0.18</near>
             <far>3.0</far>
           </clip>
           <noise>
@@ -123,7 +123,7 @@
             <format>R_FLOAT32</format>
           </image>
           <clip>
-            <near>0.17</near>
+            <near>0.18</near>
             <far>3.0</far>
           </clip>
           <noise>
