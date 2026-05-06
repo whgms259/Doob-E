@@ -21,5 +21,6 @@ __pycache__/
 # Large local model artifacts
 mobileclip2_b.ts
 *.pt
+*.pt.bak.*
 *.onnx
 *.engine

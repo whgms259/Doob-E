@@ -77,8 +77,21 @@ CATEGORY_ALIASES = {
     "tool": ["tool", "공구", "도구"],
 }
 SUNGYU_COLOR_CODES = {"R": "red", "B": "blue", "G": "green", "Y": "yellow"}
-SUNGYU_SHAPE_CODES = {"T": "triangle", "R": "square", "H": "hexagon", "C": "cross"}
+SUNGYU_SHAPE_CODES = {
+    "T": "triangle", "R": "square", "H": "hexagon", "C": "cross",
+    "Z": None,
+}
 SUNGYU_TYPE_CODES = {"N": "nut", "B": "bolt", "T": "tool"}
+SUNGYU_TOOL_NAMES = {
+    "HAMMER": "hammer",
+    "BOX-END": "box_end",
+    "BOXEND": "box_end",
+    "BOX_END": "box_end",
+    "PLIERS": "plier",
+    "PLIER": "plier",
+    "DRIVER": "driver",
+    "MONKEY": "monkey",
+}
 DETECTION_COLOR_BGR = {
     "red": (0, 0, 255),
     "blue": (255, 100, 0),
@@ -150,22 +163,44 @@ def parse_detection_label(label):
         return {"ignored": True, "class_name": raw_label}
 
     upper_label = raw_label.upper()
-    if upper_label in {"HAND", "BACKGROUND"}:
+
+    stripped = upper_label
+    if "_" in upper_label:
+        head, tail = upper_label.split("_", 1)
+        if head.isdigit():
+            stripped = tail
+
+    if stripped in {"HAND", "BACKGROUND"}:
         return {"ignored": True, "class_name": raw_label}
 
-    code_parts = upper_label.split("_")
+    if stripped in SUNGYU_TOOL_NAMES:
+        tool_name = SUNGYU_TOOL_NAMES[stripped]
+        return {
+            "ignored": False,
+            "class_name": raw_label,
+            "category": "tool",
+            "color": None,
+            "shape": None,
+            "name": tool_name,
+            "label_schema": "sungyu_tool",
+        }
+
+    code_parts = stripped.split("_")
     if len(code_parts) == 3:
         color = SUNGYU_COLOR_CODES.get(code_parts[0])
-        shape = SUNGYU_SHAPE_CODES.get(code_parts[1])
+        shape_key = code_parts[1]
         category = SUNGYU_TYPE_CODES.get(code_parts[2])
-        if color and shape and category:
+        shape_known = shape_key in SUNGYU_SHAPE_CODES
+        shape = SUNGYU_SHAPE_CODES.get(shape_key) if shape_known else None
+        if color and category and shape_known:
+            display_parts = [v for v in [color, shape, category] if v]
             return {
                 "ignored": False,
                 "class_name": raw_label,
                 "category": category,
                 "color": color,
                 "shape": shape,
-                "name": f"{color} {shape} {category}",
+                "name": " ".join(display_parts),
                 "label_schema": "sungyu_compound",
             }
         if YOLO_LABEL_SCHEMA == "sungyu_nut":
