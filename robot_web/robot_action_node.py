@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# v1.1 | 2026.05.06 | ROBOT_SIM_MODE=gazebo 분기 — sim_dsr_shim / sim_gripper 사용
+# v1.4 | 2026.05.06 16:57 | gripper→camera 행렬 + 좌표 변환 단계별 디버그 로그 추가 (transform 정합성 검증용)
 import json
 import os
 import time
@@ -56,6 +56,21 @@ def transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera, coord
     base_to_gripper = get_robot_pose_matrix(*robot_pose)
     base_to_camera = base_to_gripper @ gripper_to_camera
     base_coord_mm = base_to_camera @ camera_coord_mm
+
+    # 디버그 — 변환 단계별 매트릭스 (transform 정합성 검증용)
+    print(f"[transform_camera_to_base] input camera_coord(mm) = "
+          f"({camera_coord_mm[0]:7.1f}, {camera_coord_mm[1]:7.1f}, {camera_coord_mm[2]:7.1f})")
+    print(f"[transform_camera_to_base] base_to_gripper translation = "
+          f"({base_to_gripper[0,3]:7.1f}, {base_to_gripper[1,3]:7.1f}, {base_to_gripper[2,3]:7.1f})")
+    print(f"[transform_camera_to_base] base_to_gripper R =\n"
+          f"  [{base_to_gripper[0,0]:6.3f} {base_to_gripper[0,1]:6.3f} {base_to_gripper[0,2]:6.3f}]\n"
+          f"  [{base_to_gripper[1,0]:6.3f} {base_to_gripper[1,1]:6.3f} {base_to_gripper[1,2]:6.3f}]\n"
+          f"  [{base_to_gripper[2,0]:6.3f} {base_to_gripper[2,1]:6.3f} {base_to_gripper[2,2]:6.3f}]")
+    print(f"[transform_camera_to_base] base_to_camera translation = "
+          f"({base_to_camera[0,3]:7.1f}, {base_to_camera[1,3]:7.1f}, {base_to_camera[2,3]:7.1f})")
+    print(f"[transform_camera_to_base] result base_coord(mm) = "
+          f"({base_coord_mm[0]:7.1f}, {base_coord_mm[1]:7.1f}, {base_coord_mm[2]:7.1f})")
+
     return {
         "x": round(float(base_coord_mm[0]), 3),
         "y": round(float(base_coord_mm[1]), 3),
@@ -128,7 +143,21 @@ def load_dsr_api(node):
 
 class RobotActionNode(Node):
     def __init__(self):
-        super().__init__("robot_action_node", namespace=ROBOT_ID)
+        # Namespace를 쓰면 TransformListener가 /<ns>/tf로 구독하는데
+        # robot_state_publisher는 글로벌 /tf로 publish하므로 둘이 안 만남.
+        # tf, tf_static을 절대 경로로 remap해 글로벌 토픽을 듣도록.
+        super().__init__(
+            "robot_action_node",
+            namespace=ROBOT_ID,
+            cli_args=["--ros-args", "-r", "tf:=/tf", "-r", "tf_static:=/tf_static"],
+        )
+        # TF buffer/listener를 __init__에서 미리 생성 — 노드가 spin할 때마다
+        # 백그라운드로 TF 메시지가 누적되어 lookup 시점엔 이미 데이터 보유.
+        # (process_next_candidate 내에서 만들면 lookup 폴링이 spin을 막아 영영 못 받음)
+        if SIM_MODE:
+            import tf2_ros
+            self._tf_buffer = tf2_ros.Buffer()
+            self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
         self.status_pub = self.create_publisher(String, "/robot/status", 10)
         self.create_subscription(String, "/robot/target_candidate", self.on_target_candidate, 10)
         self.dsr_api, self.dsr_error = load_dsr_api(self)
@@ -167,11 +196,6 @@ class RobotActionNode(Node):
             return self._gripper_to_camera_cache
 
         if SIM_MODE:
-            import tf2_ros
-            if not hasattr(self, "_tf_buffer"):
-                self._tf_buffer = tf2_ros.Buffer()
-                self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
-
             target_frame = os.environ.get("ROBOT_SIM_CAMERA_FRAME", "d435i_color_optical_frame")
             # gripper frame = TCP convention (matches sim_dsr_shim TIP_LINK=attach_link)
             source_frame = os.environ.get("ROBOT_SIM_GRIPPER_FRAME", "attach_link")
@@ -186,12 +210,18 @@ class RobotActionNode(Node):
                     t = tf.transform.translation
                     r = tf.transform.rotation
                     M = np.eye(4)
-                    M[:3, :3] = Rotation.from_quat([r.x, r.y, r.z, r.w]).as_matrix()
+                    R_mat = Rotation.from_quat([r.x, r.y, r.z, r.w]).as_matrix()
+                    M[:3, :3] = R_mat
                     M[:3, 3] = [t.x * 1000, t.y * 1000, t.z * 1000]  # m → mm
                     self._gripper_to_camera_cache = M
                     self.get_logger().info(
-                        f"sim gripper→camera (TF {source_frame}→{target_frame}): "
-                        f"xyz_mm=({M[0,3]:.1f}, {M[1,3]:.1f}, {M[2,3]:.1f})"
+                        f"sim gripper→camera (TF {source_frame}→{target_frame}):\n"
+                        f"  translation_mm = ({M[0,3]:7.1f}, {M[1,3]:7.1f}, {M[2,3]:7.1f})\n"
+                        f"  quaternion(xyzw) = ({r.x:.4f}, {r.y:.4f}, {r.z:.4f}, {r.w:.4f})\n"
+                        f"  rotation =\n"
+                        f"    [{R_mat[0,0]:6.3f} {R_mat[0,1]:6.3f} {R_mat[0,2]:6.3f}]\n"
+                        f"    [{R_mat[1,0]:6.3f} {R_mat[1,1]:6.3f} {R_mat[1,2]:6.3f}]\n"
+                        f"    [{R_mat[2,0]:6.3f} {R_mat[2,1]:6.3f} {R_mat[2,2]:6.3f}]"
                     )
                     return M
                 except Exception as exc:

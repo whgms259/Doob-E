@@ -1,3 +1,4 @@
+<!-- v1.1 | 2026.05.06 16:57 | /vision/detected_objects coordinates 단위 표기 m → mm 통일 -->
 # DooB-E 프로젝트 컨텍스트 (Claude Code용)
 
 ## 코드 수정 규칙
@@ -166,13 +167,15 @@ ROS2 워크스페이스 루트는 `~/doobE/`이며, 소스 코드는 `src/` 아�
       "confidence": 0.92,
       "bbox": {"x_min": 100, "y_min": 200, "x_max": 150, "y_max": 250, "cx": 125, "cy": 225},
       "depth_mm": 580.0,
-      "coordinates": {"x": 0.035, "y": -0.012, "z": 0.58}
+      "coordinates": {"x": 35.0, "y": -12.0, "z": 580.0}
     }
   ]
 }
 ```
 
-- `coordinates`: camera_link 기준, **meter** 단위 — `coord_transform.cam_to_base_mm()`으로 변환 후 DRL에 전달
+- `coordinates`: 카메라 optical frame 기준, **mm 단위** (server.py `VISION_COORDINATE_UNIT="mm"` 기본값과 일치)
+- `frame_id`: 실물=`camera_color_optical_frame`, 시뮬=`d435i_color_optical_frame`
+- 단위가 다른 경우 `coordinate_unit` 필드로 표기 (`"m"`, `"cm"`, `"mm"`)
 
 ### /robot/status
 ```json
