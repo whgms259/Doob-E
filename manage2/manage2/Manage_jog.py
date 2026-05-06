@@ -576,7 +576,36 @@ class RobotJoystickMonitorUI(QWidget):
         main_layout.addWidget(scroll)
 
     # ── 조이스틱 연결 / 모드 ──────────────────────────────────────────────────
+    @staticmethod
+    def _refresh_inputs_devices():
+        """`inputs` 라이브러리의 device list 강제 재스캔.
+
+        inputs 는 모듈 로드 시 1회만 /dev/input/event* 를 스캔하고 캐시함.
+        USB 조이스틱을 빼고 다시 꽂으면 device 경로가 바뀔 수 있는데
+        (예: /dev/input/event10 → event11) 캐시는 옛 경로를 들고 있어서
+        get_gamepad() 가 계속 실패 → '재연결시 연결 안 됨' 의 원인.
+
+        DeviceManager 를 새로 만들어 inputs.devices 에 덮어씌우면 다시 스캔.
+        단, 일부 시스템에서 _find_leds 가 KeyError('LED') 로 죽으므로
+        해당 단계만 no-op 로 우회하는 서브클래스 사용."""
+        try:
+            import inputs
+            from inputs import DeviceManager
+
+            class _SafeDM(DeviceManager):
+                def _find_leds(self):
+                    # 시스템에 따라 LED 타입 코드가 없어 KeyError 발생 → 회피
+                    self.leds = []
+
+            inputs.devices = _SafeDM()
+            return True
+        except Exception as e:
+            print(f"⚠ inputs 재스캔 실패: {e}")
+            return False
+
     def _check_joystick_connection(self):
+        """🔄 재스캔/연결 버튼 — device list 강제 갱신 후 확인."""
+        self._refresh_inputs_devices()
         try:
             from inputs import devices
             pads = list(getattr(devices, 'gamepads', []))
@@ -944,7 +973,10 @@ class RobotJoystickMonitorUI(QWidget):
                     if connected_prev:
                         connected_prev = False
                         self.joy_connection_signal.emit(False)
-                    time.sleep(0.5)
+                    # 재연결 자동 인식 — device list 강제 갱신 후 다음 try 에서 재시도.
+                    # USB 핫플러그 시 device 경로가 바뀌어도 다시 잡힘.
+                    self._refresh_inputs_devices()
+                    time.sleep(1.0)   # 너무 자주 재스캔하지 않게 1초 간격
 
         threading.Thread(target=_read, daemon=True).start()
 

@@ -21,3 +21,11 @@ __pycache__/
 # 사용자 백업 zip / 오피스 lock 파일
 *.zip
 .~lock.*#
+
+# Buildozer / APK 빌드 산출물 (크고 재생성 가능)
+**/.buildozer/
+**/bin/*.apk
+**/bin/*.aab
+
+# 사용자 개인 음성 임베딩 (resemblyzer speaker verification)
+**/voice_profile.npy

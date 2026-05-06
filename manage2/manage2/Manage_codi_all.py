@@ -30,7 +30,7 @@ import DR_init
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QPushButton, QLabel, QLineEdit, QComboBox, QGroupBox, QGridLayout,
+    QPushButton, QLabel, QLineEdit, QGroupBox, QGridLayout,
     QScrollArea,
 )
 from PySide6.QtCore import Qt, QTimer, Signal, Slot
@@ -133,34 +133,9 @@ class CodiAllUI(QWidget):
 
         # 정보/버튼 바
         bar = QHBoxLayout()
-        self.info_lbl = QLabel("기본 속도:60  ·  vel 우선  ·  MOVEJ 진단:")
+        self.info_lbl = QLabel("기본 속도:60  ·  vel 우선")
         self.info_lbl.setStyleSheet("color: #555; font-size: 12px; padding: 4px;")
         bar.addWidget(self.info_lbl)
-
-        # 🔍 MOVEJ 진단용 swap 모드 — j 값 변형 후 movej 호출
-        self.swap_mode = QComboBox()
-        self.swap_mode.addItems(["none", "j3↔j4", "j2↔j3", "all_neg", "j3_neg"])
-        self.swap_mode.setToolTip(
-            "MOVEJ 가 엉뚱한 위치로 갈 때 사용 — 어느 변환이 정확한지 확인.\n"
-            "  none    : DB 값 그대로\n"
-            "  j3↔j4   : 인덱스 2↔3 swap\n"
-            "  j2↔j3   : 인덱스 1↔2 swap\n"
-            "  all_neg : 모든 값 부호 반전\n"
-            "  j3_neg  : J3 만 부호 반전")
-        self.swap_mode.setStyleSheet(
-            "QComboBox { background: #FCF3CF; padding: 3px 6px; font-weight: bold; }")
-        bar.addWidget(self.swap_mode)
-
-        # 📷 현재 자세 캡처 — get_current_posj() vs DB 비교
-        self.btn_capture = QPushButton("📷 현재 posj 캡처")
-        self.btn_capture.setFixedHeight(28)
-        self.btn_capture.setToolTip(
-            "DSR_ROBOT2.get_current_posj() 를 호출해 콘솔/상태바에 출력.\n"
-            "DB 의 j1~j6 값과 비교하면 어느 관절이 어긋나는지 확인 가능.")
-        self.btn_capture.setStyleSheet(
-            "QPushButton { background: #D6EAF8; font-weight: bold; }")
-        self.btn_capture.clicked.connect(self._capture_current_posj)
-        bar.addWidget(self.btn_capture)
 
         bar.addStretch(1)
 
@@ -331,33 +306,6 @@ class CodiAllUI(QWidget):
             self.btn_save_all.setEnabled(False)
         self._reload()
 
-    def _capture_current_posj(self):
-        """📷 버튼: DSR2 의 get_current_posj() 호출해서 콘솔/상태바에 출력.
-        Manage_save 가 화면에 보여주는 j1~j6 (Firebase 경유) 와 비교하면
-        어느 관절이 어긋나는지 객관적으로 확인 가능."""
-        def _run():
-            try:
-                from DSR_ROBOT2 import get_current_posj
-                pos = get_current_posj()
-                # pos 는 (list, sol_space) 또는 list 형태일 수 있음
-                joints = None
-                if isinstance(pos, (list, tuple)):
-                    if len(pos) >= 6 and isinstance(pos[0], (int, float)):
-                        joints = list(pos[:6])
-                    elif len(pos) >= 1 and isinstance(pos[0], (list, tuple)):
-                        joints = list(pos[0][:6])
-                if joints is None:
-                    self._set_status(f"❌ posj 캡처 실패: 응답 형식 이상 ({pos!r})")
-                    return
-                joints = [round(float(v), 2) for v in joints]
-                msg = (f"📷 현재 posj  =  J1={joints[0]}  J2={joints[1]}  "
-                       f"J3={joints[2]}  J4={joints[3]}  J5={joints[4]}  J6={joints[5]}")
-                print(msg)
-                self._set_status(msg)
-            except Exception as e:
-                self._set_status(f"❌ posj 캡처 실패: {e}")
-        threading.Thread(target=_run, daemon=True).start()
-
     @staticmethod
     def _normalize_steps(steps_raw):
         """Firebase 자동 변환 보정.
@@ -389,7 +337,7 @@ class CodiAllUI(QWidget):
                         print(f"⚠ {p_key} 로드 실패: {e}")
                         raw = None
                     root_data[p_key] = self._normalize_steps(raw)
-                    print(f"📥 {p_key}: {len(root_data[p_key])} steps")
+                    # 디버그 print 제거 — 40공정 × 자동갱신 마다 너무 많은 로그 발생
             except Exception as e:
                 self._set_status(f"❌ DB 로드 실패 (factory_operations): {e}")
                 return
@@ -795,41 +743,11 @@ class CodiAllUI(QWidget):
         return v, v   # vel, acc 동일
 
     def _on_movej_clicked(self, p_key, idx):
-        """팝업 없이 즉시 실행. 현재 입력 박스의 값을 사용 (편집 중인 값도 그대로 반영).
-
-        🔍 진단 모드 — UI 의 \"swap 모드\" 콤보박스 선택에 따라 j 값을 변형 후 movej:
-            • none      — 그대로 사용 (DB 값 = posj 인자)
-            • j3↔j4     — 인덱스 2↔3 swap
-            • j2↔j3     — 인덱스 1↔2 swap
-            • all_neg   — 모든 값에 -1 곱 (부호 반전 테스트)
-            • j3_neg    — J3 만 부호 반전
-        사용자가 어느 모드에서 정확히 동작하는지 확인 → 진짜 원인 파악.
-        """
+        """팝업 없이 즉시 실행. 현재 입력 박스의 값을 사용 (편집 중인 값도 그대로 반영)."""
         step = self._read_row(p_key, idx)
         joints = [self._to_float(step.get(j)) for j in ("j1", "j2", "j3", "j4", "j5", "j6")]
-
-        # ── 진단용 변형 적용 ──
-        mode = self.swap_mode.currentText() if hasattr(self, 'swap_mode') else "none"
-        joints_orig = list(joints)
-        if mode == "j3↔j4":
-            joints[2], joints[3] = joints[3], joints[2]
-        elif mode == "j2↔j3":
-            joints[1], joints[2] = joints[2], joints[1]
-        elif mode == "all_neg":
-            joints = [-v for v in joints]
-        elif mode == "j3_neg":
-            joints[2] = -joints[2]
-
         vel, acc = self._resolve_speed(step)
-
-        # ── 콘솔 + 상태바 진단 로그 ──
-        msg = (f"▶ MOVEJ {p_key}/{idx}  swap={mode}\n"
-               f"  DB 원본       : {joints_orig}\n"
-               f"  movej 에 전달  : {joints}\n"
-               f"  vel={vel}  acc={acc}")
-        print(msg)
-        self._set_status(f"▶ MOVEJ {p_key}/{idx}  swap={mode}  → {joints}")
-
+        self._set_status(f"▶ MOVEJ {p_key}/{idx}  joints={joints}  vel={vel}")
         threading.Thread(
             target=self._do_movej, args=(p_key, idx, joints, vel, acc), daemon=True
         ).start()

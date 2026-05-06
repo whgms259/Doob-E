@@ -179,10 +179,9 @@ class DessertRobotUI(QWidget):
         layout  = QVBoxLayout(content)
         main_layout.addWidget(scroll)
 
-        # 1. 주문 정보 (제거된 버튼들의 더미는 _NoOpBtn 으로 — 다른 메서드들이 계속 호출 가능)
-        # 사용자 요청으로 다음 8개 버튼 UI 제거됨:
-        #   새 주문 생성 / 수동·자동 전환 / 가상모드 / 자동 공정 시작 /
-        #   전체 공정 강제 중단 / 비상 정지 / 로봇 에러 리셋 / 리셋·현재공정 재시작
+        # 사용자 요청으로 1. 주문 정보 그룹 + 8개 버튼 UI 모두 제거됨.
+        # 다른 메서드가 self.btn_*, self.label_order_id 를 계속 호출하므로 _NoOpBtn 더미로 유지
+        # (setText/setEnabled/setStyleSheet 등 모든 호출을 무시 → AttributeError 방지)
         self.btn_new_order      = _NoOpBtn()
         self.btn_mode_toggle    = _NoOpBtn()
         self.btn_virtual_toggle = _NoOpBtn()
@@ -191,17 +190,7 @@ class DessertRobotUI(QWidget):
         self.btn_emg            = _NoOpBtn()
         self.btn_error_reset    = _NoOpBtn()
         self.btn_reset          = _NoOpBtn()
-
-        ctrl_group  = QGroupBox("1. 주문 정보")
-        ctrl_layout = QVBoxLayout()
-        self.label_order_id = QLabel("대기 중...")
-        self.label_order_id.setAlignment(Qt.AlignCenter)
-        self.label_order_id.setStyleSheet(
-            "padding: 8px; font-size: 12px; color: #555;"
-            " background: #F4F6F7; border-radius: 4px;")
-        ctrl_layout.addWidget(self.label_order_id)
-        ctrl_group.setLayout(ctrl_layout)
-        layout.addWidget(ctrl_group)
+        self.label_order_id     = _NoOpBtn()
 
         # 1-B. DB 좌표 백업 / 복원 (Excel)
         backup_group  = QGroupBox("1-B. DB 좌표 백업 · 복원 (Excel)")
@@ -244,102 +233,23 @@ class DessertRobotUI(QWidget):
         backup_group.setLayout(backup_lay)
         layout.addWidget(backup_group)
 
-        # 2. 공정 횟수 / 공정 순서 설정
-        config_group  = QGroupBox("2. 공정 횟수 · 공정 순서 설정 (DB 저장)")
-        config_layout = QVBoxLayout()
-
-        count_row = QHBoxLayout()
-        count_row.addWidget(QLabel("공정 횟수 (전체 순서 반복):"))
+        # 2. 공정 횟수·순서 설정 그룹 — 사용자 요청으로 UI 제거됨.
+        # 다른 메서드(_save_order_config, _refresh_start_pos_info, _seq_*, load_all_configs)가
+        # spin/list 위젯의 value()/count()/clear() 등을 호출하므로 부모 없는 인스턴스로 유지.
+        # 화면에 추가하지 않으면 표시되지 않음.
         self.spin_process_count = QSpinBox()
         self.spin_process_count.setRange(1, 100)
         self.spin_process_count.setValue(1)
-        self.spin_process_count.setFixedHeight(32)
-        count_row.addWidget(self.spin_process_count)
-        count_row.addStretch()
-        save_btn = QPushButton("💾 횟수 / 순서 / 시작위치 DB 저장")
-        save_btn.setFixedHeight(32)
-        save_btn.setStyleSheet(
-            "background-color: #2E86C1; color: white; font-weight: bold;")
-        save_btn.clicked.connect(self._save_order_config)
-        count_row.addWidget(save_btn)
-        config_layout.addLayout(count_row)
-
-        start_row = QHBoxLayout()
-        start_row.addWidget(QLabel("자동 시작 위치:"))
         self.spin_start_pos = QSpinBox()
         self.spin_start_pos.setRange(1, 9999)
         self.spin_start_pos.setValue(1)
-        self.spin_start_pos.setFixedHeight(32)
-        self.spin_start_pos.valueChanged.connect(self._refresh_start_pos_info)
-        start_row.addWidget(self.spin_start_pos)
-        start_row.addSpacing(20)
-        start_row.addWidget(QLabel("자동 끝 위치 (0 = plan 마지막까지):"))
         self.spin_end_pos = QSpinBox()
-        self.spin_end_pos.setRange(0, 9999)   # 0 = 끝까지 (기본)
+        self.spin_end_pos.setRange(0, 9999)
         self.spin_end_pos.setValue(0)
-        self.spin_end_pos.setFixedHeight(32)
-        self.spin_end_pos.valueChanged.connect(self._refresh_start_pos_info)
-        start_row.addWidget(self.spin_end_pos)
-        start_row.addStretch()
-        self.start_pos_info = QLabel("")
-        self.start_pos_info.setStyleSheet("color: #555; font-size: 11px;")
-        start_row.addWidget(self.start_pos_info)
-        config_layout.addLayout(start_row)
-
-        self.spin_process_count.valueChanged.connect(self._refresh_start_pos_info)
-
-        seq_row = QHBoxLayout()
-        self.seq_list = QListWidget()
-        self.seq_list.setFixedHeight(170)
-        self.seq_list.setStyleSheet("font-size: 13px;")
-        # 리스트 항목 선택 시 해당 공정번호를 spin 에 반영 → 수정 편의성
-        self.seq_list.currentRowChanged.connect(self._on_seq_selection_changed)
-        seq_row.addWidget(self.seq_list, stretch=3)
-
-        edit_col = QVBoxLayout()
-        num_row = QHBoxLayout()
-        num_row.addWidget(QLabel("공정 번호:"))
         self.spin_seq_num = QSpinBox()
         self.spin_seq_num.setRange(1, 25)
-        self.spin_seq_num.setFixedHeight(30)
-        num_row.addWidget(self.spin_seq_num)
-        edit_col.addLayout(num_row)
-
-        btn_add = QPushButton("➕ 추가")
-        btn_add.setStyleSheet(
-            "background-color: #27AE60; color: white; font-weight: bold;")
-        btn_add.clicked.connect(self._seq_add)
-        edit_col.addWidget(btn_add)
-
-        btn_edit = QPushButton("✏️ 선택 공정번호 수정")
-        btn_edit.setStyleSheet(
-            "background-color: #2E86C1; color: white; font-weight: bold;")
-        btn_edit.clicked.connect(self._seq_edit_selected)
-        edit_col.addWidget(btn_edit)
-
-        btn_up = QPushButton("⬆ 위로")
-        btn_up.clicked.connect(lambda: self._seq_move(-1))
-        edit_col.addWidget(btn_up)
-
-        btn_down = QPushButton("⬇ 아래로")
-        btn_down.clicked.connect(lambda: self._seq_move(+1))
-        edit_col.addWidget(btn_down)
-
-        btn_del = QPushButton("🗑 선택 삭제")
-        btn_del.setStyleSheet("background-color: #E67E22; color: white;")
-        btn_del.clicked.connect(self._seq_del_selected)
-        edit_col.addWidget(btn_del)
-
-        btn_clear = QPushButton("전체 삭제")
-        btn_clear.setStyleSheet("background-color: #C0392B; color: white;")
-        btn_clear.clicked.connect(self._seq_clear)
-        edit_col.addWidget(btn_clear)
-        edit_col.addStretch()
-        seq_row.addLayout(edit_col, stretch=1)
-        config_layout.addLayout(seq_row)
-
-        config_group.setLayout(config_layout)
-        layout.addWidget(config_group)
+        self.seq_list = QListWidget()
+        self.start_pos_info = QLabel()
 
         # 3. 개별 공정 상태
         process_group  = QGroupBox(
@@ -983,6 +893,56 @@ class DessertRobotUI(QWidget):
 
                 wb = Workbook(); wb.remove(wb.active)
                 ops_ref = self.root_ref            # factory_operations 참조
+
+                # ── META 시트 — 공정별 이름 + max_step 기록 ────────────────────
+                # 공정 이름: order_config/process_names (list, 0-indexed)
+                # max_step:  teaching_config/{prosess_key}/max_step
+                try:
+                    cfg_raw = db.reference('order_config').get() or {}
+                    names_list = cfg_raw.get('process_names') if isinstance(cfg_raw, dict) else None
+                    if not isinstance(names_list, list):
+                        names_list = []
+                except Exception:
+                    names_list = []
+                try:
+                    tc_raw = db.reference('teaching_config').get() or {}
+                    if not isinstance(tc_raw, dict):
+                        tc_raw = {}
+                except Exception:
+                    tc_raw = {}
+
+                meta_ws = wb.create_sheet(title='META')
+                meta_headers = ['prosess_key', 'name (공정 이름)', 'max_step']
+                for c_off, h in enumerate(meta_headers, 1):
+                    cell = meta_ws.cell(row=1, column=c_off, value=h)
+                    cell.font = hdr_font; cell.fill = hdr_fill
+                    cell.alignment = center; cell.border = border
+                for n in range(1, 41):
+                    p_key_meta = f'prosess{n}'
+                    name_val = ''
+                    if 0 <= n - 1 < len(names_list):
+                        v = names_list[n - 1]
+                        if v is not None:
+                            name_val = str(v)
+                    max_step_val = ''
+                    info = tc_raw.get(p_key_meta) if isinstance(tc_raw, dict) else None
+                    if isinstance(info, dict) and 'max_step' in info:
+                        try:
+                            max_step_val = int(info['max_step'])
+                        except Exception:
+                            max_step_val = str(info['max_step'])
+                    meta_ws.cell(row=n + 1, column=1, value=p_key_meta).border = border
+                    meta_ws.cell(row=n + 1, column=2, value=name_val).border = border
+                    meta_ws.cell(row=n + 1, column=3, value=max_step_val).border = border
+                    if n % 2 == 0:
+                        for c_off in range(1, 4):
+                            meta_ws.cell(row=n + 1, column=c_off).fill = PatternFill(
+                                "solid", fgColor=LIGHT)
+                meta_ws.column_dimensions['A'].width = 15
+                meta_ws.column_dimensions['B'].width = 30
+                meta_ws.column_dimensions['C'].width = 12
+                meta_ws.freeze_panes = 'A2'
+
                 total_steps = 0
                 non_empty = 0
                 for n in range(1, 41):
@@ -1101,6 +1061,49 @@ class DessertRobotUI(QWidget):
                     'step': '_step', 'STEP': '_step',
                 }
 
+                # ── META 시트 복원 — order_config/process_names + teaching_config/{p}/max_step ──
+                meta_names_updated = 0
+                meta_max_updated = 0
+                if 'META' in wb.sheetnames:
+                    meta_ws = wb['META']
+                    # 헤더: prosess_key | name | max_step
+                    names_arr = [None] * 40
+                    max_step_map = {}
+                    for r in range(2, meta_ws.max_row + 1):
+                        p_key_v = meta_ws.cell(row=r, column=1).value
+                        name_v   = meta_ws.cell(row=r, column=2).value
+                        max_v    = meta_ws.cell(row=r, column=3).value
+                        if not p_key_v or not str(p_key_v).startswith('prosess'):
+                            continue
+                        try:
+                            n_idx = int(str(p_key_v).replace('prosess', '')) - 1
+                        except ValueError:
+                            continue
+                        if not (0 <= n_idx < 40):
+                            continue
+                        if name_v is not None and str(name_v).strip() != '':
+                            names_arr[n_idx] = str(name_v).strip()
+                            meta_names_updated += 1
+                        if max_v is not None and str(max_v).strip() != '':
+                            try:
+                                max_step_map[f'prosess{n_idx + 1}'] = int(max_v)
+                                meta_max_updated += 1
+                            except (ValueError, TypeError):
+                                pass
+                    # process_names 는 list 로 한꺼번에 set (None 자리 빈 문자열로)
+                    if any(n is not None for n in names_arr):
+                        names_to_write = [n if n is not None else '' for n in names_arr]
+                        try:
+                            db.reference('order_config').update({'process_names': names_to_write})
+                        except Exception as e:
+                            print(f"❌ process_names 복원 실패: {e}")
+                    # max_step 은 공정별로 update
+                    for p_key_m, max_v in max_step_map.items():
+                        try:
+                            db.reference(f'teaching_config/{p_key_m}').update({'max_step': max_v})
+                        except Exception as e:
+                            print(f"❌ {p_key_m}/max_step 복원 실패: {e}")
+
                 ok_sheets = 0
                 fail_sheets = 0
                 total_rows = 0
@@ -1158,8 +1161,11 @@ class DessertRobotUI(QWidget):
                         print(f"❌ {sheet_name} 복원 실패: {e}")
 
                 ts = datetime.now().strftime("%H:%M:%S")
+                meta_part = ""
+                if meta_names_updated or meta_max_updated:
+                    meta_part = f"  ·  META: 이름 {meta_names_updated}/40, max_step {meta_max_updated}/40"
                 msg = (f"✅ {ts} 복원 완료 ← {os.path.basename(path)}  "
-                       f"({ok_sheets}공정, {total_rows}행)")
+                       f"({ok_sheets}공정, {total_rows}행){meta_part}")
                 if fail_sheets:
                     msg += f"  ⚠ 실패 시트 {fail_sheets}개"
                 QMetaObject.invokeMethod(self.lbl_backup_status, "setText",

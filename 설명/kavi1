@@ -1,0 +1,87 @@
+
+
+
+
+
+pip install --user Cython==0.29.33
+
+cd ~/doobE/src/KIVY1
+
+buildozer init
+
+# 폰이 연결된 경우 (빌드 + 설치 + 실행까지 한 번에)
+buildozer -v android debug deploy run
+
+# 파일(APK)만 만들 경우
+buildozer -v android debug
+----------------------------------------------------------------------------------
+
+
+#연결기기 확인 명령어
+adb devices   
+
+-----------------------------------------------------------------------------
+cd ~/doobE/src/KIVY1
+
+# 1) 깨끗하게 재빌드 (의존성 추가됐으니 캐시 무효화)
+buildozer android clean
+
+# 2) APK 다시 빌드
+buildozer -v android debug
+
+# 3) 폰에 재설치 (USB 연결 + 디버깅 ON)
+adb uninstall doobe.bingsu.m0609_jog 2>/dev/null   # 이전 버전 제거 (선택)
+adb install bin/m0609_jog-0.1.0-arm64-v8a-debug.apk
+
+
+adb install -r bin/m0609_jog-0.1.0-arm64-v8a_armeabi-v7a-debug.apk
+
+# 4) ★ 핵심 ★ — 로그 확인하면서 실행
+adb logcat -c
+adb logcat | grep -iE "python|kivy|m0609|fatal|crash"
+# (이 상태에서 폰 앱 실행)
+
+
+~/doobE/src/KIVY1 apk파일 생성시 doobe_jog.apk 파일로 이름을 바꿔줘.
+안드로이드폰에 설치시 아이콘은 골룸이미지로 만들어줘.
+폰에서 실행시 ~/doobE/src/manage2/manage2/Manage_KIVY.py 파일 ui 실행해도
+폰?명령대기라고 뜨고 연결이 안돼. 확인해줘.
+src/설명 안에 Manage_KIVY2.ppt 파일로 설명해줘.
+
+cd ~/doobE/src/KIVY1
+
+# (선택) 진짜 골룸 이미지로 교체
+cp ~/다운로드/gollum.png icon.png
+
+convert gollum.jpg gollum.png
+
+# 캐시 청소 + 빌드 + rename
+buildozer android clean
+./build_apk.sh
+
+# 폰 설치
+adb install -r bin/doobe_jog.apk
+
+
+툴 잡고 정위치에 놓기 제어 프로그램 하기.
+
+욜로8 obb확정
+1-3 툴
+2 llm 익스클루드 
+
+일정 비용(인건비 ,하드웨어) 
+
+예외상황 해결방안
+
+
+~/doobE/src/manage2/manage2/Manage_KIVY.py
+ui에
+폰 실행시 폰 연결이 안되는데?
+
+폰어플 한글이 깨져.확인해줘.
+그리고 어플에서 버튼을 누르면 ui 안에 좌표가 안변해.
+확인해줘.
+
+cd ~/doobE/src/manage2/manage2
+# 캐시 정리는 이미 완료
+python3 Manage_view.py

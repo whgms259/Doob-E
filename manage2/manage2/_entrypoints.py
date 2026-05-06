@@ -36,6 +36,8 @@ def controll():       _run('Manage_rename.py')   # 호환용 — Manage_controll
 def rename():         _run('Manage_rename.py')
 def renamed2():       _run('Manage_renamed2.py')
 def jog():            _run('Manage_jog.py')
+def jog_stt():        _run('Manage_jog_stt.py')
+def jog_kivy():       _run('Manage_jog_KIVY.py')
 def save():           _run('Manage_save.py')
 def threed():         _run('Manage_3dview.py')
 def order():          _run('Manage_order.py')

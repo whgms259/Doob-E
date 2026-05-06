@@ -216,3 +216,133 @@ movel명령 process4~25 에 step1~(step_max까지) 좌표 이동
 첫번째 step1 좌표만 실행하고
 두번째 step2 좌표만 실행하는 형태로 바꿔줘.
 
+
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+python3 ~/doobE/src/manage2/manage2/Manage_view.py
+
+cd ~/doobE/src/manage2/manage2
+
+python3 Manage_view.py
+python3 codi_code1.py
+
+Manage_rename.py 에서 
+1.주문정보 관련 없애줘.
+db 엑셀백업 버튼 누를시 파일에 공정별 이름 리스트 추가하고
+공정별 step max값도 추가해줘.
+엑셀에서 db복원 버튼 누를시에는 위에 내용 적용해줘.
+좌표뷰어 movej 진단 내용 없애줘.
+
+Manage_rename.py 에서 
+2 공정 횟수 공정순서 설정 내용 제거해줘.
+
+조이스틱 재연결시 연결이 안돼. 확인해줘.
+
+
+src/stt 폴더 안에 내용 참고하여
+manage2 폴더 안에 Manage_jog_stt.py 파일을 만드는데
+stt모드 on 버튼 실행시 
+"포즈 1 다시 1" 말하면 공정1 에 step1 위치로 이동해줘.
+"포즈 1 다시 2" 말하면 공정1 에 step2 위치로 이동해줘.
+"포즈 2 다시 1" 말하면 공정2 에 step1 위치로 이동해줘.
+이런 식으로 이동해줘.
+Manage_view.py ui에서 조그 다음으로 ui 추가해줘.
+
+
+src/설명 폴더 안에 src/vision_duck/vision_duck/yolo_train.py
+내용 분석해서 yolo_train1.ppt 파일로 만들어줘.
+
+# 1. stt 폴더로 이동
+cd ~/doobE/src/stt/stt
+
+# 2. .env 파일 생성 (sk-... 부분에 본인 키)
+echo "OPENAI_API_KEY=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" > .env
+
+# 3. 권한 (옵션 — 본인만 읽기)
+chmod 600 .env
+
+manage2 폴더 안에 Manage_jog_stt.py 파일에
+"포즈" 시작말이 아니면 무시해.
+"멈춰"란 말 하면 로봇 움직임 일시정지해줘.
+그리고 설명 폴더 안에 Manage_jog_stt.ppt 파일로 설명을 해줘.
+
+Manage_jog_stt.py 파일 stt모드 on시
+계속 듣고 있고 인식내용은 
+포즈로 시작하는 말만 인식하고 무브 말이 나오면 이동해.
+스톱,멈춰 말이 나오면 동작이 정지돼.
+내 목소리만 인식해서 감지하는 프로그램 추가해줘.
+포즈로 시작하는 내 목소리를 인식해서 
+내 목소리만 감지해줘.
+"포즈 원 포인트 원 무브" 공정1 에 step1 위치로 이동해줘란 뜻이고
+"포즈 원 포인트 투 무브" 공정1 에 step2 위치로 이동해줘란 뜻이고
+"포즈 투 포인트 원 무브" 공정2 에 step1 위치로 이동해줘란 뜻이야.
+
+Manage_jog_stt.py 파일 stt모드 on시
+파싱중 stop,멈춰 말 나오면 파싱 동작 멈춰주고
+파싱 리셋해줘.
+
+Manage_jog_stt.py 파일 stt모드 on시
+"포즈 원 앤 원" 공정1 에 step1 위치로 이동해줘란 뜻이고
+"포즈 원 앤 투" 공정1 에 step2 위치로 이동해줘란 뜻이고
+"포즈 투 앤 원" 공정2 에 step1 위치로 이동해줘란 뜻이야.
+"멈춰","스톱" 명령시 즉시 멈춰줘.
+
+Manage_jog_stt.py 파일 stt모드 on시
+"원 앤 원" 공정1 에 step1 위치로 이동해줘란 뜻이고
+"원 앤 투" 공정1 에 step2 위치로 이동해줘란 뜻이고
+"투 앤 원" 공정2 에 step1 위치로 이동해줘란 뜻이야.
+"멈춰","스톱" 명령시 즉시 멈춰줘.
+
+Manage_jog_stt.py 파일 stt모드 on시
+"오픈" 말하면 그리퍼 열고
+"클로즈" 말하면 그리퍼 닫아줘.
+설명 폴더 안에 Manage_jog_stt2_변경사항.ppt 파일에 변경된 내용
+추가해줘.
+
+Manage_jog_stt.py 파일 stt모드 on시
+영문 숫자만 인식하고
+명령어가 인식되면 바로 파싱 결과가 바뀌어
+업데이트 해줘.
+설명 폴더 안에 Manage_jog_stt3_변경사항.ppt 파일에 변경된 내용
+추가해줘.
+
+src/KIVY1 폴더 안에 안드로이드폰 로봇 조그 어플 만들어줘.
+src/manage2/manage2/config 폴더 안에 firebase 사용자 json 파일을
+이용해서 
+src/manage2/manage2 폴더 안에 Manage_jog_KIVY.py 파일을 만들어
+로봇을 어플로 조정할 수 있게 연결해줘.
+그리고 src/manage2/manage2/설명 폴더 안에 어플을 안드로이드 폰에 
+설치까지 하는 방법 Manage_jog_KIVY1.ppt 파일로 만들어줘.
+
+src/manage2/manage2 폴더 안에 Manage_jog_KIVY.py 파일 모니터링 할 수 
+있는 ui 추가하고 Manage_view.py ui에서 마지막으로 ui 추가해줘.
+
+
+
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+python3 ~/doobE/src/manage2/manage2/Manage_view.py
+
+cd ~/doobE/src/manage2/manage2
+
+
+cd ~/doobE/src/KIVY1
+buildozer android clean    # ★ 의존성 변경(ttf 추가)이라 caches 청소 권장
+./build_apk.sh             # → bin/doobe_jog.apk (NanumGothic.ttf + Korean 폰트 등록 + 라벨 분리 포함)
+adb install -r bin/doobe_jog.apk
+
+Manage_jog_KIVY.py ui에서 폰이 연결되었다고는 뜨는데
+움직임이 전혀 없어 변하지가 않아
+폰에서 전송 되었다고 메시지가 뜨는데
+아무동작도 안돼
+
+연결성공했어.
+~/doobE/src/KIVY1 어플 프리셋기능 확장해줘.
+프리셋기능에서 공정선택 step별로 누를 수 있게 해줘
+1공정은 38개정도 버튼이 만들어질거야. 위치 조정후
+step별 저장 가능하게 해줘.
+xy축은 xy좌상단 좌표, xy우하단 좌표 설정시
+사각 터치판이 만들어져 있고 터치로 드레그하면 
+그 위치로 움직일 수 있도록 해줘.
+
+grep -n "self.refs\|'fac'\|factory_operations" /home/han3/doobE/src/manage2/manage2/Manage_jog_KIVY.py | head -20

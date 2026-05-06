@@ -47,6 +47,8 @@ setup(
             'manage_renamed2  = manage2._entrypoints:renamed2',
             'manage_controll  = manage2._entrypoints:controll',   # 호환 alias (Manage_rename 으로 매핑)
             'manage_jog       = manage2._entrypoints:jog',
+            'manage_jog_stt   = manage2._entrypoints:jog_stt',
+            'manage_jog_kivy  = manage2._entrypoints:jog_kivy',
             'manage_save      = manage2._entrypoints:save',
             'manage_3dview    = manage2._entrypoints:threed',
             'manage_order     = manage2._entrypoints:order',

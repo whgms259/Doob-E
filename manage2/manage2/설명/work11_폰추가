@@ -1,0 +1,57 @@
+
+
+src/KIVY1 폴더 안에 안드로이드폰 로봇 조그 어플 만들어줘.
+src/manage2/manage2/config 폴더 안에 firebase 사용자 json 파일을
+이용해서 
+src/manage2/manage2 폴더 안에 Manage_jog_KIVY.py 파일을 만들어
+로봇을 어플로 조정할 수 있게 연결해줘.
+그리고 src/manage2/manage2/설명 폴더 안에 어플을 안드로이드 폰에 
+설치까지 하는 방법 Manage_jog_KIVY1.ppt 파일로 만들어줘.
+
+src/manage2/manage2 폴더 안에 Manage_jog_KIVY.py 파일 모니터링 할 수 
+있는 ui 추가하고 Manage_view.py ui에서 마지막으로 ui 추가해줘.
+
+
+
+ros2 launch dsr_bringup2 dsr_bringup2_rviz.launch.py mode:=real host:=192.168.1.100 port:=12345 model:=m0609
+
+python3 ~/doobE/src/manage2/manage2/Manage_view.py
+
+cd ~/doobE/src/manage2/manage2
+
+
+cd ~/doobE/src/KIVY1
+buildozer android clean    # ★ 의존성 변경(ttf 추가)이라 caches 청소 권장
+./build_apk.sh             # → bin/doobe_jog.apk (NanumGothic.ttf + Korean 폰트 등록 + 라벨 분리 포함)
+adb install -r bin/doobe_jog.apk
+
+Manage_jog_KIVY.py ui에서 폰이 연결되었다고는 뜨는데
+움직임이 전혀 없어 변하지가 않아
+폰에서 전송 되었다고 메시지가 뜨는데
+아무동작도 안돼
+
+연결성공했어.
+~/doobE/src/KIVY1 어플 프리셋기능 확장해줘.
+프리셋기능에서 공정선택 step별로 누를 수 있게 해줘
+1공정은 38개정도 버튼이 만들어질거야. 위치 조정후
+step별 저장 가능하게 해줘.
+xy축은 xy좌상단 좌표, xy우하단 좌표 설정시
+사각 터치판이 만들어져 있고 터치로 드레그하면 
+그 위치로 움직일 수 있도록 해줘.
+
+grep -n "self.refs\|'fac'\|factory_operations" /home/han3/doobE/src/manage2/manage2/Manage_jog_KIVY.py | head -20
+
+
+cd ~/doobE/src/KIVY1
+buildozer android clean    # ★ 의존성 변경(ttf 추가)이라 caches 청소 권장
+./build_apk.sh             # → bin/doobe_jog.apk (NanumGothic.ttf + Korean 폰트 등록 + 라벨 분리 포함)
+adb install -r bin/doobe_jog.apk
+
+터치판 그리드를 그려서 xy 위치값이 표기해줘.
+z값은 상하 스크롤로 바꿔줘.
+하단에 그리퍼 열림 닫힘 버튼 만들어줘
+
+c값은 좌우 스크롤로 추가해줘.
+
+240 220
+525 63
