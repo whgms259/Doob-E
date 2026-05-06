@@ -524,6 +524,23 @@ body.admin-mode #status {
     height: 8px;
 }
 
+.status-pill.status-ok {
+    border-color: rgba(138, 255, 182, 0.45);
+}
+
+.status-pill.status-ok strong {
+    color: #8affb6;
+}
+
+.status-pill.status-bad {
+    border-color: rgba(255, 102, 102, 0.55);
+    background: rgba(64, 24, 24, 0.7);
+}
+
+.status-pill.status-bad strong {
+    color: #ff8080;
+}
+
 .admin-hover-pill {
     position: relative;
     min-width: 168px;
@@ -693,6 +710,20 @@ body.admin-mode #status {
     display: block;
     margin-bottom: 3px;
     font-size: 13px;
+}
+
+.camera-empty-overlay {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    padding: 10px 18px;
+    background: rgba(17, 24, 31, 0.78);
+    border: 1px dashed rgba(255, 255, 255, 0.32);
+    color: rgba(255, 255, 255, 0.78);
+    font-size: 13px;
+    letter-spacing: 0.04em;
+    pointer-events: none;
 }
 
 .camera-footer {
