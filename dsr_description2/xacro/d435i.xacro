@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<!-- v1.17 | 2026.05.04 | depth_camera 센서 추가 -->
+<!-- v1.19 | 2026.05.06 16:57 | optical X/Y sign 보정 (Z축 180° 추가 회전) — bbox 픽셀과 world 좌표 정합 -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
   <!--
@@ -59,11 +59,18 @@
     </joint>
     <link name="d435i_color_frame"/>
 
-    <!-- ROS optical frame convention: Z forward, X right, Y down -->
+    <!-- ROS optical frame convention: Z forward, X right, Y down.
+         d435i_link이 link_6에 rx=-π/2로 mount되고, gz 카메라 sensor pose는 rz=-π/2
+         (sensor body frame이 d435i_link에서 -π/2 yaw 회전).
+         실제 sensor body의 ROS optical 변환은 R_z(π)·R_x(-π/2):
+           - optical Z = world -Z (look direction, down) ✓
+           - optical X = world +X (right of image) ✓
+           - optical Y = world -Y (down of image) ✓
+         이전 rpy=(π/2,0,0)는 Z만 맞았고 X/Y가 180° 뒤집혀 base 좌표 잘못 계산됨. -->
     <joint name="d435i_color_optical_joint" type="fixed">
       <parent link="d435i_color_frame"/>
       <child link="d435i_color_optical_frame"/>
-      <origin xyz="0 0 0" rpy="-1.5707963 0 -1.5707963"/>
+      <origin xyz="0 0 0" rpy="-1.5707963 0 3.14159265"/>
     </joint>
     <link name="d435i_color_optical_frame"/>
 
@@ -89,8 +96,8 @@
             <format>R8G8B8</format>
           </image>
           <clip>
-            <near>0.3</near>
-            <far>10.0</far>
+            <near>0.17</near>
+            <far>3.0</far>
           </clip>
           <noise>
             <type>gaussian</type>
@@ -116,8 +123,8 @@
             <format>R_FLOAT32</format>
           </image>
           <clip>
-            <near>0.3</near>
-            <far>10.0</far>
+            <near>0.17</near>
+            <far>3.0</far>
           </clip>
           <noise>
             <type>gaussian</type>
