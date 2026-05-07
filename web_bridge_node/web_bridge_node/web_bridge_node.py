@@ -68,7 +68,10 @@ PORT = int(os.environ.get("ROBOT_WEB_PORT", "8000"))
 COLOR_IMAGE_TOPIC = os.environ.get("ROBOT_COLOR_TOPIC", "/camera/camera/color/image_raw")
 DEPTH_IMAGE_TOPIC = os.environ.get("ROBOT_DEPTH_TOPIC", "/camera/camera/aligned_depth_to_color/image_raw")
 CAMERA_INFO_TOPIC = os.environ.get("ROBOT_CAMERA_INFO_TOPIC", "/camera/camera/color/camera_info")
-ROBOT_HEARTBEAT_TOPIC = os.environ.get("ROBOT_HEARTBEAT_TOPIC", "/joint_states")
+# Doosan dsr_bringup2가 namespace=ROBOT_ID(default 'dsr01')로 joint_states publish하므로
+# default를 namespace-match 형태로. ROBOT_HEARTBEAT_TOPIC env로 override 가능.
+_ROBOT_ID = os.environ.get("ROBOT_ID", "dsr01")
+ROBOT_HEARTBEAT_TOPIC = os.environ.get("ROBOT_HEARTBEAT_TOPIC", f"/{_ROBOT_ID}/joint_states")
 ROBOT_HEARTBEAT_TIMEOUT_SEC = float(os.environ.get("ROBOT_HEARTBEAT_TIMEOUT_SEC", "2.0"))
 DEPTH_HEARTBEAT_TIMEOUT_SEC = float(os.environ.get("ROBOT_DEPTH_HEARTBEAT_TIMEOUT_SEC", "2.0"))
 

@@ -111,7 +111,9 @@ SORT_SNAPSHOT_DIR = os.environ.get(
     "ROBOT_SORT_SNAPSHOT_DIR",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "snapshots"),
 )
-ROBOT_HEARTBEAT_TOPIC = os.environ.get("ROBOT_HEARTBEAT_TOPIC", "/joint_states")
+# Doosan dsr_bringup2가 namespace=ROBOT_ID로 joint_states publish하므로 default를 그에 맞춤.
+_ROBOT_ID_FOR_HEARTBEAT = os.environ.get("ROBOT_ID", "dsr01")
+ROBOT_HEARTBEAT_TOPIC = os.environ.get("ROBOT_HEARTBEAT_TOPIC", f"/{_ROBOT_ID_FOR_HEARTBEAT}/joint_states")
 ROBOT_HEARTBEAT_TIMEOUT_SEC = float(os.environ.get("ROBOT_HEARTBEAT_TIMEOUT_SEC", "2.0"))
 DEPTH_HEARTBEAT_TIMEOUT_SEC = float(os.environ.get("ROBOT_DEPTH_HEARTBEAT_TIMEOUT_SEC", "2.0"))
 OBB_GRASP_ENABLE = {
