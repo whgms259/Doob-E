@@ -35,6 +35,9 @@ export ROBOT_STT_DEVICE=10
 # Firebase 키 — robot_web/serviceAccountKey.json (gitignored, 직접 배치)
 # 또는 ROBOT_BIN_POSITIONS_JSON으로 로컬 JSON 지정
 export ROBOT_BIN_POSITIONS_JSON=/path/to/bin_positions.json
+
+# 캘리브레이션 파일 (default가 /home/rokey/... 하드코딩이라 본인 환경에 맞게 override 필수)
+export ROBOT_GRIPPER_TO_CAMERA=$HOME/corecode/Calibration_Tutorial/T_gripper2camera.npy
 ```
 
 ### 3. ROS_DOMAIN_ID 합의
