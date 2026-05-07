@@ -5,8 +5,8 @@ Behaviour (preserved verbatim from the previous monolithic ``server.py``):
   1. Subscribe to ``/voice/wake_word`` (audio_path attached, INTERFACES.md §5)
   2. Pass the wav file straight to OpenAI gpt-4o-transcribe (file upload —
      no in-memory re-encoding) for Korean transcription
-  3. Pass the transcript to ``command_parser.parse_command`` (GPT-4o, sungyu
-     module under Doob-E-sungyu/stt/stt/) which produces the /system/command JSON
+  3. Pass the transcript to ``command_parser.parse_command`` (GPT-4o, now
+     bundled inside this package) which produces the /system/command JSON
   4. Validate the command dict against the Command dataclass and publish on
      ``/system/command``
   5. Delete the wav file (audio file ownership transfers from wake_word_node
@@ -16,21 +16,20 @@ Microphone ownership: this node never touches the microphone. wav files are
 produced by ``wake_word_node`` and consumed via ``audio_path``.
 
 Configuration (env vars, all optional):
-  DOOBE_SUNGYU_STT_DIR   — override path to Doob-E-sungyu/stt/stt/ (sys.path inj.)
-  ROBOT_STT_ENV_FILE     — .env file with OPENAI_API_KEY (default: <stt dir>/.env)
+  ROBOT_STT_ENV_FILE     — .env file with OPENAI_API_KEY (default: bundled .env next to this module)
   OPENAI_MODEL_STT       — STT model id (default "gpt-4o-transcribe")
   OPENAI_STT_LANGUAGE    — transcription language (default "ko")
 """
 from __future__ import annotations
 
 import os
-import sys
 from typing import Optional
 
 import rclpy
 
 from common.doobe_node import DoobENode
 
+from .command_parser import parse_command
 from .pipeline import (
     delete_audio,
     extract_audio_path,
@@ -39,18 +38,7 @@ from .pipeline import (
 )
 
 
-# ---------------------------------------------------------------------------
-# command_parser import — sys.path injection (server.py-equivalent pattern).
-# TODO: once Doob-E-sungyu/stt/ is restructured as a colcon-installable
-# package, remove this hack.
-# ---------------------------------------------------------------------------
-
-_DEFAULT_SUNGYU_STT_DIR = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "Doob-E-sungyu", "stt", "stt")
-)
-SUNGYU_STT_DIR = os.environ.get("DOOBE_SUNGYU_STT_DIR", _DEFAULT_SUNGYU_STT_DIR)
-if SUNGYU_STT_DIR not in sys.path:
-    sys.path.insert(0, SUNGYU_STT_DIR)
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 class STTNode(DoobENode):
@@ -67,11 +55,10 @@ class STTNode(DoobENode):
         # don't require openai/dotenv installed.
         self._load_env()
         self._load_openai_client()
-        self._load_command_parser()
+        self._parse_command = parse_command
 
         self.get_logger().info(
-            f"stt_node ready — model={self.stt_model} language={self.stt_language} "
-            f"parser_dir={SUNGYU_STT_DIR}"
+            f"stt_node ready — model={self.stt_model} language={self.stt_language}"
         )
 
     # ---- one-time setup --------------------------------------------------
@@ -79,7 +66,7 @@ class STTNode(DoobENode):
     def _load_env(self) -> None:
         env_path = os.environ.get(
             "ROBOT_STT_ENV_FILE",
-            os.path.join(SUNGYU_STT_DIR, ".env"),
+            os.path.join(_PACKAGE_DIR, ".env"),
         )
         try:
             from dotenv import load_dotenv
@@ -90,10 +77,6 @@ class STTNode(DoobENode):
     def _load_openai_client(self) -> None:
         from openai import OpenAI
         self.openai_client = OpenAI()
-
-    def _load_command_parser(self) -> None:
-        from command_parser import parse_command   # type: ignore[import]
-        self._parse_command = parse_command
 
     # ---- subscription callback ------------------------------------------
 

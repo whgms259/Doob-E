@@ -21,8 +21,9 @@ TTS_MAX_CHARS = int(os.environ.get("ROBOT_TTS_MAX_CHARS", "160"))
 TTS_ENABLED = os.environ.get("ROBOT_TTS_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
 
 # Reuse the STT .env path so OPENAI_API_KEY is loaded from one place.
+# Bundled with stt_node now (was previously under Doob-E-sungyu/).
 _DEFAULT_ENV_PATH = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "Doob-E-sungyu", "stt", "stt", ".env")
+    os.path.join(os.path.dirname(__file__), "..", "..", "stt_node", "stt_node", ".env")
 )
 TTS_ENV_FILE = os.environ.get("ROBOT_STT_ENV_FILE", _DEFAULT_ENV_PATH)
 

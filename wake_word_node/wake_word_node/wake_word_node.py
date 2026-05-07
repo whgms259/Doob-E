@@ -16,18 +16,16 @@ Microphone ownership: this node holds the mic exclusively. ``stt_node``
 consumes the wav file produced here, never the mic itself.
 
 Configuration (env vars, all optional):
-  ROBOT_WAKE_WORD_MODEL      — classifier .pkl path (default doobE.pkl in WAKE_WORD_DIR)
+  ROBOT_WAKE_WORD_MODEL      — classifier .pkl path (default doobE.pkl bundled in this package)
   ROBOT_WAKE_WORD_THRESHOLD  — detection threshold (default 0.5)
   ROBOT_WAKE_WORD_DEVICE     — sounddevice input device index (default 10)
   ROBOT_WAKE_WORD_LABEL      — label string published on /voice/wake_word (default "두비야")
   ROBOT_STT_RECORD_SECONDS   — record length after wake (default 5)
   ROBOT_STT_SAMPLE_RATE      — record sample rate (default 16000)
-  DOOBE_WAKE_WORD_DIR        — override path to wake_word_training/ (sys.path injection)
 """
 from __future__ import annotations
 
 import os
-import sys
 from typing import Optional
 
 import rclpy
@@ -43,18 +41,7 @@ from .audio_files import (
 )
 
 
-# ---------------------------------------------------------------------------
-# WakeupWord import — currently from Doob-E-yun/wake_word_training/wakeup_word.py
-# via sys.path injection. TODO: once wake_word_training becomes its own
-# colcon-installed package, replace this with a clean ``from wake_word.wakeup_word import WakeupWord``.
-# ---------------------------------------------------------------------------
-
-_DEFAULT_WAKE_DIR = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "Doob-E-yun", "wake_word_training")
-)
-WAKE_WORD_DIR = os.environ.get("DOOBE_WAKE_WORD_DIR", _DEFAULT_WAKE_DIR)
-if WAKE_WORD_DIR not in sys.path:
-    sys.path.insert(0, WAKE_WORD_DIR)
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 # ---------------------------------------------------------------------------
@@ -67,7 +54,7 @@ class WakeWordNode(DoobENode):
 
         self.model_path = os.environ.get(
             "ROBOT_WAKE_WORD_MODEL",
-            os.path.join(WAKE_WORD_DIR, "models", "doobE.pkl"),
+            os.path.join(_PACKAGE_DIR, "models", "doobE.pkl"),
         )
         self.threshold = float(os.environ.get("ROBOT_WAKE_WORD_THRESHOLD", "0.5"))
         self.device = int(os.environ.get("ROBOT_WAKE_WORD_DEVICE", "10"))
@@ -79,7 +66,7 @@ class WakeWordNode(DoobENode):
 
         # Defer heavy imports until init runs (so unit tests can import this
         # module without sounddevice/openwakeword installed).
-        from wakeup_word import WakeupWord  # type: ignore[import]
+        from .wakeup_word import WakeupWord
         self.detector = WakeupWord(
             model_path=self.model_path,
             threshold=self.threshold,
