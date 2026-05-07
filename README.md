@@ -364,3 +364,14 @@ robot_web/INTEGRATION_FLOW.md
 - 정리 노드는 `ROBOT_SORT_DRY_RUN=0 ROBOT_EXECUTE_SORT=1`을 둘 다 켜야 실제로 움직입니다.
 - 실제 로봇을 움직일 때는 주변을 비우고 낮은 속도로 먼저 테스트합니다.
 - `ROS_DOMAIN_ID`는 팀원마다 다를 수 있으므로 본인 환경값을 사용합니다.
+
+## 10. 실행 방법(협동 2 과정 기준) 
+
+-roboton (alias)
+-realsense (alias)
+-python3 server.py
+-ROBOT_SORT_DRY_RUN=0 ROBOT_EXECUTE_SORT=1 ROBOT_SORT_VEL=50 ROBOT_SORT_ACC=50 ROBOT_SORT_PICK_VEL=20 ROBOT_SORT_PICK_ACC=20 ROBOT_SORT_PICK_DESCEND_MM_NUT=-17  ROBOT_SORT_PICK_DESCEND_MM_BOLT=-30 ROBOT_SORT_PICK_DESCEND_MM_TOOL=-15 python3 robot_sort_node.py 
+# 내부 값들은 보정을 위한 값들로 확정지은 후, 코드에 반영
+
+
+
