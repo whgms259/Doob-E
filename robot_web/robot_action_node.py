@@ -3,11 +3,11 @@ import json
 import os
 import time
 
-import numpy as np
 import rclpy
-from rclpy.node import Node
-from scipy.spatial.transform import Rotation
 from std_msgs.msg import String
+
+from common.coord_transform import coordinates_to_mm, transform_camera_to_base
+from common.doobe_node import DoobENode
 
 
 ROBOT_ID = os.environ.get("ROBOT_ID", "dsr01")
@@ -28,51 +28,6 @@ GRIPPER_TO_CAMERA_PATH = os.environ.get(
     "ROBOT_GRIPPER_TO_CAMERA",
     "/home/rokey/corecode/Calibration_Tutorial/T_gripper2camera.npy",
 )
-
-
-def get_robot_pose_matrix(x, y, z, rx, ry, rz):
-    rotation = Rotation.from_euler("ZYZ", [rx, ry, rz], degrees=True).as_matrix()
-    transform = np.eye(4)
-    transform[:3, :3] = rotation
-    transform[:3, 3] = [x, y, z]
-    return transform
-
-
-def transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera_path, coordinate_unit="mm"):
-    gripper_to_camera = np.load(gripper_to_camera_path)
-    camera_coords = coordinates_to_mm(camera_coords, coordinate_unit)
-    camera_coord_mm = np.array([
-        float(camera_coords["x"]),
-        float(camera_coords["y"]),
-        float(camera_coords["z"]),
-        1.0,
-    ])
-    base_to_gripper = get_robot_pose_matrix(*robot_pose)
-    base_to_camera = base_to_gripper @ gripper_to_camera
-    base_coord_mm = base_to_camera @ camera_coord_mm
-    return {
-        "x": round(float(base_coord_mm[0]), 3),
-        "y": round(float(base_coord_mm[1]), 3),
-        "z": round(float(base_coord_mm[2]), 3),
-    }
-
-
-def coordinate_unit_scale(unit):
-    normalized = str(unit or "mm").lower()
-    if normalized in {"m", "meter", "meters"}:
-        return 1000.0
-    if normalized in {"cm", "centimeter", "centimeters"}:
-        return 10.0
-    return 1.0
-
-
-def coordinates_to_mm(coords, unit="mm"):
-    scale = coordinate_unit_scale(unit)
-    return {
-        "x": float(coords["x"]) * scale,
-        "y": float(coords["y"]) * scale,
-        "z": float(coords["z"]) * scale,
-    }
 
 
 def make_approach_pose(base_coords, robot_pose):
@@ -113,7 +68,7 @@ def load_dsr_api(node):
         return None, str(exc)
 
 
-class RobotActionNode(Node):
+class RobotActionNode(DoobENode):
     def __init__(self):
         super().__init__("robot_action_node", namespace=ROBOT_ID)
         self.status_pub = self.create_publisher(String, "/robot/status", 10)

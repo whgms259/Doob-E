@@ -4,11 +4,16 @@ import os
 import time
 from pathlib import Path
 
-import numpy as np
 import rclpy
-from rclpy.node import Node
-from scipy.spatial.transform import Rotation
 from std_msgs.msg import String
+
+from common.coord_transform import coordinates_to_mm, transform_camera_to_base
+from common.doobe_node import DoobENode
+from common.object_selector import (
+    object_is_excluded,
+    object_matches_selector,
+    parse_exclude_entry,
+)
 
 
 ROBOT_ID = os.environ.get("ROBOT_ID", "dsr01")
@@ -61,11 +66,6 @@ TOOL_CODE = {
     "driver": "D",
     "screwdriver": "D",
 }
-KNOWN_COLORS = set(COLOR_CODE)
-KNOWN_SHAPES = set(SHAPE_CODE)
-KNOWN_CATEGORIES = {"nut", "bolt", "tool"}
-
-
 def now_iso():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -84,89 +84,6 @@ def build_item_label(obj):
     if category == "tool":
         return TOOL_CODE.get(str(obj.get("name") or "").lower())
     return None
-
-
-def coordinate_unit_scale(unit):
-    normalized = str(unit or "mm").lower()
-    if normalized in {"m", "meter", "meters"}:
-        return 1000.0
-    if normalized in {"cm", "centimeter", "centimeters"}:
-        return 10.0
-    return 1.0
-
-
-def coordinates_to_mm(coords, unit="mm"):
-    scale = coordinate_unit_scale(unit)
-    return {
-        "x": float(coords["x"]) * scale,
-        "y": float(coords["y"]) * scale,
-        "z": float(coords["z"]) * scale,
-    }
-
-
-def get_robot_pose_matrix(x, y, z, rx, ry, rz):
-    rotation = Rotation.from_euler("ZYZ", [rx, ry, rz], degrees=True).as_matrix()
-    transform = np.eye(4)
-    transform[:3, :3] = rotation
-    transform[:3, 3] = [x, y, z]
-    return transform
-
-
-def transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera_path, coordinate_unit="mm"):
-    gripper_to_camera = np.load(gripper_to_camera_path)
-    coords_mm = coordinates_to_mm(camera_coords, coordinate_unit)
-    camera_coord_mm = np.array([
-        coords_mm["x"],
-        coords_mm["y"],
-        coords_mm["z"],
-        1.0,
-    ])
-    base_to_gripper = get_robot_pose_matrix(*robot_pose)
-    base_to_camera = base_to_gripper @ gripper_to_camera
-    base_coord_mm = base_to_camera @ camera_coord_mm
-    return {
-        "x": round(float(base_coord_mm[0]), 3),
-        "y": round(float(base_coord_mm[1]), 3),
-        "z": round(float(base_coord_mm[2]), 3),
-    }
-
-
-def parse_exclude_entry(entry):
-    if not entry:
-        return {}
-    text = str(entry).lower().strip().replace("-", "_").replace(" ", "_")
-    if text.startswith("tool_") and len(text) > 5:
-        return {"category": "tool", "name": text[5:]}
-
-    selector = {}
-    for token in text.split("_"):
-        if token in KNOWN_COLORS:
-            selector["color"] = token
-        elif token in KNOWN_SHAPES:
-            selector["shape"] = token
-        elif token in KNOWN_CATEGORIES:
-            selector["category"] = token
-    return selector
-
-
-def object_matches_selector(obj, selector):
-    if not selector:
-        return False
-    if selector.get("name") and str(obj.get("name") or "").lower() != selector["name"]:
-        return False
-    for key in ("color", "shape", "category"):
-        if not selector.get(key):
-            continue
-        obj_value = obj.get(key)
-        if key == "shape" and obj_value is None:
-            continue
-        if obj_value != selector[key]:
-            return False
-    return True
-
-
-def object_is_excluded(obj, exclude_list):
-    return any(object_matches_selector(obj, parse_exclude_entry(entry)) for entry in (exclude_list or []))
 
 
 def load_bin_positions_from_json(path):
@@ -248,7 +165,7 @@ def load_gripper():
         return None, str(exc)
 
 
-class RobotSortNode(Node):
+class RobotSortNode(DoobENode):
     def __init__(self):
         super().__init__("robot_sort_node", namespace=ROBOT_ID)
         self.status_pub = self.create_publisher(String, "/robot/status", 10)
