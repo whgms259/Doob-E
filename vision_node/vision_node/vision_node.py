@@ -58,7 +58,7 @@ from .yolo_detector import extract_yolo_detections
 # ---------------------------------------------------------------------------
 
 LOCAL_YOLO_MODEL_PATH = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "robot_web", "best.pt")
+    os.path.join(os.path.dirname(__file__), "models", "best.pt")
 )
 DEFAULT_YOLO_MODEL_PATH = (
     LOCAL_YOLO_MODEL_PATH
