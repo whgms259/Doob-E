@@ -226,17 +226,17 @@
 
 ## 6. 토픽 책임 매트릭스
 
-| 노드 | 담당 | 발행 | 구독 |
-|---|---|---|---|
-| `wake_word_node` | 옥윤정 (통합) | `/voice/wake_word` | — |
-| `stt_node` | 성선규 (PM) | `/system/command` | `/voice/wake_word` |
-| `vision_node` | 황인규·김덕영 (비전) | `/vision/detected_objects` | `/camera/*` (외부) |
-| `target_selector_node` | 성선규 (PM) | `/robot/target_candidate`, `/robot/sort_task` | `/system/command`, `/vision/detected_objects` |
-| `robot_action_node` | 한인희 (모션·티칭) | `/robot/status` | `/robot/target_candidate` |
-| `robot_sort_node` | 한인희 (모션·티칭) | `/robot/status` | `/robot/sort_task` |
-| `web_bridge_node` | 박성현 (UI/통합) | — | 위 모든 토픽 + HTTP `:8000` |
+노드 분리 + 통합 검증은 PM(성선규)이 일괄 진행. 인계 시점의 권장 담당은 [NODIFICATION_PLAN.md §3.1](NODIFICATION_PLAN.md)에 별도 기록.
 
-> 작업 계획 전체: [NODIFICATION_PLAN.md](NODIFICATION_PLAN.md)
+| 노드 | 발행 | 구독 |
+|---|---|---|
+| `wake_word_node` | `/voice/wake_word` | — |
+| `stt_node` | `/system/command` | `/voice/wake_word` |
+| `vision_node` | `/vision/detected_objects` | `/camera/*` (외부) |
+| `target_selector_node` | `/robot/target_candidate`, `/robot/sort_task` | `/system/command`, `/vision/detected_objects`, `/robot/status` |
+| `robot_action_node` | `/robot/status` | `/robot/target_candidate` |
+| `robot_sort_node` | `/robot/status` | `/robot/sort_task` |
+| `web_bridge_node` | `/system/command` (manual injection) | 위 모든 토픽 + `/camera/*` + HTTP `:8000` |
 
 ---
 

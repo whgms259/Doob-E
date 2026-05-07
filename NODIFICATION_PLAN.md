@@ -63,24 +63,29 @@ src/
 
 ---
 
-## 3. 팀 담당자 매핑
+## 3. 진행 모드 — **성선규(PM) 단독 일괄 진행**
 
-| 영역 | 담당 | 비고 |
+촉박한 개발 기간을 고려해 노드화·통합 검증·동작 동등성 확인까지 PM이 단독으로 끌고 갑니다. 팀 분배는 모든 노드가 정상 동작하는 시점에 *인계용*으로 별도 진행.
+
+| 영역 | 단계 | 담당 |
 |---|---|---|
-| Phase 0 — `common/` 베이스 + 유틸 추출 | **성선규** (PM) | 직렬. 다른 작업의 차단점 |
-| 노드 1.1 `wake_word_node` | **옥윤정** (통합) | `Doob-E-yun/wake_word_training/wakeup_word.py` 원작자 |
-| 노드 1.2 `stt_node` | **성선규** (PM) | `Doob-E-sungyu/stt/` 원작자 |
-| 노드 1.3 `vision_node` | **황인규·김덕영** (비전) | server.py의 YOLO + RealSense + label parser 추출. 둘이 협업 또는 분담 |
-| 노드 1.4 `target_selector_node` | **성선규** (PM) | command×vision 매칭 로직 중앙 |
-| 노드 1.5 `web_bridge_node` | **박성현** (UI/통합) | server.py HTTP + APP_STATE 부분 + 기존 UI 자산 이전 |
-| 노드 1.6 action/sort 노드 상속 전환 | **한인희** (모션·티칭) | 동작 변경 없음. 베이스 클래스만 `Node` → `DoobENode`로 |
-| Phase 2 — 통합 검증 (launch + dry-run) | **옥윤정·박성현** (통합) | rqt_graph 검증 + 골든패스 |
-| Phase 3 — 문서·정리 | **성선규** (PM) | INTERFACES / README / 도표 갱신, server.py 폐기 |
+| Phase 0~1.6 노드 분리 (전체) | 진행 중 → 완료 | **성선규** |
+| Phase 2 통합 검증 (launch + dry-run + 골든패스) | 진행 중 | **성선규** |
+| Phase 3 문서·정리 + server.py 폐기 | 예정 | **성선규** |
+| **(post-handover)** 노드별 유지보수 인계 | Phase 3 후 | 아래 §3.1 |
 
-> 비전 분담 제안 (황인규·김덕영 합의):
-> - 황인규: YOLO 추론 + label parser + OBB 처리
-> - 김덕영: RealSense bridge + vision adapter (외부 vision 호환)
-> - 또는 한 명 메인 + 한 명 리뷰. 두 분 합의로 결정.
+### 3.1 인계 시점의 권장 담당 매핑 (참고용, 현재 진행과 무관)
+
+원작자 또는 영역 전문성에 따른 자연스러운 매핑. **실제 분배는 인계 시점에 합의로 확정**.
+
+| 노드 | 인계 권장 |
+|---|---|
+| `wake_word_node` | 옥윤정 (통합, `wake_word_training` 원작자) |
+| `stt_node` | 성선규 (PM, `Doob-E-sungyu/stt/` 원작자) |
+| `vision_node` | 황인규·김덕영 (비전) |
+| `target_selector_node` | 성선규 (PM, 매칭 로직) |
+| `web_bridge_node` | 박성현 (UI/통합) |
+| `robot_action_node` / `robot_sort_node` | 한인희 (모션·티칭) |
 
 ---
 
