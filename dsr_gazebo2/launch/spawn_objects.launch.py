@@ -1,4 +1,4 @@
-# v1.10 | 2026.05.06 18:45 | name_seed 파라미터 추가 — 가제보 켜둔 채 추가 spawn 가능 (이름 중복 회피)
+# v1.11 | 2026.05.07 | nut 3종 visual을 메쉬(중앙 ⌀20mm 구멍)로 교체, cross arm 폭 15→25mm
 #
 #  DooB-E — spawn_objects.launch.py
 #  Spawns bolt / nut objects randomly within messy_place region.
@@ -170,7 +170,13 @@ def _bolt_sdf(color_name: str, instance_name: str) -> str:
 
 
 def _nut_sdf(color_name: str, shape: str, instance_name: str) -> str:
-    """shape: 'hexagon' | 'square' | 'cross'"""
+    """shape: 'hexagon' | 'square' | 'cross'.
+
+    visual : mesh with central ⌀20mm hole (model://nut/meshes/nut_*.stl)
+             — bottom at z=0 in mesh frame, so pose offset is 0.
+    collision : simplified primitive(s) for physics stability
+                (hex→cylinder, square→box, cross→two perpendicular boxes).
+    """
     r, g, b = COLORS[color_name]
     mat = f"""<material>
           <ambient>{r:.3f} {g:.3f} {b:.3f} 1</ambient>
@@ -179,18 +185,18 @@ def _nut_sdf(color_name: str, shape: str, instance_name: str) -> str:
         </material>"""
     surf = f"<surface>{_FRICTION_BLOCK()}</surface>"
 
+    mesh_uri = {
+        'hexagon': 'model://nut/meshes/nut_hex.stl',
+        'square':  'model://nut/meshes/nut_sq.stl',
+        'cross':   'model://nut/meshes/nut_cross.stl',
+    }[shape]
+
     if shape == 'hexagon':
-        # cylinder approximation for hexagon nut
         col = f"""<collision name="col">
         <pose>0 0 0.0065 0 0 0</pose>
         <geometry><cylinder><radius>0.0215</radius><length>0.013</length></cylinder></geometry>
         {surf}
       </collision>"""
-        vis = f"""<visual name="vis">
-        <pose>0 0 0.0065 0 0 0</pose>
-        <geometry><cylinder><radius>0.0215</radius><length>0.013</length></cylinder></geometry>
-        {mat}
-      </visual>"""
 
     elif shape == 'square':
         col = f"""<collision name="col">
@@ -198,28 +204,22 @@ def _nut_sdf(color_name: str, shape: str, instance_name: str) -> str:
         <geometry><box><size>0.043 0.043 0.013</size></box></geometry>
         {surf}
       </collision>"""
-        vis = f"""<visual name="vis">
-        <pose>0 0 0.0065 0 0 0</pose>
-        <geometry><box><size>0.043 0.043 0.013</size></box></geometry>
-        {mat}
-      </visual>"""
 
-    else:  # cross
-        # collision: cylinder (physics stability)
-        col = f"""<collision name="col">
+    else:  # cross — two perpendicular boxes (43×25 + 25×43, arm width 25mm)
+        col = f"""<collision name="col_h">
         <pose>0 0 0.0065 0 0 0</pose>
-        <geometry><cylinder><radius>0.0215</radius><length>0.013</length></cylinder></geometry>
+        <geometry><box><size>0.043 0.025 0.013</size></box></geometry>
+        {surf}
+      </collision>
+      <collision name="col_v">
+        <pose>0 0 0.0065 0 0 0</pose>
+        <geometry><box><size>0.025 0.043 0.013</size></box></geometry>
         {surf}
       </collision>"""
-        # visual: two perpendicular boxes forming a cross
-        vis = f"""<visual name="bar_h">
-        <pose>0 0 0.0065 0 0 0</pose>
-        <geometry><box><size>0.043 0.015 0.013</size></box></geometry>
-        {mat}
-      </visual>
-      <visual name="bar_v">
-        <pose>0 0 0.0065 0 0 0</pose>
-        <geometry><box><size>0.015 0.043 0.013</size></box></geometry>
+
+    vis = f"""<visual name="vis">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry><mesh><uri>{mesh_uri}</uri></mesh></geometry>
         {mat}
       </visual>"""
 
