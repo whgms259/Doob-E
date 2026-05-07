@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>web_bridge_node</name>
+  <version>0.1.0</version>
+  <description>DooB-E web bridge — HTTP server (port 8000) + APP_STATE + camera MJPEG + TTS + dialog state derivation. Subscribes to all system topics, mirrors them into a single state dict exposed via /api/status.</description>
+  <maintainer email="park@todo.todo">박성현</maintainer>
+  <license>TODO</license>
+
+  <depend>rclpy</depend>
+  <depend>std_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>cv_bridge</depend>
+  <depend>common</depend>
+  <depend>target_selector_node</depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
