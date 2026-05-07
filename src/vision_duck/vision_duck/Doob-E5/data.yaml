@@ -1,0 +1,23 @@
+train: train/images
+val: valid/images
+test: test/images
+
+names: 
+  0: 01_B_C_N
+  1: 02_B_H_N
+  2: 03_B_R_N
+  3: 04_G_C_N
+  4: 05_G_H_N
+  5: 06_G_R_N
+  6: 07_R_C_N
+  7: 08_R_H_N
+  8: 09_R_R_N
+  9: 10_B_Z_B
+  10: 11_G_Z_B
+  11: 12_R_Z_B
+  12: 13_HAND
+  13: Box-end
+  14: Driver
+  15: Hammer
+  16: Monkey
+  17: Pliers
