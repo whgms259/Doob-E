@@ -1,0 +1,214 @@
+# DooB-E Stage 2B/2C 통합 검증 Runbook
+
+노드 분리 + 토픽 wire가 검증된 상태에서, 실물 하드웨어와 함께 동작 동등성을 확인하는 절차.
+
+- **이전 단계**: Phase 1 (6 노드 분리 완료) + Stage 2A (소프트웨어 토픽 wire 검증)
+- **이 단계 목표**: server.py 모놀리스와 *동일한 사용자 경험*을 새 6노드 시스템이 재현하는지 확인
+- **하드웨어 의존**: RealSense D435i, USB 마이크(C270), Doosan M0609 (Stage 2C부터)
+
+---
+
+## 사전 준비 (1회)
+
+### 1. 워크스페이스 빌드
+
+```bash
+cd ~/doobE
+colcon build --symlink-install --packages-select \
+  common wake_word_node stt_node vision_node \
+  target_selector_node web_bridge_node doobe_bringup
+source install/setup.bash
+```
+
+### 2. 환경변수 / 시크릿
+
+```bash
+# 마이크 디바이스 인덱스 (sounddevice -L로 확인)
+export ROBOT_WAKE_WORD_DEVICE=10
+export ROBOT_STT_DEVICE=10
+
+# OpenAI API 키 — stt_node/stt_node/.env 파일에 OPENAI_API_KEY=sk-... 형태로 (gitignored)
+
+# Firebase 키 — robot_web/serviceAccountKey.json (gitignored, 직접 배치)
+# 또는 ROBOT_BIN_POSITIONS_JSON으로 로컬 JSON 지정
+export ROBOT_BIN_POSITIONS_JSON=/path/to/bin_positions.json
+```
+
+### 3. ROS_DOMAIN_ID 합의
+
+```bash
+export ROS_DOMAIN_ID=77   # 본인 환경 값으로
+```
+
+---
+
+## Stage 2B: 부분 하드웨어 (RealSense + 마이크, 로봇 DRY_RUN)
+
+### 2B.1 — RealSense launch (별도 터미널)
+
+```bash
+ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true
+```
+
+확인:
+```bash
+ros2 topic list | grep camera
+# /camera/camera/color/image_raw
+# /camera/camera/aligned_depth_to_color/image_raw
+# /camera/camera/color/camera_info
+```
+
+### 2B.2 — DooB-E 6 노드 launch (DRY_RUN)
+
+```bash
+cd ~/doobE
+source install/setup.bash
+ros2 launch doobe_bringup all.launch.py
+# 기본값: dry_run:=true, execute_pick:=false, execute_sort:=false, headless:=false
+```
+
+기대 startup 로그:
+```
+[wake_word_node] cleaned up X stale wav files (있으면)
+[wake_word_node] wake_word_node ready — model=.../doobE.pkl threshold=0.5 device=10 record=5.0s @ 16000Hz
+[stt_node] stt_node ready — model=gpt-4o-transcribe language=ko
+[vision_node] vision_node ready — yolo=on model=.../best.pt fps=5 schema=sungyu_nut frame=camera_depth_optical_frame
+[target_selector_node] target_selector_node ready — subs/pubs ...
+[web_bridge_node] HTTP server live — http://127.0.0.1:8000/
+[robot_action_node] Listening on /robot/target_candidate. DRY_RUN=True ENABLE_PICK=False
+[robot_sort_node] Listening on /robot/sort_task. DRY_RUN=True EXECUTE_SORT=False
+```
+
+### 2B.3 — 검증 항목
+
+#### A. HTTP 대시보드
+```
+브라우저: http://localhost:8000
+```
+- [ ] `/api/status` JSON 응답 — vision/command/robot/voice 4섹션 + connection
+- [ ] color MJPEG 스트림: `<img src="/api/camera/color.mjpg">`
+- [ ] depth MJPEG 스트림 + YOLO 박스 오버레이
+
+#### B. YOLO 추론
+```bash
+ros2 topic echo /vision/detected_objects --once
+```
+- [ ] 약 5Hz (ROBOT_YOLO_FPS) 주기로 publish
+- [ ] objects[] 안에 `id / category / color / shape / coordinates` 등 포함
+- [ ] 작업대 위 너트/볼트 갖다놓고 라벨 정확히 인식되나
+
+#### C. Wake word + STT
+- [ ] "두비야" 발화 → `ros2 topic echo /voice/wake_word` 에 이벤트 + audio_path
+- [ ] 5초 내 명령 발화 → `/system/command` 에 parse된 JSON
+- [ ] /tmp/doobe_wake_*.wav 가 stt_node 처리 후 삭제됨
+
+#### D. 명령 → action 분기
+- [ ] "빨간 볼트 잡아줘" → /robot/target_candidate publish (action_node가 받음)
+- [ ] "정리해줘" → /robot/sort_task publish (sort_node가 받음)
+- [ ] 둘 다 DRY_RUN=True이므로 실제 모터 안 움직임. log만 확인
+
+#### E. server.py 비교 (선택)
+별도 터미널에서 server.py 단독으로도 띄워서 같은 명령에 대한 응답 비교:
+```bash
+# Terminal X (도커/별도 호스트 권장 — 토픽 충돌 방지)
+ROS_DOMAIN_ID=99 python3 src/robot_web/server.py
+```
+- [ ] /api/status 응답 형식 비교 (4섹션 동일한가)
+- [ ] 같은 발화에 대해 vision/command JSON 동등한가
+
+---
+
+## Stage 2C: 로봇 DRY_RUN (모션 시뮬)
+
+DSR ROS2 driver 띄우고 action/sort 노드가 좌표 변환까지 시도. 실제 모터는 움직이지 않음(DRY_RUN).
+
+### 2C.1 — Doosan bringup
+
+```bash
+# Terminal: roboton (실기) 또는 virtualon (가상)
+roboton
+```
+
+### 2C.2 — DooB-E launch (변경 없음)
+
+기본값 그대로 `dry_run:=true execute_pick:=false execute_sort:=false`. action/sort 노드가 DSR API import 성공하는지 확인:
+```
+[robot_action_node] Calibration: /home/.../T_gripper2camera.npy
+```
+DSR_ROBOT2 import 실패해도 노드는 살아있음 — `dsr_error` 로그 메시지로 표시.
+
+### 2C.3 — 좌표 변환 검증
+
+- [ ] action_node의 `target_pose_preview.robot_base_coordinates` 가 null 아님
+- [ ] target_pose_error state 안 나옴 (캘리브레이션 파일 OK)
+
+---
+
+## Stage 2D: 실모션 (production)
+
+⚠ **기존 server.py 환경에서 정상 동작 확인 후에만 진입**.
+
+### 2D.1 — DRY_RUN 끄기 (단계적)
+
+먼저 pick 만:
+```bash
+ros2 launch doobe_bringup all.launch.py dry_run:=false execute_pick:=true execute_sort:=false
+```
+
+다음 sort 추가:
+```bash
+ros2 launch doobe_bringup all.launch.py dry_run:=false execute_pick:=true execute_sort:=true
+```
+
+### 2D.2 — 안전 체크리스트
+- [ ] 작업 영역 안에 사람/도구 없는지 육안 확인
+- [ ] E-stop 버튼 손이 닿는 위치
+- [ ] 첫 시도는 단일 pick부터, 정리 명령은 후순위
+- [ ] /robot/status 의 state 가 예상대로 진행: idle → moving → picking → moving → placing → idle
+
+---
+
+## 알려진 주의 사항
+
+### 마이크 단독 점유
+`wake_word_node` 만 sounddevice를 사용. 다른 노드/스크립트가 동시에 마이크 잡으면 안 됨. 특히 server.py를 같이 띄우지 말 것 (server.py도 마이크 점유 시도).
+
+### Port 8000 충돌
+`web_bridge_node` 가 HTTP 서버 띄움. server.py가 같이 살아있으면 둘 중 하나가 OSError. 한 번에 하나만.
+
+### state vocabulary 미정합 (잠재적 UI 이슈)
+`robot_action_node` / `robot_sort_node` 가 발행하는 state 값 14종 중 일부는 INTERFACES.md spec(5-enum)을 위반. UI(app.js)가 이전 값들도 인식하므로 동작은 정상이나, 추후 마이그레이션 예정 (발전시킬사항.md / Phase 별도).
+
+### 학습 도구는 별도
+재학습이 필요하면 `wake_word_training/` (ROS2 패키지 아님). `wakeup_word.py`는 wake_word_node 안에 복제본이 아닌 *원본*이 있으므로, 학습 후 모델 파일 갱신:
+```bash
+cp wake_word_training/models/doobE.pkl wake_word_node/wake_word_node/models/doobE.pkl
+```
+(만약 학습 시 wake_word_node 안의 wakeup_word.py를 import해서 평가하려면 PYTHONPATH 추가 필요)
+
+---
+
+## 트러블슈팅
+
+| 증상 | 점검 |
+|---|---|
+| HTTP 8000 안 뜸 | port 충돌 (`fuser 8000/tcp`), web_bridge_node 로그 확인 |
+| YOLO 모델 못 찾음 | `vision_node/vision_node/models/best.pt` 존재 확인. ROBOT_YOLO_MODEL env로 override 가능 |
+| wake word 안 뜸 | `ROBOT_WAKE_WORD_DEVICE` 정확한 마이크 인덱스인지. `python3 -c "import sounddevice; print(sounddevice.query_devices())"` |
+| OPENAI_API_KEY 에러 | `stt_node/stt_node/.env` 파일에 `OPENAI_API_KEY=sk-...` 포함되어 있는지 |
+| sort 시 슬롯 미매칭 | `ROBOT_BIN_POSITIONS_JSON` 환경변수 또는 Firebase 키 확인 |
+| action_node DSR 미가용 | `roboton` 띄워져 있는지, `cobot_ws/install/setup.bash` 소싱했는지 |
+
+---
+
+## 단계별 진입 기준 요약
+
+```
+✅ Stage 2A (완료)  소프트웨어 토픽 wire (smoke test 4/4)
+⏳ Stage 2B        ↑ + RealSense + 마이크. DRY_RUN. UI 동작 확인
+⏳ Stage 2C        ↑ + Doosan bringup. 좌표 변환. 여전히 DRY_RUN
+⏳ Stage 2D        ↑ - DRY_RUN. 단계적 pick → sort. 실모션
+⏳ Phase 3        server.py 폐기. INTEGRATION_FLOW.md 갱신. 핸드오버
+```
+
+각 단계 클리어 후 다음 진입 권장. 문제 생기면 발전시킬사항.md에 기록.
