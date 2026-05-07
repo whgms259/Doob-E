@@ -192,15 +192,17 @@
 
 ## 5. 토픽 책임 매트릭스
 
-| 노드 | 발행 | 구독 |
-|---|---|---|
-| `wake_word_node` | `/voice/wake_word` | — |
-| `stt_node` | `/system/command` | `/voice/wake_word` |
-| `vision_node` | `/vision/detected_objects` | `/camera/*` (외부) |
-| `target_selector_node` | `/robot/target_candidate`, `/robot/sort_task` | `/system/command`, `/vision/detected_objects` |
-| `robot_action_node` | `/robot/status` | `/robot/target_candidate` |
-| `robot_sort_node` | `/robot/status` | `/robot/sort_task` |
-| `web_bridge_node` | — | 위 모든 토픽 + HTTP `:8000` |
+| 노드 | 담당 | 발행 | 구독 |
+|---|---|---|---|
+| `wake_word_node` | 옥윤정 (통합) | `/voice/wake_word` | — |
+| `stt_node` | 성선규 (PM) | `/system/command` | `/voice/wake_word` |
+| `vision_node` | 황인규·김덕영 (비전) | `/vision/detected_objects` | `/camera/*` (외부) |
+| `target_selector_node` | 성선규 (PM) | `/robot/target_candidate`, `/robot/sort_task` | `/system/command`, `/vision/detected_objects` |
+| `robot_action_node` | 한인희 (모션·티칭) | `/robot/status` | `/robot/target_candidate` |
+| `robot_sort_node` | 한인희 (모션·티칭) | `/robot/status` | `/robot/sort_task` |
+| `web_bridge_node` | 박성현 (UI/통합) | — | 위 모든 토픽 + HTTP `:8000` |
+
+> 작업 계획 전체: [NODIFICATION_PLAN.md](NODIFICATION_PLAN.md)
 
 ---
 
