@@ -45,9 +45,28 @@ export ROS_DOMAIN_ID=77   # 본인 환경 값으로
 
 ---
 
-## Stage 2B: 부분 하드웨어 (RealSense + 마이크, 로봇 DRY_RUN)
+## Stage 2B: 전체 하드웨어 연결 (모터는 DRY_RUN — 실제 안 움직임)
 
-### 2B.1 — RealSense launch (별도 터미널)
+> Stage 2B와 2C 차이는 **DRY_RUN 여부**. 두 단계 모두 RealSense·마이크·Doosan
+> bringup이 모두 떠 있어야 함. action/sort 노드가 좌표 변환을 위해 DSR API 호출하므로
+> robot bringup 없으면 매 명령마다 dsr_error 로그가 쌓이고 robot_base_coordinates가 null.
+
+### 2B.1 — Doosan M0609 bringup (별도 터미널)
+
+bashrc alias 사용:
+```bash
+roboton           # 실기 (192.168.1.100:12345)
+# 또는
+virtualon         # 가상 (127.0.0.1:12345)
+```
+
+확인:
+```bash
+ros2 topic list | grep dsr01
+ros2 topic echo /joint_states --once   # bringup 정상이면 6관절 데이터 출력
+```
+
+### 2B.2 — RealSense launch (별도 터미널)
 
 ```bash
 ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true
@@ -61,11 +80,12 @@ ros2 topic list | grep camera
 # /camera/camera/color/camera_info
 ```
 
-### 2B.2 — DooB-E 6 노드 launch (DRY_RUN)
+### 2B.3 — DooB-E 6 노드 launch (DRY_RUN)
 
 ```bash
 cd ~/doobE
 source install/setup.bash
+export ROBOT_WAKE_WORD_DEVICE=9    # 본인 환경의 마이크 인덱스
 ros2 launch doobe_bringup all.launch.py
 # 기본값: dry_run:=true, execute_pick:=false, execute_sort:=false, headless:=false
 ```
@@ -82,7 +102,7 @@ ros2 launch doobe_bringup all.launch.py
 [robot_sort_node] Listening on /robot/sort_task. DRY_RUN=True EXECUTE_SORT=False
 ```
 
-### 2B.3 — 검증 항목
+### 2B.4 — 검증 항목
 
 #### A. HTTP 대시보드
 ```
@@ -121,29 +141,29 @@ ROS_DOMAIN_ID=99 python3 src/robot_web/server.py
 
 ---
 
-## Stage 2C: 로봇 DRY_RUN (모션 시뮬)
+## Stage 2C: 좌표 변환 + 통합 동작 정밀 검증 (여전히 DRY_RUN)
 
-DSR ROS2 driver 띄우고 action/sort 노드가 좌표 변환까지 시도. 실제 모터는 움직이지 않음(DRY_RUN).
+Stage 2B와 환경 동일. 차이는 **검증 깊이**: action/sort 노드가 실제 좌표 변환 수행하고 모션 *명령 직전*까지 진행하되, 마지막에 movel/그리퍼 호출만 skip(DRY_RUN).
 
-### 2C.1 — Doosan bringup
+### 2C.1 — 좌표 변환 검증
 
 ```bash
-# Terminal: roboton (실기) 또는 virtualon (가상)
-roboton
+ros2 topic echo /robot/target_candidate
+# 또는
+curl -s http://localhost:8000/api/status | python3 -m json.tool | grep -A 5 robot_base_coordinates
 ```
 
-### 2C.2 — DooB-E launch (변경 없음)
+- [ ] `target_pose_preview.robot_base_coordinates` 가 null 아님 (DSR pose + 캘리브레이션 OK)
+- [ ] `target_pose_error` state 안 나옴
+- [ ] action_node 로그에 `Robot Base XYZ(mm): {...}` `Approach pose(mm,deg): [...]` 출력
+- [ ] sort_node도 마찬가지: `target_pose_preview` 객체별로 채워짐
 
-기본값 그대로 `dry_run:=true execute_pick:=false execute_sort:=false`. action/sort 노드가 DSR API import 성공하는지 확인:
-```
-[robot_action_node] Calibration: /home/.../T_gripper2camera.npy
-```
-DSR_ROBOT2 import 실패해도 노드는 살아있음 — `dsr_error` 로그 메시지로 표시.
+### 2C.2 — 단계별 명령 검증 (DRY_RUN 상태)
 
-### 2C.3 — 좌표 변환 검증
-
-- [ ] action_node의 `target_pose_preview.robot_base_coordinates` 가 null 아님
-- [ ] target_pose_error state 안 나옴 (캘리브레이션 파일 OK)
+각 시나리오별 토픽 흐름 + 로그 확인:
+- [ ] "두비야 → 빨간 볼트 잡아줘" → `/voice/wake_word` → `/system/command` → `/robot/target_candidate` → action_node "Approach pose 준비 완료" 로그 (실제 모터 안 움직임)
+- [ ] "두비야 → 정리해줘" → `/robot/sort_task` → sort_node "Listening" + 객체별 좌표 변환 로그
+- [ ] keep 룰: "초록 볼트 2개 남기고 정리해줘" → sort_node가 `kept_objects` 분리해 sort
 
 ---
 
@@ -208,8 +228,8 @@ cp wake_word_training/models/doobE.pkl wake_word_node/wake_word_node/models/doob
 
 ```
 ✅ Stage 2A (완료)  소프트웨어 토픽 wire (smoke test 4/4)
-⏳ Stage 2B        ↑ + RealSense + 마이크. DRY_RUN. UI 동작 확인
-⏳ Stage 2C        ↑ + Doosan bringup. 좌표 변환. 여전히 DRY_RUN
+⏳ Stage 2B        ↑ + roboton + RealSense + 마이크. DRY_RUN. UI 동작·골든패스 확인
+⏳ Stage 2C        ↑ 동일 환경. 좌표 변환 정밀 검증. 여전히 DRY_RUN
 ⏳ Stage 2D        ↑ - DRY_RUN. 단계적 pick → sort. 실모션
 ⏳ Phase 3        server.py 폐기. INTEGRATION_FLOW.md 갱신. 핸드오버
 ```
