@@ -23,7 +23,10 @@ source install/setup.bash
 ### 2. 환경변수 / 시크릿
 
 ```bash
-# 마이크 디바이스 인덱스 (sounddevice -L로 확인)
+# 마이크 디바이스 인덱스 확인 (둘 중 하나):
+#   python3 -m sounddevice
+#   python3 -c "import sounddevice as sd; print(sd.query_devices())"
+# '>' 표시가 default input device. 줄 첫 숫자가 인덱스.
 export ROBOT_WAKE_WORD_DEVICE=10
 export ROBOT_STT_DEVICE=10
 
@@ -194,7 +197,7 @@ cp wake_word_training/models/doobE.pkl wake_word_node/wake_word_node/models/doob
 |---|---|
 | HTTP 8000 안 뜸 | port 충돌 (`fuser 8000/tcp`), web_bridge_node 로그 확인 |
 | YOLO 모델 못 찾음 | `vision_node/vision_node/models/best.pt` 존재 확인. ROBOT_YOLO_MODEL env로 override 가능 |
-| wake word 안 뜸 | `ROBOT_WAKE_WORD_DEVICE` 정확한 마이크 인덱스인지. `python3 -c "import sounddevice; print(sounddevice.query_devices())"` |
+| wake word 안 뜸 | `ROBOT_WAKE_WORD_DEVICE` 정확한 마이크 인덱스인지. `python3 -m sounddevice` 로 디바이스 목록 확인 |
 | OPENAI_API_KEY 에러 | `stt_node/stt_node/.env` 파일에 `OPENAI_API_KEY=sk-...` 포함되어 있는지 |
 | sort 시 슬롯 미매칭 | `ROBOT_BIN_POSITIONS_JSON` 환경변수 또는 Firebase 키 확인 |
 | action_node DSR 미가용 | `roboton` 띄워져 있는지, `cobot_ws/install/setup.bash` 소싱했는지 |
