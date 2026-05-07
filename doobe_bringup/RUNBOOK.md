@@ -36,8 +36,10 @@ export ROBOT_STT_DEVICE=10
 # 또는 ROBOT_BIN_POSITIONS_JSON으로 로컬 JSON 지정
 export ROBOT_BIN_POSITIONS_JSON=/path/to/bin_positions.json
 
-# 캘리브레이션 파일 (default가 /home/rokey/... 하드코딩이라 본인 환경에 맞게 override 필수)
-export ROBOT_GRIPPER_TO_CAMERA=$HOME/corecode/Calibration_Tutorial/T_gripper2camera.npy
+# 캘리브레이션은 src/calibration/T_gripper2camera.npy에 git tracked로 들어있음 (256B, 모두 같은 버전 공유).
+# target_selector_node + web_bridge_node는 자동으로 그 경로 사용.
+# robot_web/{action,sort}_node는 Phase 3 폐기 예정이라 default가 여전히 /home/rokey/... 하드코딩 → 단독 실행 시 override 필요:
+#   export ROBOT_GRIPPER_TO_CAMERA=$PWD/src/calibration/T_gripper2camera.npy
 ```
 
 ### 3. ROS_DOMAIN_ID 합의

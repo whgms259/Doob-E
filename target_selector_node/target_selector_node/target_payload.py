@@ -22,10 +22,14 @@ from common.coord_transform import coordinates_to_mm, transform_camera_to_base
 
 VISION_COORDINATE_FRAME = os.environ.get("ROBOT_VISION_COORDINATE_FRAME", "camera_depth_optical_frame")
 VISION_COORDINATE_UNIT = os.environ.get("ROBOT_VISION_COORDINATE_UNIT", "mm").lower()
-GRIPPER_TO_CAMERA_PATH = os.environ.get(
-    "ROBOT_GRIPPER_TO_CAMERA",
-    "/home/rokey/corecode/Calibration_Tutorial/T_gripper2camera.npy",
+
+# Calibration matrix is shipped inside the workspace (src/calibration/T_gripper2camera.npy)
+# so target_selector + robot executors all see the same fixed version. Override via
+# ROBOT_GRIPPER_TO_CAMERA env var if a different file is needed.
+_DEFAULT_CALIB_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "calibration", "T_gripper2camera.npy")
 )
+GRIPPER_TO_CAMERA_PATH = os.environ.get("ROBOT_GRIPPER_TO_CAMERA", _DEFAULT_CALIB_PATH)
 
 
 # ---------------------------------------------------------------------------
