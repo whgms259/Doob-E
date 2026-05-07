@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import math
 import os
 import sys
 import threading
@@ -30,7 +31,7 @@ EXTERNAL_VISION_COORDINATE_FRAME = os.environ.get("ROBOT_EXTERNAL_VISION_COORDIN
 EXTERNAL_VISION_COORDINATE_UNIT = os.environ.get("ROBOT_EXTERNAL_VISION_COORDINATE_UNIT", VISION_COORDINATE_UNIT).lower()
 WAKE_WORD_ENABLED = os.environ.get("ROBOT_WAKE_WORD_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
 WAKE_WORD_DEVICE = int(os.environ.get("ROBOT_WAKE_WORD_DEVICE", "10"))
-WAKE_WORD_THRESHOLD = float(os.environ.get("ROBOT_WAKE_WORD_THRESHOLD", "0.6"))
+WAKE_WORD_THRESHOLD = float(os.environ.get("ROBOT_WAKE_WORD_THRESHOLD", "0.5"))
 WAKE_WORD_LABEL = os.environ.get("ROBOT_WAKE_WORD_LABEL", "두비야")
 WAKE_WORD_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Doob-E-yun", "wake_word_training"))
 WAKE_WORD_MODEL = os.environ.get("ROBOT_WAKE_WORD_MODEL", os.path.join(WAKE_WORD_DIR, "models", "doobE.pkl"))
@@ -100,21 +101,42 @@ DETECTION_COLOR_BGR = {
 }
 PICK_KEYWORDS = ["pick", "grab", "잡", "집", "들어", "가져"]
 SORT_KEYWORDS = ["sort", "arrange", "organize", "정리", "분류", "치워"]
-VISION_HISTORY_SECONDS = float(os.environ.get("ROBOT_VISION_HISTORY_SECONDS", "1.5"))
-VISION_HISTORY_MAX = int(os.environ.get("ROBOT_VISION_HISTORY_MAX", "20"))
+VISION_HISTORY_SECONDS = float(os.environ.get("ROBOT_VISION_HISTORY_SECONDS", "2.5"))
+VISION_HISTORY_MAX = int(os.environ.get("ROBOT_VISION_HISTORY_MAX", "40"))
+VISION_STABLE_RATIO = float(os.environ.get("ROBOT_VISION_STABLE_RATIO", "0.5"))
+VISION_STABLE_MIN_FRAMES = int(os.environ.get("ROBOT_VISION_STABLE_MIN_FRAMES", "2"))
+SORT_SNAPSHOT_DIR = os.environ.get(
+    "ROBOT_SORT_SNAPSHOT_DIR",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "snapshots"),
+)
 ROBOT_HEARTBEAT_TOPIC = os.environ.get("ROBOT_HEARTBEAT_TOPIC", "/joint_states")
 ROBOT_HEARTBEAT_TIMEOUT_SEC = float(os.environ.get("ROBOT_HEARTBEAT_TIMEOUT_SEC", "2.0"))
 DEPTH_HEARTBEAT_TIMEOUT_SEC = float(os.environ.get("ROBOT_DEPTH_HEARTBEAT_TIMEOUT_SEC", "2.0"))
+OBB_GRASP_ENABLE = {
+    cat.strip().lower()
+    for cat in os.environ.get("ROBOT_OBB_GRASP_ENABLE", "tool,bolt").split(",")
+    if cat.strip()
+}
+OBB_FINGER_PERP = os.environ.get("ROBOT_OBB_FINGER_PERP", "1").lower() not in {"0", "false", "no", "off"}
+OBB_YAW_OFFSET_DEG = float(os.environ.get("ROBOT_OBB_YAW_OFFSET_DEG", "0.0"))
+OBB_MAX_DELTA_DEG = float(os.environ.get("ROBOT_OBB_MAX_DELTA_DEG", "90.0"))
+OBB_TOOL_FLIP_180 = {
+    name.strip().lower()
+    for name in os.environ.get("ROBOT_OBB_TOOL_FLIP_180", "").split(",")
+    if name.strip()
+}
 
 STATE_LOCK = threading.Lock()
 FRAME_LOCK = threading.Lock()
 VISION_HISTORY_LOCK = threading.Lock()
+PENDING_SORT_LOCK = threading.Lock()
 ACTIVE_COMMAND_ID = None
 ACTIVE_COMMAND_CONSUMED = False
 TARGET_CANDIDATE_PUBLISHER = None
 SORT_TASK_PUBLISHER = None
 VISION_HISTORY = []
 YOLO_PAUSED_FOR_SORT = False
+PENDING_SORT = None  # {"command_id", "command", "kept_ids", "shortages"}
 LAST_ROBOT_HEARTBEAT = 0.0
 LAST_DEPTH_FRAME = 0.0
 FRAMES = {
@@ -353,7 +375,12 @@ def object_matches_selector(obj, selector):
     if selector.get("name") and str(obj.get("name") or "").lower() != selector["name"]:
         return False
     for key in ("color", "shape", "category"):
-        if selector.get(key) and obj.get(key) != selector[key]:
+        if not selector.get(key):
+            continue
+        obj_value = obj.get(key)
+        if key == "shape" and obj_value is None:
+            continue
+        if obj_value != selector[key]:
             return False
     return True
 
@@ -459,6 +486,26 @@ def coordinates_to_mm(coords, unit):
         "y": float(coords["y"]) * scale,
         "z": float(coords["z"]) * scale,
     }
+
+
+def normalize_grasp_yaw_deg(angle_deg, category, name=None):
+    """OBB 이미지 각도 → 그리퍼 손목 yaw 오프셋(도). 적용 대상이 아니면 None."""
+    if angle_deg is None:
+        return None
+    if category not in OBB_GRASP_ENABLE:
+        return None
+    yaw = float(angle_deg)
+    if OBB_FINGER_PERP:
+        yaw += 90.0
+    yaw += OBB_YAW_OFFSET_DEG
+    yaw = ((yaw + 90.0) % 180.0) - 90.0
+    if yaw > OBB_MAX_DELTA_DEG:
+        yaw = OBB_MAX_DELTA_DEG
+    elif yaw < -OBB_MAX_DELTA_DEG:
+        yaw = -OBB_MAX_DELTA_DEG
+    if name and str(name).lower() in OBB_TOOL_FLIP_180:
+        yaw += 180.0
+    return round(yaw, 2)
 
 
 def is_robot_base_frame(frame):
@@ -626,16 +673,67 @@ def object_confidence(obj):
         return 0.0
 
 
+def _median(values):
+    cleaned = []
+    for v in values:
+        if v is None:
+            continue
+        try:
+            cleaned.append(float(v))
+        except (TypeError, ValueError):
+            continue
+    if not cleaned:
+        return None
+    cleaned.sort()
+    n = len(cleaned)
+    mid = n // 2
+    return cleaned[mid] if n % 2 else 0.5 * (cleaned[mid - 1] + cleaned[mid])
+
+
+def _apply_median_position(obj, frames):
+    bbox = obj.get("bbox")
+    if isinstance(bbox, dict):
+        for field in ("cx", "cy"):
+            m = _median([(f.get("bbox") or {}).get(field) for f in frames])
+            if m is not None:
+                bbox[field] = m
+    pixel = obj.get("pixel")
+    if isinstance(pixel, dict):
+        for field in ("x", "y"):
+            m = _median([(f.get("pixel") or {}).get(field) for f in frames])
+            if m is not None:
+                pixel[field] = m
+    m = _median([f.get("depth_mm") for f in frames])
+    if m is not None:
+        obj["depth_mm"] = m
+    coords = obj.get("coordinates")
+    if isinstance(coords, (list, tuple)) and coords:
+        median_coords = list(coords)
+        for i in range(len(coords)):
+            vals = []
+            for f in frames:
+                fc = f.get("coordinates")
+                if isinstance(fc, (list, tuple)) and len(fc) > i:
+                    vals.append(fc[i])
+            m = _median(vals)
+            if m is not None:
+                median_coords[i] = m
+        obj["coordinates"] = median_coords
+
+
 def make_stable_sort_vision(command, vision):
     snapshots = read_recent_vision_snapshots()
     if not snapshots:
         snapshots = [vision]
 
-    requested_targets = set(command.get("targets") or [])
+    total_frames = len(snapshots)
+    raw_targets = command.get("targets") or []
+    target_selectors = [parse_object_selector(t) for t in raw_targets]
+    target_selectors = [s for s in target_selectors if s]
     merged = {}
     for snapshot in snapshots:
         for obj in (snapshot.get("objects") or []):
-            if requested_targets and obj.get("category") not in requested_targets:
+            if target_selectors and not any(object_matches_selector(obj, sel) for sel in target_selectors):
                 continue
             if object_is_excluded(obj, command.get("exclude")):
                 continue
@@ -643,21 +741,33 @@ def make_stable_sort_vision(command, vision):
             current = merged.get(key)
             if current is None:
                 merged[key] = {
-                    "object": obj,
-                    "seen_count": 1,
-                    "confidence": object_confidence(obj),
+                    "best": obj,
+                    "best_confidence": object_confidence(obj),
+                    "frames": [obj],
                 }
                 continue
-            current["seen_count"] += 1
+            current["frames"].append(obj)
             confidence = object_confidence(obj)
-            if confidence >= current["confidence"]:
-                current["object"] = obj
-                current["confidence"] = confidence
+            if confidence >= current["best_confidence"]:
+                current["best"] = obj
+                current["best_confidence"] = confidence
+
+    if total_frames >= VISION_STABLE_MIN_FRAMES:
+        min_required = max(VISION_STABLE_MIN_FRAMES, int(round(total_frames * VISION_STABLE_RATIO)))
+    else:
+        min_required = 1
 
     objects = []
+    dropped = 0
     for item in merged.values():
-        obj = json.loads(json.dumps(item["object"], ensure_ascii=False))
-        obj["stable_seen_count"] = item["seen_count"]
+        seen = len(item["frames"])
+        if seen < min_required:
+            dropped += 1
+            continue
+        obj = json.loads(json.dumps(item["best"], ensure_ascii=False))
+        _apply_median_position(obj, item["frames"])
+        obj["stable_seen_count"] = seen
+        obj["stable_total_frames"] = total_frames
         objects.append(obj)
 
     objects.sort(key=lambda obj: (
@@ -675,10 +785,70 @@ def make_stable_sort_vision(command, vision):
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "source": "recent_vision_history",
             "history_seconds": VISION_HISTORY_SECONDS,
-            "history_frames": len(snapshots),
+            "history_frames": total_frames,
             "object_count": len(objects),
+            "min_required_frames": min_required,
+            "stable_ratio": VISION_STABLE_RATIO,
+            "dropped_unstable": dropped,
             "frozen": True,
         },
+    }
+
+
+def apply_keep_selection(stable_vision, command, locked_kept_ids=None):
+    """keep 룰 적용. ID 잠금 우선, 그 다음 신뢰도 desc."""
+    keep_rules = command.get("keep") or []
+    objects = stable_vision.get("objects") or []
+
+    if not keep_rules:
+        return {
+            "kept_objects": [],
+            "sortable_objects": list(objects),
+            "shortages": [],
+            "kept_ids": [],
+        }
+
+    locked = set(locked_kept_ids or [])
+    kept_ids = set()
+    kept_objects = []
+    shortages = []
+
+    for rule in keep_rules:
+        if not isinstance(rule, dict):
+            continue
+        selector_text = rule.get("selector")
+        try:
+            count = int(rule.get("count", 0))
+        except (TypeError, ValueError):
+            count = 0
+        if not selector_text or count <= 0:
+            continue
+        sel = parse_object_selector(selector_text)
+        if not sel:
+            continue
+        matches = [o for o in objects if object_matches_selector(o, sel)]
+        locked_matches = [o for o in matches if o.get("id") in locked]
+        unlocked = [o for o in matches if o.get("id") not in locked]
+        unlocked.sort(key=lambda o: object_confidence(o), reverse=True)
+        ordered = locked_matches + unlocked
+        chosen = ordered[:count]
+        for obj in chosen:
+            kept_ids.add(obj.get("id"))
+            kept_objects.append(obj)
+        if len(matches) < count:
+            shortages.append({
+                "selector": selector_text,
+                "required": count,
+                "matched": len(matches),
+                "deficit": count - len(matches),
+            })
+
+    sortable = [o for o in objects if o.get("id") not in kept_ids]
+    return {
+        "kept_objects": kept_objects,
+        "sortable_objects": sortable,
+        "shortages": shortages,
+        "kept_ids": list(kept_ids),
     }
 
 
@@ -764,8 +934,95 @@ def sync_yolo_pause_from_robot(robot):
         print(f"[robot_web] YOLO {'paused for sort task' if should_pause else 'resumed'}")
 
 
+def clear_pending_sort():
+    global PENDING_SORT
+    with PENDING_SORT_LOCK:
+        PENDING_SORT = None
+
+
+def format_shortage_message(shortages):
+    if not shortages:
+        return ""
+    parts = []
+    for s in shortages:
+        sel = s.get("selector", "?")
+        deficit = s.get("deficit", 0)
+        parts.append(f"{sel} {deficit}개 부족")
+    return " · ".join(parts) + " — 추가 후 자동 시작"
+
+
+def process_pending_sort_if_ready():
+    """vision 업데이트마다 호출. PENDING_SORT가 있으면 재평가하고, 부족 해소 시 task 발행."""
+    global PENDING_SORT
+    with PENDING_SORT_LOCK:
+        pending = PENDING_SORT
+    if not pending:
+        return
+
+    state = read_state()
+    vision = state.get("vision") or {}
+    command = pending["command"]
+    stable_vision = make_stable_sort_vision(command, vision)
+    keep_result = apply_keep_selection(stable_vision, command, locked_kept_ids=pending.get("kept_ids"))
+    snap_meta = stable_vision.setdefault("snapshot", {})
+    snap_meta["kept_ids"] = keep_result["kept_ids"]
+    snap_meta["shortages"] = keep_result["shortages"]
+
+    robot = dict(state.get("robot") or {})
+    robot.update({
+        "topic": "/robot/status",
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "raw_text": command.get("raw_text", robot.get("raw_text", "")),
+    })
+
+    if keep_result["shortages"]:
+        with PENDING_SORT_LOCK:
+            PENDING_SORT = {**pending, "kept_ids": keep_result["kept_ids"]}
+        robot.update({
+            "state": "sort_pending_items",
+            "message": format_shortage_message(keep_result["shortages"]),
+            "target_pose_preview": {
+                "snapshot": stable_vision.get("snapshot"),
+                "object_count": len(keep_result["sortable_objects"]),
+                "kept_count": len(keep_result["kept_objects"]),
+                "shortages": keep_result["shortages"],
+                "remaining_summary": summarize_object_categories(keep_result["sortable_objects"]),
+                "frozen": False,
+            },
+            "task_progress": {"current": 0, "total": len(keep_result["sortable_objects"])},
+        })
+        update_state("robot", robot)
+        return
+
+    with PENDING_SORT_LOCK:
+        PENDING_SORT = None
+
+    sortable_vision = {**stable_vision, "objects": keep_result["sortable_objects"], "total_count": len(keep_result["sortable_objects"])}
+    snapshot_image_path = save_sort_snapshot_image(command.get("command_id"), sortable_vision)
+    if snapshot_image_path:
+        snap_meta["image_path"] = snapshot_image_path
+    task = make_sort_task(command, sortable_vision)
+    sync_yolo_pause_from_robot({"state": "sort_requested"})
+    kept_msg = f", {len(keep_result['kept_objects'])}개 보존" if keep_result["kept_objects"] else ""
+    robot.update({
+        "state": "sort_requested",
+        "message": f"부족 해소. 정리 대상 {len(keep_result['sortable_objects'])}개{kept_msg}",
+        "target_pose_preview": {
+            "snapshot": sortable_vision.get("snapshot"),
+            "object_count": len(keep_result["sortable_objects"]),
+            "kept_count": len(keep_result["kept_objects"]),
+            "shortages": [],
+            "remaining_summary": summarize_object_categories(keep_result["sortable_objects"]),
+            "frozen": True,
+        },
+        "task_progress": {"current": 0, "total": len(keep_result["sortable_objects"])},
+    })
+    update_state("robot", robot)
+    publish_sort_task(task)
+
+
 def refresh_robot_target():
-    global ACTIVE_COMMAND_CONSUMED
+    global ACTIVE_COMMAND_CONSUMED, PENDING_SORT
     if not ACTIVE_COMMAND_ID or ACTIVE_COMMAND_CONSUMED:
         return
 
@@ -786,27 +1043,59 @@ def refresh_robot_target():
 
     if is_sort_command(command) and not is_pick_command(command):
         stable_vision = make_stable_sort_vision(command, vision)
-        filtered_objects = stable_vision.get("objects") or []
-        task = make_sort_task(command, stable_vision)
-        ACTIVE_COMMAND_CONSUMED = True
-        sync_yolo_pause_from_robot({"state": "sort_requested"})
-        robot.update({
-            "state": "sort_requested",
-            "current_target_id": None,
-            "message": f"최근 화면을 고정했습니다. 정리 대상 {len(filtered_objects)}개",
-            "target": None,
-            "target_pose_preview": {
-                "snapshot": stable_vision.get("snapshot"),
-                "object_count": len(filtered_objects),
-                "remaining_summary": summarize_object_categories(filtered_objects),
-                "frozen": True,
-            },
-            "task_progress": {
-                "current": 0,
-                "total": len(filtered_objects),
-            },
-        })
-        publish_sort_task(task)
+        keep_result = apply_keep_selection(stable_vision, command, locked_kept_ids=None)
+        snap_meta = stable_vision.setdefault("snapshot", {})
+        snap_meta["kept_ids"] = keep_result["kept_ids"]
+        snap_meta["shortages"] = keep_result["shortages"]
+
+        if keep_result["shortages"]:
+            with PENDING_SORT_LOCK:
+                PENDING_SORT = {
+                    "command_id": command.get("command_id"),
+                    "command": command,
+                    "kept_ids": keep_result["kept_ids"],
+                }
+            ACTIVE_COMMAND_CONSUMED = True
+            robot.update({
+                "state": "sort_pending_items",
+                "current_target_id": None,
+                "message": format_shortage_message(keep_result["shortages"]),
+                "target": None,
+                "target_pose_preview": {
+                    "snapshot": stable_vision.get("snapshot"),
+                    "object_count": len(keep_result["sortable_objects"]),
+                    "kept_count": len(keep_result["kept_objects"]),
+                    "shortages": keep_result["shortages"],
+                    "remaining_summary": summarize_object_categories(keep_result["sortable_objects"]),
+                    "frozen": False,
+                },
+                "task_progress": {"current": 0, "total": len(keep_result["sortable_objects"])},
+            })
+        else:
+            sortable_vision = {**stable_vision, "objects": keep_result["sortable_objects"], "total_count": len(keep_result["sortable_objects"])}
+            snapshot_image_path = save_sort_snapshot_image(command.get("command_id"), sortable_vision)
+            if snapshot_image_path:
+                snap_meta["image_path"] = snapshot_image_path
+            task = make_sort_task(command, sortable_vision)
+            ACTIVE_COMMAND_CONSUMED = True
+            sync_yolo_pause_from_robot({"state": "sort_requested"})
+            kept_msg = f", {len(keep_result['kept_objects'])}개 보존" if keep_result["kept_objects"] else ""
+            robot.update({
+                "state": "sort_requested",
+                "current_target_id": None,
+                "message": f"최근 화면을 고정했습니다. 정리 대상 {len(keep_result['sortable_objects'])}개{kept_msg}",
+                "target": None,
+                "target_pose_preview": {
+                    "snapshot": sortable_vision.get("snapshot"),
+                    "object_count": len(keep_result["sortable_objects"]),
+                    "kept_count": len(keep_result["kept_objects"]),
+                    "shortages": [],
+                    "remaining_summary": summarize_object_categories(keep_result["sortable_objects"]),
+                    "frozen": True,
+                },
+                "task_progress": {"current": 0, "total": len(keep_result["sortable_objects"])},
+            })
+            publish_sort_task(task)
     elif target:
         should_execute_pick = is_pick_command(command)
         if should_execute_pick:
@@ -852,8 +1141,12 @@ def update_state_and_target(section, payload):
             payload = {**payload, "command_id": ACTIVE_COMMAND_ID}
             update_state("command", payload)
         ACTIVE_COMMAND_CONSUMED = False
+    if section == "command" and payload.get("action") == "stop":
+        clear_pending_sort()
     if section in {"vision", "command"}:
         refresh_robot_target()
+    if section == "vision":
+        process_pending_sort_if_ready()
 
 
 def read_state():
@@ -913,6 +1206,91 @@ def update_frame(kind, frame):
 def read_frame(kind):
     with FRAME_LOCK:
         return FRAMES.get(kind)
+
+
+def _draw_objects_on_image(image, vision):
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return
+    objects = (vision or {}).get("objects") or []
+    source_width = (vision or {}).get("image_width") or image.shape[1]
+    source_height = (vision or {}).get("image_height") or image.shape[0]
+    scale_x = image.shape[1] / max(source_width, 1)
+    scale_y = image.shape[0] / max(source_height, 1)
+    for obj in objects:
+        bbox = obj.get("bbox") or {}
+        if not bbox:
+            continue
+        x1 = int((bbox.get("x_min") or bbox.get("x1") or bbox.get("left") or 0) * scale_x)
+        y1 = int((bbox.get("y_min") or bbox.get("y1") or bbox.get("top") or 0) * scale_y)
+        x2 = int((bbox.get("x_max") or bbox.get("x2") or (bbox.get("x", 0) + bbox.get("width", 0))) * scale_x)
+        y2 = int((bbox.get("y_max") or bbox.get("y2") or (bbox.get("y", 0) + bbox.get("height", 0))) * scale_y)
+        label = obj.get("name") or obj.get("category") or "object"
+        conf = obj.get("confidence")
+        if conf is not None:
+            label = f"{label} {float(conf):.2f}"
+        angle_deg = bbox.get("angle_deg")
+        if angle_deg is not None and obj.get("grasp_yaw_offset_deg") is not None:
+            label = f"{label} {float(angle_deg):.0f}deg"
+        seen = obj.get("stable_seen_count")
+        total = obj.get("stable_total_frames")
+        if seen is not None and total:
+            label = f"{label} [{seen}/{total}]"
+        color = YOLO_CLASS_COLORS.get(obj.get("class_name")) or YOLO_CLASS_COLORS.get(obj.get("name"))
+        color = color or DETECTION_COLOR_BGR.get(obj.get("color"), (0, 255, 0))
+        points = bbox.get("points")
+        if isinstance(points, list) and len(points) >= 3:
+            try:
+                pts = np.array(
+                    [[int(float(p["x"]) * scale_x), int(float(p["y"]) * scale_y)] for p in points],
+                    dtype=np.int32,
+                )
+                cv2.polylines(image, [pts], isClosed=True, color=color, thickness=2)
+            except Exception:
+                cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+        else:
+            cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+        cv2.putText(image, label, (x1, max(18, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
+
+
+def save_sort_snapshot_image(command_id, stable_vision=None):
+    frame_bytes = read_frame("color")
+    if not frame_bytes:
+        return None
+    try:
+        import cv2
+        import numpy as np
+        os.makedirs(SORT_SNAPSHOT_DIR, exist_ok=True)
+        ts = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+        cid = str(command_id or "noid").replace("/", "_").replace(" ", "_")
+        path = os.path.join(SORT_SNAPSHOT_DIR, f"sort_{ts}_{cid}.jpg")
+
+        out_bytes = frame_bytes
+        if stable_vision and (stable_vision.get("objects") or []):
+            arr = np.frombuffer(frame_bytes, dtype=np.uint8)
+            image = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if image is not None:
+                _draw_objects_on_image(image, stable_vision)
+                snap = stable_vision.get("snapshot") or {}
+                header = f"sort {len(stable_vision.get('objects') or [])} objs"
+                if snap.get("history_frames") is not None:
+                    header += f" | hist {snap.get('history_frames')}f"
+                if snap.get("dropped_unstable") is not None:
+                    header += f" | dropped {snap.get('dropped_unstable')}"
+                cv2.putText(image, header, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 200, 255), 2)
+                ok, buf = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+                if ok:
+                    out_bytes = buf.tobytes()
+
+        with open(path, "wb") as fh:
+            fh.write(out_bytes)
+        print(f"[robot_web] Saved sort snapshot: {path}")
+        return path
+    except Exception as exc:
+        print(f"[robot_web] Failed to save sort snapshot: {exc}")
+        return None
 
 
 def publish_wake_word_event(confidence=None):
@@ -1357,11 +1735,14 @@ def start_ros_bridge():
             if self.depth_frame is None:
                 return None
             h, w = self.depth_frame.shape[:2]
-            x1, y1 = max(0, x - 2), max(0, y - 2)
-            x2, y2 = min(w, x + 3), min(h, y + 3)
-            patch = self.depth_frame[y1:y2, x1:x2]
-            valid = patch[patch > 0]
-            return float(np.median(valid)) if len(valid) else None
+            for radius in (2, 5, 10, 20):
+                x1, y1 = max(0, x - radius), max(0, y - radius)
+                x2, y2 = min(w, x + radius + 1), min(h, y + radius + 1)
+                patch = self.depth_frame[y1:y2, x1:x2]
+                valid = patch[patch > 0]
+                if len(valid) >= 5:
+                    return float(np.median(valid))
+            return None
 
         def pixel_to_3d(self, x, y, z_mm):
             if self.intrinsics is None:
@@ -1406,6 +1787,17 @@ def start_ros_bridge():
                     points = None
                     if hasattr(box, "xyxyxyxy"):
                         points = self.array_values(box.xyxyxyxy[0]).reshape(-1, 2)
+                    angle_deg = None
+                    obb_w = None
+                    obb_h = None
+                    if hasattr(box, "xywhr"):
+                        try:
+                            xywhr = self.array_values(box.xywhr[0])
+                            obb_w = float(xywhr[2])
+                            obb_h = float(xywhr[3])
+                            angle_deg = math.degrees(float(xywhr[4]))
+                        except Exception:
+                            angle_deg = None
                     if points is not None:
                         x1, y1 = points.min(axis=0)
                         x2, y2 = points.max(axis=0)
@@ -1422,6 +1814,9 @@ def start_ros_bridge():
                         "confidence": conf,
                         "bbox_mode": "obb",
                         "obb_points": obb_points,
+                        "obb_angle_deg": angle_deg,
+                        "obb_w": obb_w,
+                        "obb_h": obb_h,
                     })
             return detections
 
@@ -1454,7 +1849,10 @@ def start_ros_bridge():
                     conf = detection["confidence"]
                     cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
                     z_mm = self.get_depth_at(cx, cy)
-                    coords = self.pixel_to_3d(cx, cy, z_mm) if z_mm else None
+                    if not z_mm:
+                        self.get_logger().warn(f"YOLO {cls_name} at ({cx},{cy}): no depth, dropping")
+                        continue
+                    coords = self.pixel_to_3d(cx, cy, z_mm)
                     color_name = parsed.get("color")
                     shape = parsed.get("shape")
                     category = parsed.get("category")
@@ -1478,7 +1876,15 @@ def start_ros_bridge():
                     }
                     if detection.get("obb_points"):
                         bbox["points"] = detection["obb_points"]
-                    objects.append({
+                    obb_angle_deg = detection.get("obb_angle_deg")
+                    if obb_angle_deg is not None:
+                        bbox["angle_deg"] = round(float(obb_angle_deg), 2)
+                    if detection.get("obb_w") is not None:
+                        bbox["obb_w"] = round(float(detection["obb_w"]), 1)
+                    if detection.get("obb_h") is not None:
+                        bbox["obb_h"] = round(float(detection["obb_h"]), 1)
+                    grasp_yaw_offset_deg = normalize_grasp_yaw_deg(obb_angle_deg, category, parsed.get("name") or cls_name)
+                    obj_record = {
                         "id": object_id,
                         "category": category,
                         "name": parsed.get("name") or cls_name,
@@ -1492,7 +1898,10 @@ def start_ros_bridge():
                         "coordinate_frame": VISION_COORDINATE_FRAME,
                         "coordinate_unit": VISION_COORDINATE_UNIT,
                         "coordinates": coordinates,
-                    })
+                    }
+                    if grasp_yaw_offset_deg is not None:
+                        obj_record["grasp_yaw_offset_deg"] = grasp_yaw_offset_deg
+                    objects.append(obj_record)
 
                 update_state_and_target("vision", {
                     "topic": "/vision/detected_objects",

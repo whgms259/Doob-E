@@ -19,7 +19,12 @@ VELOCITY = float(os.environ.get("ROBOT_SORT_VEL", "30.0"))
 ACCEL = float(os.environ.get("ROBOT_SORT_ACC", "30.0"))
 PICK_VELOCITY = float(os.environ.get("ROBOT_SORT_PICK_VEL", "12.0"))
 PICK_ACCEL = float(os.environ.get("ROBOT_SORT_PICK_ACC", "12.0"))
-PICK_DESCEND_MM = float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM", "-15.0"))
+PICK_DESCEND_MM = float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM", "-20.0"))
+PICK_DESCEND_MM_BY_CATEGORY = {
+    "nut": float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM_NUT", str(PICK_DESCEND_MM))),
+    "bolt": float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM_BOLT", str(PICK_DESCEND_MM))),
+    "tool": float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM_TOOL", str(PICK_DESCEND_MM))),
+}
 PICK_LIFT_MM = float(os.environ.get("ROBOT_SORT_PICK_LIFT_MM", "20.0"))
 DROP_APPROACH_MM = float(os.environ.get("ROBOT_SORT_DROP_APPROACH_MM", "30.0"))
 ORIGIN_POS = [
@@ -150,7 +155,12 @@ def object_matches_selector(obj, selector):
     if selector.get("name") and str(obj.get("name") or "").lower() != selector["name"]:
         return False
     for key in ("color", "shape", "category"):
-        if selector.get(key) and obj.get(key) != selector[key]:
+        if not selector.get(key):
+            continue
+        obj_value = obj.get(key)
+        if key == "shape" and obj_value is None:
+            continue
+        if obj_value != selector[key]:
             return False
     return True
 
@@ -285,12 +295,24 @@ class RobotSortNode(Node):
             self.get_logger().error(f"Invalid sort task: {exc}")
 
     def filter_objects(self, vision, command):
-        targets = set(command.get("targets") or ["nut", "bolt", "tool"])
+        raw_targets = command.get("targets") or ["nut", "bolt", "tool"]
+        targets = [parse_exclude_entry(t) for t in raw_targets]
+        targets = [t for t in targets if t]
         exclude = command.get("exclude") or []
-        return [
-            obj for obj in (vision.get("objects") or [])
-            if obj.get("category") in targets and not object_is_excluded(obj, exclude)
+        all_objects = vision.get("objects") or []
+        filtered = [
+            obj for obj in all_objects
+            if any(object_matches_selector(obj, sel) for sel in targets)
+            and not object_is_excluded(obj, exclude)
         ]
+        self.get_logger().info(
+            f"[filter_objects] raw_targets={raw_targets} "
+            f"selectors={targets} "
+            f"vision_count={len(all_objects)} "
+            f"vision_summary={[(o.get('id'), o.get('category'), o.get('name')) for o in all_objects]} "
+            f"filtered_count={len(filtered)}"
+        )
+        return filtered
 
     def get_current_pose(self):
         if not self.dsr_api:
@@ -320,11 +342,15 @@ class RobotSortNode(Node):
         command = task.get("command") or {}
         vision = task.get("vision") or {}
         objects = self.filter_objects(vision, command)
+        self.get_logger().info(f"[resolve_plan] command={command.get('command_id')} targets={command.get('targets')} -> {len(objects)} objs to process")
         plan = []
         errors = []
         for obj in objects:
+            self.get_logger().info(f"[resolve] {obj.get('id')} cat={obj.get('category')} name={obj.get('name')} color={obj.get('color')} shape={obj.get('shape')}")
             item_label = build_item_label(obj)
+            self.get_logger().info(f"[resolve] {obj.get('id')} item_label={item_label}")
             drop_pose = self.bin_positions.get(item_label) if item_label else None
+            self.get_logger().info(f"[resolve] {obj.get('id')} drop_pose={'present' if drop_pose else 'MISSING'}")
             if not item_label:
                 errors.append((obj, "label_mapping_failed"))
                 continue
@@ -333,23 +359,37 @@ class RobotSortNode(Node):
                 continue
             try:
                 coords_mm, coordinate_source = self.get_robot_base_coordinates(obj)
+                self.get_logger().info(f"[resolve] {obj.get('id')} base_coords={coords_mm} via {coordinate_source}")
             except Exception as exc:
+                self.get_logger().info(f"[resolve] {obj.get('id')} base_transform FAILED: {exc}")
                 errors.append((obj, f"base_transform_failed:{exc}"))
                 continue
+            yaw_offset = obj.get("grasp_yaw_offset_deg")
+            try:
+                yaw_offset_val = float(yaw_offset) if yaw_offset is not None else 0.0
+            except (TypeError, ValueError):
+                yaw_offset_val = 0.0
+            pick_rz = ORIGIN_POS[5] + yaw_offset_val
             pick_pose = [
                 coords_mm["x"],
                 coords_mm["y"],
                 coords_mm["z"],
                 ORIGIN_POS[3],
                 ORIGIN_POS[4],
-                ORIGIN_POS[5],
+                pick_rz,
             ]
+            if yaw_offset_val:
+                self.get_logger().info(
+                    f"OBB yaw applied: {obj.get('id')} offset={yaw_offset_val:+.1f}° "
+                    f"rz={ORIGIN_POS[5]:.2f}→{pick_rz:.2f}"
+                )
             plan.append({
                 "object": obj,
                 "item_label": item_label,
                 "coordinate_source": coordinate_source,
                 "pick_pose": pick_pose,
                 "drop_pose": [float(value) for value in drop_pose[:6]],
+                "grasp_yaw_offset_deg": yaw_offset_val,
             })
         return plan, errors
 
@@ -385,6 +425,8 @@ class RobotSortNode(Node):
         drop_pose = item["drop_pose"]
         drop_high = drop_pose[:2] + [drop_pose[2] + DROP_APPROACH_MM] + drop_pose[3:]
         completed = index - 1
+        category = obj.get("category")
+        descend_mm = PICK_DESCEND_MM_BY_CATEGORY.get(category, PICK_DESCEND_MM)
 
         preview = {
             "item_label": item_label,
@@ -392,7 +434,7 @@ class RobotSortNode(Node):
             "pick_pose": pick_pose,
             "drop_pose": drop_pose,
             "drop_approach_pose": drop_high,
-            "pick_descend_mm": PICK_DESCEND_MM,
+            "pick_descend_mm": descend_mm,
             "pick_lift_mm": PICK_LIFT_MM,
             "travel_vel": VELOCITY,
             "travel_acc": ACCEL,
@@ -410,7 +452,7 @@ class RobotSortNode(Node):
             target_pose_preview=preview,
             task_progress={"current": completed, "total": total},
         )
-        self.get_logger().info(f"Plan {index}/{total}: {object_id} {item_label}")
+        self.get_logger().info(f"Plan {index}/{total}: {object_id} {item_label} (category={category} descend={descend_mm}mm)")
         self.get_logger().info(f"Pick pose: {pick_pose}")
         self.get_logger().info(f"Drop pose: {drop_pose}")
 
@@ -421,7 +463,7 @@ class RobotSortNode(Node):
         self.publish_status(state="moving", current_target_id=object_id, message=f"{item_label} 픽업 위치로 이동", raw_text=raw_text, target=obj, target_pose_preview=preview, task_progress={"current": completed, "total": total})
         self.move_linear(pick_pose)
         self.publish_status(state="picking", current_target_id=object_id, message=f"{item_label} 집는 중", raw_text=raw_text, target=obj, target_pose_preview=preview, task_progress={"current": completed, "total": total})
-        self.move_linear([0, 0, PICK_DESCEND_MM, 0, 0, 0], relative=True, vel=PICK_VELOCITY, acc=PICK_ACCEL)
+        self.move_linear([0, 0, descend_mm, 0, 0, 0], relative=True, vel=PICK_VELOCITY, acc=PICK_ACCEL)
         self.close_gripper()
         self.move_linear([0, 0, PICK_LIFT_MM, 0, 0, 0], relative=True, vel=PICK_VELOCITY, acc=PICK_ACCEL)
         self.publish_status(state="moving", current_target_id=object_id, message=f"{item_label} 드롭 위치로 이동", raw_text=raw_text, target=obj, target_pose_preview=preview, task_progress={"current": completed, "total": total})

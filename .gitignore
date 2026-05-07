@@ -24,3 +24,6 @@ mobileclip2_b.ts
 *.pt.bak.*
 *.onnx
 *.engine
+
+# Sort debug snapshots
+robot_web/snapshots/

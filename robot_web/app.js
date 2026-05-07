@@ -218,7 +218,7 @@ function normalizeBbox(rawBbox, rawMode, imageWidth, imageHeight) {
     xMax = Math.max(0, Math.min(imageWidth, xMax));
     yMin = Math.max(0, Math.min(imageHeight, yMin));
     yMax = Math.max(0, Math.min(imageHeight, yMax));
-    return {
+    const normalized = {
         x: xMin,
         y: yMin,
         width: Math.max(0, xMax - xMin),
@@ -226,6 +226,17 @@ function normalizeBbox(rawBbox, rawMode, imageWidth, imageHeight) {
         cx: xMin + Math.max(0, xMax - xMin) / 2,
         cy: yMin + Math.max(0, yMax - yMin) / 2
     };
+    if (!Array.isArray(rawBbox) && Array.isArray(rawBbox.points) && rawBbox.points.length >= 3) {
+        normalized.points = rawBbox.points
+            .map((p) => ({ x: Number(p.x), y: Number(p.y) }))
+            .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+        if (normalized.points.length < 3) delete normalized.points;
+    }
+    if (!Array.isArray(rawBbox) && rawBbox.angle_deg != null) {
+        const angle = Number(rawBbox.angle_deg);
+        if (Number.isFinite(angle)) normalized.angle_deg = angle;
+    }
+    return normalized;
 }
 
 function normalizeCommandData(rawCommand) {
@@ -383,6 +394,39 @@ function applyAppState(nextState) {
     if (shouldTriggerWake) onWakeWordDetected(normalizedState.voice);
     if (wasInitialized) maybeSpeakState(normalizedState);
     if (adminMode) renderAdminHud();
+    renderShortageModal(normalizedState);
+}
+
+function renderShortageModal(state) {
+    const modal = document.getElementById("shortageModal");
+    if (!modal) return;
+    const robot = state?.robot || {};
+    const preview = robot.target_pose_preview || {};
+    const shortages = preview.shortages || [];
+    if (robot.state !== "sort_pending_items" || shortages.length === 0) {
+        modal.hidden = true;
+        return;
+    }
+    const list = document.getElementById("shortageList");
+    if (list) {
+        list.innerHTML = shortages.map((s) => {
+            const sel = (s.selector || "?").replaceAll("_", " ");
+            return `<div class="shortage-row"><span>${escapeHtml(sel)}</span><strong>${s.deficit}개 부족 (${s.matched}/${s.required})</strong></div>`;
+        }).join("");
+    }
+    modal.hidden = false;
+}
+
+async function cancelPendingSort() {
+    try {
+        await fetch("/api/command", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "stop", raw_text: "정지", targets: [], exclude: [], keep: [] })
+        });
+    } catch (e) {
+        console.error("cancelPendingSort failed", e);
+    }
 }
 
 async function pollStatusOnce() {
@@ -815,15 +859,29 @@ function renderDetectionMap() {
     }
 
     const bboxOverlays = appState.vision.objects.filter((object) => object.bbox).map((object) => {
-        const { x, y, width, height } = object.bbox;
+        const { x, y, width, height, points, angle_deg } = object.bbox;
         const destination = getDestination(object, appState.command) || "-";
         const extraClass = classify(object);
         const checkmark = sortCompletedIds.has(object.id) ? "✓ " : "";
-        const label = `${checkmark}${object.name || formatObjectLabel(object)} ${formatConfidence(object.confidence)} -> ${destination}`;
+        const angleSuffix = (Number.isFinite(angle_deg) && Number.isFinite(object.grasp_yaw_offset_deg))
+            ? ` ${Math.round(angle_deg)}°`
+            : "";
+        const label = `${checkmark}${object.name || formatObjectLabel(object)}${angleSuffix} ${formatConfidence(object.confidence)} -> ${destination}`;
+        const labelX = x;
+        const labelY = Math.max(16, y - 8);
+        if (Array.isArray(points) && points.length >= 3) {
+            const pointsAttr = points.map((p) => `${p.x},${p.y}`).join(" ");
+            return `
+                <g class="camera-bbox ${extraClass}">
+                    <polygon points="${pointsAttr}" />
+                    <text x="${labelX}" y="${labelY}">${escapeHtml(label)}</text>
+                </g>
+            `;
+        }
         return `
             <g class="camera-bbox ${extraClass}">
                 <rect x="${x}" y="${y}" width="${width}" height="${height}" rx="0" />
-                <text x="${x}" y="${Math.max(16, y - 8)}">${escapeHtml(label)}</text>
+                <text x="${labelX}" y="${labelY}">${escapeHtml(label)}</text>
             </g>
         `;
     }).join("");

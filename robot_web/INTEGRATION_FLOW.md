@@ -208,3 +208,4 @@ http://127.0.0.1:8000
 - 단일 pick은 `robot_action_node.py`, 정리/place는 `robot_sort_node.py`로 분리했습니다.
 - `robot_sort_node.py`는 sungyu Firebase 코드 스키마를 반영했지만, 실제 실행 전에는 반드시 dry-run으로 목적지 매핑을 확인해야 합니다.
 - yellow/triangle 슬롯은 현재 최신 sungyu 스키마에 없으므로 목적지 매핑에 실패할 수 있습니다.
+

@@ -106,6 +106,14 @@
 </div>
 
 <div id="ttsCaption" aria-live="polite"></div>
+<div id="shortageModal" class="shortage-modal" hidden>
+    <div class="shortage-card">
+        <div class="shortage-title">⚠ 작업 대기 중</div>
+        <div class="shortage-list" id="shortageList"></div>
+        <div class="shortage-hint">필요한 물건을 작업대에 추가하면 자동으로 시작됩니다.</div>
+        <button class="shortage-cancel" onclick="cancelPendingSort()">정지</button>
+    </div>
+</div>
 <div id="status">Waiting for camera... Hover zone enables hand clicks</div>
 <div id="hoverZone" aria-hidden="true">
     <div class="hover-zone-label">Hover Zone</div>
@@ -124,6 +132,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
 
-<script src="./app.js?v=20260503-hand-clicks-color"></script>
+<script src="./app.js?v=20260507-keep-shortage"></script>
 </body>
 </html>
