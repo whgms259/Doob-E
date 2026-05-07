@@ -49,10 +49,12 @@ TTS_INSTRUCTIONS = os.environ.get(
     "한국어로 짧고 자연스럽게 말하세요. 정비소 도우미 로봇처럼 낮고 차분한 남성 톤을 유지하세요.",
 )
 TTS_MAX_CHARS = int(os.environ.get("ROBOT_TTS_MAX_CHARS", "160"))
-GRIPPER_TO_CAMERA_PATH = os.environ.get(
-    "ROBOT_GRIPPER_TO_CAMERA",
-    "/home/rokey/corecode/Calibration_Tutorial/T_gripper2camera.npy",
+# Default: workspace-internal calibration (src/calibration/T_gripper2camera.npy).
+# Override with ROBOT_GRIPPER_TO_CAMERA env when using a different calibration.
+_DEFAULT_CALIB_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "calibration", "T_gripper2camera.npy")
 )
+GRIPPER_TO_CAMERA_PATH = os.environ.get("ROBOT_GRIPPER_TO_CAMERA", _DEFAULT_CALIB_PATH)
 YOLO_CLASSES = ["red bolt", "blue bolt", "green bolt", "yellow bolt"]
 YOLO_CLASS_COLORS = {
     "red bolt": (0, 0, 255),

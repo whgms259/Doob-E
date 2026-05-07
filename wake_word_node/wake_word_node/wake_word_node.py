@@ -18,7 +18,7 @@ consumes the wav file produced here, never the mic itself.
 Configuration (env vars, all optional):
   ROBOT_WAKE_WORD_MODEL      — classifier .pkl path (default doobE.pkl bundled in this package)
   ROBOT_WAKE_WORD_THRESHOLD  — detection threshold (default 0.5)
-  ROBOT_WAKE_WORD_DEVICE     — sounddevice input device index (default 10)
+  ROBOT_WAKE_WORD_DEVICE     — sounddevice input device index. 미설정 시 시스템 default 디바이스 사용 (포터블)
   ROBOT_WAKE_WORD_LABEL      — label string published on /voice/wake_word (default "두비야")
   ROBOT_STT_RECORD_SECONDS   — record length after wake (default 5)
   ROBOT_STT_SAMPLE_RATE      — record sample rate (default 16000)
@@ -57,7 +57,10 @@ class WakeWordNode(DoobENode):
             os.path.join(_PACKAGE_DIR, "models", "doobE.pkl"),
         )
         self.threshold = float(os.environ.get("ROBOT_WAKE_WORD_THRESHOLD", "0.5"))
-        self.device = int(os.environ.get("ROBOT_WAKE_WORD_DEVICE", "10"))
+        # device=None → sounddevice 시스템 default 입력 디바이스 사용. 머신마다 다른 인덱스
+        # 하드코딩하지 않기 위함. 명시 필요 시 ROBOT_WAKE_WORD_DEVICE env로 override.
+        _device_env = os.environ.get("ROBOT_WAKE_WORD_DEVICE")
+        self.device = int(_device_env) if _device_env not in (None, "") else None
         self.wake_word_label = os.environ.get("ROBOT_WAKE_WORD_LABEL", "두비야")
         self.record_seconds = float(os.environ.get("ROBOT_STT_RECORD_SECONDS", "5"))
         self.sample_rate = int(os.environ.get("ROBOT_STT_SAMPLE_RATE", "16000"))

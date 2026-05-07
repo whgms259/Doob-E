@@ -45,10 +45,12 @@ FIREBASE_DB_URL = os.environ.get(
     "ROBOT_FIREBASE_DB_URL",
     "https://bingsu-robot-8ee64-default-rtdb.asia-southeast1.firebasedatabase.app",
 )
-GRIPPER_TO_CAMERA_PATH = os.environ.get(
-    "ROBOT_GRIPPER_TO_CAMERA",
-    "/home/rokey/corecode/Calibration_Tutorial/T_gripper2camera.npy",
+# Default: workspace-internal calibration (src/calibration/T_gripper2camera.npy).
+# Override with ROBOT_GRIPPER_TO_CAMERA env when using a different calibration.
+_DEFAULT_CALIB_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "calibration", "T_gripper2camera.npy")
 )
+GRIPPER_TO_CAMERA_PATH = os.environ.get("ROBOT_GRIPPER_TO_CAMERA", _DEFAULT_CALIB_PATH)
 
 
 COLOR_CODE = {"red": "R", "blue": "B", "green": "G"}

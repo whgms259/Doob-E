@@ -24,10 +24,12 @@ GRIPPER_ENABLED = os.environ.get("ROBOT_GRIPPER_ENABLED", "1").lower() not in {"
 GRIPPER_NAME = os.environ.get("ROBOT_GRIPPER_NAME", "rg2")
 TOOLCHARGER_IP = os.environ.get("ROBOT_TOOLCHARGER_IP", "192.168.1.1")
 TOOLCHARGER_PORT = os.environ.get("ROBOT_TOOLCHARGER_PORT", "502")
-GRIPPER_TO_CAMERA_PATH = os.environ.get(
-    "ROBOT_GRIPPER_TO_CAMERA",
-    "/home/rokey/corecode/Calibration_Tutorial/T_gripper2camera.npy",
+# Default: workspace-internal calibration (src/calibration/T_gripper2camera.npy).
+# Override with ROBOT_GRIPPER_TO_CAMERA env when using a different calibration.
+_DEFAULT_CALIB_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "calibration", "T_gripper2camera.npy")
 )
+GRIPPER_TO_CAMERA_PATH = os.environ.get("ROBOT_GRIPPER_TO_CAMERA", _DEFAULT_CALIB_PATH)
 
 
 def make_approach_pose(base_coords, robot_pose):

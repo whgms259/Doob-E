@@ -25,7 +25,7 @@ N_FEATURE_FRAMES = 16   # train_wakeword.py 와 반드시 일치
 
 DEFAULT_MODEL_PATH = "models/doobE.pkl"
 DEFAULT_THRESHOLD = 0.5
-DEFAULT_DEVICE = 10  # C270 HD WEBCAM: USB Audio (hw:1,0) — 변경 시 이 값만 수정
+DEFAULT_DEVICE = None  # None → sounddevice 시스템 default 입력 디바이스. 머신별 인덱스 하드코딩 회피.
 WARMUP_CHUNKS = N_FEATURE_FRAMES  # 실제 오디오가 feature window를 채울 때까지 분류 보류
 REQUIRED_CONSECUTIVE = 3          # 연속 N프레임 이상 threshold 초과 시에만 감지로 인정
 COOLDOWN_CHUNKS = 20              # 감지 후 약 1.6초간 재판단 억제
@@ -38,7 +38,7 @@ class WakeupWord:
     sklearn 분류기로 "두비야" 여부를 판단합니다.
     """
 
-    def __init__(self, model_path: str = DEFAULT_MODEL_PATH, threshold: float = DEFAULT_THRESHOLD, device: int = DEFAULT_DEVICE):
+    def __init__(self, model_path: str = DEFAULT_MODEL_PATH, threshold: float = DEFAULT_THRESHOLD, device=DEFAULT_DEVICE):
         openwakeword.utils.download_models()
         self.classifier = joblib.load(model_path)
         self.audio_features = AudioFeatures()

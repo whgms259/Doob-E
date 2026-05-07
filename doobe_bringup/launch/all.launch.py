@@ -15,11 +15,29 @@ Phase 2 통합 검증용. server.py와 동등한 동작을 하는지 비교 가�
 
 기본은 보수적: DRY_RUN 켜짐(로봇 안 움직임), pick/sort execution 꺼짐.
 """
+import os
+
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess
 from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+
+
+def _default_robot_web_dir() -> str:
+    """Resolve the workspace-relative path to ``robot_web/``.
+
+    With colcon's ``--symlink-install``, ``__file__`` ends up at the install
+    location (``install/<pkg>/share/<pkg>/launch/all.launch.py``) which is a
+    symlink chain into ``src/doobe_bringup/launch/all.launch.py``. We follow
+    the symlinks via ``os.path.realpath`` to reach the actual source dir, then
+    walk up two levels to ``src/robot_web``.
+
+    Override via ``ROBOT_WEB_DIR`` env var or the ``robot_web_dir`` launch
+    argument when running from a non-symlink build or unusual layout.
+    """
+    here = os.path.dirname(os.path.realpath(__file__))
+    return os.path.abspath(os.path.join(here, "..", "..", "robot_web"))
 
 
 def generate_launch_description():
@@ -114,8 +132,10 @@ def generate_launch_description():
 
     robot_web_dir = DeclareLaunchArgument(
         "robot_web_dir",
-        default_value="/home/sungyu/doobE/src/robot_web",
-        description="robot_action_node.py / robot_sort_node.py가 있는 디렉토리 (절대경로)",
+        default_value=os.environ.get("ROBOT_WEB_DIR", _default_robot_web_dir()),
+        description="robot_action_node.py / robot_sort_node.py가 있는 디렉토리. "
+                    "기본값은 launch 파일 기준 ../../robot_web (symlink-install 가정). "
+                    "변경 시 ROBOT_WEB_DIR env 또는 launch arg 사용.",
     )
 
     return LaunchDescription([

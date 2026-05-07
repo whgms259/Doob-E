@@ -23,23 +23,30 @@ source install/setup.bash
 ### 2. 환경변수 / 시크릿
 
 ```bash
-# 마이크 디바이스 인덱스 확인 (둘 중 하나):
-#   python3 -m sounddevice
-#   python3 -c "import sounddevice as sd; print(sd.query_devices())"
-# '>' 표시가 default input device. 줄 첫 숫자가 인덱스.
-export ROBOT_WAKE_WORD_DEVICE=10
-export ROBOT_STT_DEVICE=10
+# === 필수 시크릿/모델 (gitignored, 직접 배치) ===
 
-# OpenAI API 키 — stt_node/stt_node/.env 파일에 OPENAI_API_KEY=sk-... 형태로 (gitignored)
+# 1. OpenAI API 키 — stt_node/stt_node/.env 파일에 OPENAI_API_KEY=sk-... 형태
+#    이미 sungyu 머신엔 들어있음. 다른 팀원: stt_node/stt_node/.env 새로 만들어 키 입력
 
-# Firebase 키 — robot_web/serviceAccountKey.json (gitignored, 직접 배치)
-# 또는 ROBOT_BIN_POSITIONS_JSON으로 로컬 JSON 지정
-export ROBOT_BIN_POSITIONS_JSON=/path/to/bin_positions.json
+# 2. YOLO 모델 — vision_node/vision_node/models/best.pt (53MB, gitignored)
+#    팀 공유 best.pt를 본인 머신에서 그 위치에 배치
 
-# 캘리브레이션은 src/calibration/T_gripper2camera.npy에 git tracked로 들어있음 (256B, 모두 같은 버전 공유).
-# target_selector_node + web_bridge_node는 자동으로 그 경로 사용.
-# robot_web/{action,sort}_node는 Phase 3 폐기 예정이라 default가 여전히 /home/rokey/... 하드코딩 → 단독 실행 시 override 필요:
-#   export ROBOT_GRIPPER_TO_CAMERA=$PWD/src/calibration/T_gripper2camera.npy
+# 3. wake word 모델 — wake_word_node/wake_word_node/models/doobE.pkl (230KB, gitignored)
+#    팀 공유 doobE.pkl을 본인 머신에서 그 위치에 배치
+
+# 4. Firebase 키 — robot_web/serviceAccountKey.json (gitignored, 직접 배치)
+#    bingsu-robot-8ee64 service account key
+
+# === 자동 처리되는 항목 (env 설정 불필요) ===
+#
+# ✓ 캘리브레이션: src/calibration/T_gripper2camera.npy (git tracked, 256B)
+# ✓ 마이크 디바이스: 미설정 시 시스템 default 사용 (특정 디바이스 강제할 때만 ROBOT_WAKE_WORD_DEVICE)
+# ✓ robot_web 디렉토리: launch가 자동 탐지
+
+# === 선택 override (필요할 때만) ===
+# export ROBOT_WAKE_WORD_DEVICE=9       # default가 안 맞을 때 python3 -m sounddevice로 인덱스 확인 후
+# export ROBOT_GRIPPER_TO_CAMERA=...    # 다른 캘리브 파일 쓸 때
+# export ROBOT_BIN_POSITIONS_JSON=...   # Firebase 안 쓰고 로컬 JSON 쓸 때
 ```
 
 ### 3. ROS_DOMAIN_ID 합의
@@ -90,7 +97,6 @@ ros2 topic list | grep camera
 ```bash
 cd ~/doobE
 source install/setup.bash
-export ROBOT_WAKE_WORD_DEVICE=9    # 본인 환경의 마이크 인덱스
 ros2 launch doobe_bringup all.launch.py
 # 기본값: dry_run:=true, execute_pick:=false, execute_sort:=false, headless:=false
 ```
