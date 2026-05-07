@@ -190,7 +190,41 @@
 
 ---
 
-## 5. 토픽 책임 매트릭스
+## 5. 노드 내부 계약 — `/voice/wake_word`
+
+**범위:** 시스템 전역 SSOT 인터페이스(1·2·3)는 아니지만, `wake_word_node` ↔ `stt_node` 간 계약. 마이크 단일 인스턴스 결정에 따라 정식화.
+
+**발신:** `wake_word_node` → **수신:** `stt_node`
+
+```json
+{
+  "topic": "/voice/wake_word",
+  "timestamp": "2026-05-07T15:00:00Z",
+  "wake_word": "두비야",
+  "audio_path": "/tmp/doobe_wake_a1b2c3.wav",
+  "audio_format": {
+    "sample_rate": 16000,
+    "channels": 1,
+    "encoding": "pcm_s16le"
+  },
+  "duration_sec": 5.0
+}
+```
+
+**필드:**
+- `wake_word`: 매칭된 wake word (`"두비"` | `"두비야"`)
+- `audio_path`: 5초 녹음 wav 파일 절대 경로. **파일 소유권은 stt_node로 이양** — stt_node가 처리 후 삭제
+- `audio_format`: 녹음 포맷 (현재 16kHz mono PCM 16-bit LE 고정)
+- `duration_sec`: 녹음 길이 (현재 5초 고정, 추후 VAD 도입 시 가변)
+
+**규칙:**
+- `wake_word_node`는 마이크를 **단독 점유**. 다른 노드는 마이크에 접근하지 않음.
+- 녹음 실패 시 `audio_path: null`, stt_node는 받아도 무시.
+- `wake_word_node`는 best-effort로 1시간 이상 된 `/tmp/doobe_wake_*.wav` 파일을 정리 (cleanup hook).
+
+---
+
+## 6. 토픽 책임 매트릭스
 
 | 노드 | 담당 | 발행 | 구독 |
 |---|---|---|---|

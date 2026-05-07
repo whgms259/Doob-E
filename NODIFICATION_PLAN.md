@@ -154,21 +154,15 @@ src/
 |---|---|---|
 | Interface 2 `keep` 필드 | 정식 채택 | 통합팀 sh_integration_catch 푸시 반영 |
 | Interface 3 state enum | strict 5종 (idle/moving/picking/placing/error) + `phase`(자유) + `error`(구조체) + dialog 분리 | INTERFACES.md 부록 A의 매핑으로 통합팀 의도 무손실 보존 |
-
-### 🟡 남은 결정 (Phase 0 시작 전)
-
-| 항목 | 옵션 | 추천 |
-|---|---|---|
-| 공용 패키지 위치 | `src/common/` 신규 vs `src/Doob-E-sungyu/common/` 산하 | `src/common/` — 한 사람 소유가 아닌 공용 자산 |
-| 마이크 단일 인스턴스 | wake_word_node가 점유 + STT 시 양보 / wake가 raw audio도 publish하고 stt가 받기 | **후자**: `/voice/audio_chunk` 또는 wake 메시지에 audio path 첨부. wake_word_node가 마이크 단독 점유. 1.1·1.2 인터페이스 합의 1회 필요 |
-| APP_STATE 위치 | web_bridge_node 안 / 별도 state aggregator 노드 | **전자**: 노드 수 최소화. UI에 상태 노출하는 게 STATE의 유일한 용도이니 web_bridge 안에 두면 깔끔 |
-| `server.py` 처리 | Phase 1 끝나면 즉시 삭제 / Phase 2 통합 검증 후 삭제 | **후자**: 검증 끝까지 reference로 유지 |
+| 공용 패키지 위치 | `src/common/` 신규 (ROS2 ament_python 패키지) | 한 사람 소유가 아닌 공용 자산. 다른 노드가 colcon build 후 `from common.* import` |
+| 마이크 단일 인스턴스 | `wake_word_node`가 마이크 단독 점유 + 5초 녹음을 wav 파일로 저장 + `/voice/wake_word` 메시지에 audio_path 첨부. `stt_node`는 path를 받아 읽음 | wake와 stt가 마이크 경합하지 않고, ROS 토픽으로 raw audio 스트리밍 부담도 없음. INTERFACES.md "노드 내부 계약" 섹션에 형식 명시 |
+| APP_STATE 위치 | `web_bridge_node` 안 | 노드 수 최소화. UI에 상태 노출하는 게 APP_STATE의 유일한 용도이므로 자연스러움 |
+| `server.py` 처리 | Phase 2 통합 검증 후 삭제 (Phase 3) | 검증 끝까지 reference로 유지 |
 
 ---
 
 ## 8. 위험 요소
 
-- **남은 합의 결정 4건이 작업 시작 전에 닫혀야 함** — 특히 마이크 점유 방식. 안 닫히면 1.1·1.2에서 재작업 발생.
 - **vision_node(1.3)와 target_selector_node(1.4)는 추출 줄수가 크고 server.py 내부 의존이 얽혀 있음** — Phase 0의 `object_selector.py`를 충분히 갖추지 않으면 이 단계에서 시간이 1.5배 늘어남.
 - **외부 ROS2 노드(`/camera/*`, `/dsr01/*`)에 대한 의존은 변하지 않음** — 노드화는 *내부 모놀리스 분해*이지 외부 의존성 정리는 아님.
 - **action_node/sort_node는 실로봇 테스트와 묶여 있음** — 한인희의 1.6 전환에서 동작 로직을 절대 손대지 말 것. 베이스 클래스 + import만 교체.
