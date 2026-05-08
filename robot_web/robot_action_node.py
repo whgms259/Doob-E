@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 import json
 import os
+import threading
 import time
 
 import numpy as np
 import rclpy
 import tf2_ros
+from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
+from rclpy.executors import MultiThreadedExecutor
 from scipy.spatial.transform import Rotation
 from std_msgs.msg import String
 
@@ -131,7 +134,15 @@ class RobotActionNode(DoobENode):
         self.status_pub = self.create_publisher(String, "/robot/status", 10)
         self.create_subscription(String, "/robot/target_candidate", self.on_target_candidate, 10)
         self._abort_requested = False
-        self.create_json_subscription("/system/command", self.on_system_command)
+        # ReentrantCallbackGroup: STOP callback runs concurrently with motion thread
+        # so /system/command action='stop' is processed even while a long blocking
+        # movel() is in progress (single-threaded executor would queue it until motion ends).
+        self._stop_callback_group = ReentrantCallbackGroup()
+        self.create_json_subscription(
+            "/system/command",
+            self.on_system_command,
+            callback_group=self._stop_callback_group,
+        )
         if SIM_MODE:
             try:
                 import sim_dsr_shim as _shim
@@ -596,13 +607,23 @@ class RobotActionNode(DoobENode):
 def main(args=None):
     rclpy.init(args=args)
     node = RobotActionNode()
+    # MultiThreadedExecutor + ReentrantCallbackGroup on /system/command lets the STOP
+    # callback fire while a long blocking movel() is in progress. Without this, single-
+    # threaded spin would queue STOP until the entire candidate sequence finishes —
+    # making mid-motion abort impossible. num_threads=2 is enough: motion thread plus
+    # one for callback processing.
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(node)
+    spin_thread = threading.Thread(target=executor.spin, daemon=True)
+    spin_thread.start()
     try:
         while rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=0.1)
+            time.sleep(0.05)
             node.process_next_candidate()
     except KeyboardInterrupt:
         pass
     finally:
+        executor.shutdown()
         node.destroy_node()
         rclpy.shutdown()
 
