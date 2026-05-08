@@ -577,8 +577,19 @@ class RobotSortNode(DoobENode):
             return
         task = self.pending_tasks.pop(0)
         if self._abort_requested:
-            self._abort_cleanup(raw_text=task.get("raw_text", ""))
-            return
+            # Stale flag reset — STOP이 motion 도중이 아니라 idle 시점에 들어왔으면
+            # sim_dsr_shim.cancel_motion()이 no-op이라 _abort_cleanup이 영영 호출 안 됨 →
+            # 다음 사용자 명령이 abort_cleanup 경로로 잘못 들어가 무시되는 회귀.
+            # 새 task가 도착했다는 건 사용자가 새 작업을 원한다는 뜻 — 이미 idle이므로
+            # cleanup 불필요, flag만 reset하고 정상 처리.
+            self.get_logger().info("Stale abort flag — resetting and processing new task")
+            self._abort_requested = False
+            if SIM_MODE:
+                try:
+                    import sim_dsr_shim
+                    sim_dsr_shim.clear_cancel()
+                except Exception:
+                    pass
         command = task.get("command") or {}
         raw_text = command.get("raw_text", "")
         command_id = command.get("command_id")
