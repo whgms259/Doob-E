@@ -116,9 +116,10 @@ def generate_launch_description():
             # SIM drop z offset — Firebase bin_positions의 real-flange z를 SIM attach_link로
             # 변환 (-185mm). 이전 robot_sort_node에서 검증된 값. real-robot은 default 0.
             'ROBOT_SORT_SIM_DROP_Z_OFFSET_MM': '-185.0',
-            # SIM에선 자동 home 복귀 비활성 (Firebase process2 미가용).
-            # 대신 refresh_remaining_plan이 매 item 사이 ORIGIN_POS 복귀 처리.
-            'ROBOT_MOTION_RETURN_HOME':      '0',
+            # 마지막 item 정리 후 ORIGIN_POS(home)로 복귀 — 시퀀스 자연스럽게 완료.
+            # load_home_posx의 SIM bypass가 ORIGIN_POS env를 home_posx로 사용해
+            # Firebase 없이도 동작 (이전엔 Firebase 의존이라 비활성이었음).
+            'ROBOT_MOTION_RETURN_HOME':      '1',
         },
         output='screen',
     )
