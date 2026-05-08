@@ -148,6 +148,7 @@ ACTIVE_COMMAND_ID = None
 ACTIVE_COMMAND_CONSUMED = False
 TARGET_CANDIDATE_PUBLISHER = None
 SORT_TASK_PUBLISHER = None
+SYSTEM_COMMAND_PUBLISHER = None
 VISION_HISTORY = []
 YOLO_PAUSED_FOR_SORT = False
 PENDING_SORT = None  # {"command_id", "command", "kept_ids", "shortages"}
@@ -640,6 +641,27 @@ def publish_target_candidate(candidate):
         print(f"[robot_web] Published target candidate: {candidate.get('object_id')}")
     except Exception as exc:
         print(f"[robot_web] Failed to publish target candidate: {exc}")
+
+
+def publish_system_command(payload):
+    """Forward a locally-parsed /system/command (e.g. STOP) to robot nodes.
+
+    Without this, action="stop" parsed from local STT only updated APP_STATE +
+    cleared pending_sort, but never reached robot_action_node / robot_sort_node
+    so an in-progress motion or batch ignored the user's "정지" / "스톱".
+    """
+    publisher = SYSTEM_COMMAND_PUBLISHER
+    if publisher is None:
+        print("[robot_web] /system/command publisher is not ready.")
+        return
+    try:
+        from std_msgs.msg import String
+        msg = String()
+        msg.data = json.dumps(payload, ensure_ascii=False)
+        publisher.publish(msg)
+        print(f"[robot_web] Published /system/command: action={payload.get('action')}")
+    except Exception as exc:
+        print(f"[robot_web] Failed to publish /system/command: {exc}")
 
 
 def remember_vision_snapshot(vision):
@@ -1146,7 +1168,15 @@ def update_state(section, payload):
         remember_vision_snapshot(payload)
 
 
-def update_state_and_target(section, payload):
+def update_state_and_target(section, payload, broadcast=True):
+    """Update APP_STATE for this section and (if broadcast) forward control
+    actions to robot nodes via ROS topics.
+
+    broadcast=False is used by /system/command subscription callbacks to
+    avoid a self-loop (server.py both publishes and subscribes /system/command;
+    inbound external messages already came over the wire and must not be
+    rebroadcast).
+    """
     global ACTIVE_COMMAND_ID, ACTIVE_COMMAND_CONSUMED
     update_state(section, payload)
     if section == "command":
@@ -1157,6 +1187,12 @@ def update_state_and_target(section, payload):
         ACTIVE_COMMAND_CONSUMED = False
     if section == "command" and payload.get("action") == "stop":
         clear_pending_sort()
+        if broadcast:
+            # Forward STOP to robot_action_node / robot_sort_node so any
+            # in-progress motion or batch can abort. Without this, local STT
+            # parses "정지" / "스톱" / "멈춰" but only updates APP_STATE —
+            # robot nodes never see it.
+            publish_system_command(payload)
     if section in {"vision", "command"}:
         refresh_robot_target()
     if section == "vision":
@@ -1606,7 +1642,7 @@ def start_ros_bridge():
 
     class RobotWebBridge(Node):
         def __init__(self):
-            global TARGET_CANDIDATE_PUBLISHER, SORT_TASK_PUBLISHER
+            global TARGET_CANDIDATE_PUBLISHER, SORT_TASK_PUBLISHER, SYSTEM_COMMAND_PUBLISHER
             super().__init__("robot_web_bridge")
             self.create_subscription(String, "/vision/detected_objects", self.on_vision, 10)
             self.create_subscription(String, "/system/command", self.on_command, 10)
@@ -1615,6 +1651,7 @@ def start_ros_bridge():
             self.create_subscription(JointState, ROBOT_HEARTBEAT_TOPIC, self.on_robot_heartbeat, 10)
             TARGET_CANDIDATE_PUBLISHER = self.create_publisher(String, "/robot/target_candidate", 10)
             SORT_TASK_PUBLISHER = self.create_publisher(String, "/robot/sort_task", 10)
+            SYSTEM_COMMAND_PUBLISHER = self.create_publisher(String, "/system/command", 10)
             self.bridge = CvBridge() if CvBridge else None
             self.color_frame = None
             self.depth_frame = None
@@ -1663,7 +1700,9 @@ def start_ros_bridge():
                     payload = normalize_external_vision_payload(payload)
                 if section == "robot":
                     sync_yolo_pause_from_robot(payload)
-                update_state_and_target(section, payload)
+                # broadcast=False: this came from an external publisher already on
+                # the wire, so we must not rebroadcast (would loop on /system/command).
+                update_state_and_target(section, payload, broadcast=False)
             except json.JSONDecodeError as exc:
                 self.get_logger().warn(f"Invalid JSON on {section}: {exc}")
 
