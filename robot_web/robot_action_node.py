@@ -3,7 +3,11 @@ import json
 import os
 import time
 
+import numpy as np
 import rclpy
+import tf2_ros
+from rclpy.duration import Duration
+from scipy.spatial.transform import Rotation
 from std_msgs.msg import String
 
 from common.coord_transform import coordinates_to_mm, transform_camera_to_base
@@ -30,6 +34,9 @@ _DEFAULT_CALIB_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "calibration", "T_gripper2camera.npy")
 )
 GRIPPER_TO_CAMERA_PATH = os.environ.get("ROBOT_GRIPPER_TO_CAMERA", _DEFAULT_CALIB_PATH)
+SIM_MODE = os.environ.get("ROBOT_SIM_MODE", "").lower() == "gazebo"
+SIM_CAMERA_FRAME = os.environ.get("ROBOT_SIM_CAMERA_FRAME", "d435i_color_optical_frame")
+SIM_GRIPPER_FRAME = os.environ.get("ROBOT_SIM_GRIPPER_FRAME", "attach_link")
 
 
 def make_approach_pose(base_coords, robot_pose):
@@ -56,6 +63,13 @@ def make_pick_pose(base_coords, robot_pose):
 
 def load_dsr_api(node):
     try:
+        if SIM_MODE:
+            import sim_dsr_shim as api
+            return {
+                "get_current_posx": api.get_current_posx,
+                "movel": api.movel,
+                "mwait": api.mwait,
+            }, None
         import DR_init
         DR_init.__dsr__id = ROBOT_ID
         DR_init.__dsr__model = ROBOT_MODEL
@@ -73,12 +87,21 @@ def load_dsr_api(node):
 class RobotActionNode(DoobENode):
     def __init__(self):
         super().__init__("robot_action_node", namespace=ROBOT_ID)
+        if SIM_MODE:
+            self._tf_buffer = tf2_ros.Buffer()
+            self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
         self.status_pub = self.create_publisher(String, "/robot/status", 10)
         self.create_subscription(String, "/robot/target_candidate", self.on_target_candidate, 10)
         self.dsr_api, self.dsr_error = load_dsr_api(self)
         self.gripper, self.gripper_error = self.load_gripper()
         self.pending_candidates = []
-        self.get_logger().info(f"Listening on /robot/target_candidate. DRY_RUN={DRY_RUN} ENABLE_PICK={ENABLE_PICK}")
+        sim_info = (
+            f" SIM_MODE=gazebo frames={SIM_GRIPPER_FRAME}→{SIM_CAMERA_FRAME}"
+            if SIM_MODE else ""
+        )
+        self.get_logger().info(
+            f"Listening on /robot/target_candidate. DRY_RUN={DRY_RUN} ENABLE_PICK={ENABLE_PICK}{sim_info}"
+        )
         self.get_logger().info(f"Calibration: {GRIPPER_TO_CAMERA_PATH}")
         self.get_logger().info(
             f"Approach: offset={APPROACH_OFFSET_MM:.1f}mm vel={APPROACH_VELOCITY:.1f} acc={APPROACH_ACCEL:.1f} | "
@@ -88,15 +111,80 @@ class RobotActionNode(DoobENode):
             self.get_logger().warn(f"DSR API unavailable: {self.dsr_error}")
         if self.gripper_error:
             self.get_logger().warn(f"Gripper unavailable: {self.gripper_error}")
+        # Warm the gripper→camera cache once at startup to avoid blocking spin.
+        if SIM_MODE:
+            try:
+                self.get_gripper_to_camera()
+            except Exception as exc:
+                self.get_logger().error(
+                    f"SIM_MODE TF warmup failed (will retry on first candidate): {exc}"
+                )
 
     def load_gripper(self):
         if not GRIPPER_ENABLED:
             return None, "gripper disabled by ROBOT_GRIPPER_ENABLED"
         try:
-            from robot_control.onrobot import RG
+            if SIM_MODE:
+                from sim_gripper import RG
+            else:
+                from robot_control.onrobot import RG
             return RG(GRIPPER_NAME, TOOLCHARGER_IP, TOOLCHARGER_PORT), None
         except Exception as exc:
             return None, str(exc)
+
+    def get_gripper_to_camera(self):
+        """Return 4×4 gripper→camera transform (translation in mm). Cached.
+
+        SIM_MODE: TF lookup SIM_GRIPPER_FRAME → SIM_CAMERA_FRAME (URDF static).
+        Real mode: load .npy from GRIPPER_TO_CAMERA_PATH (hand-eye calibration).
+        """
+        if hasattr(self, "_gripper_to_camera_cache"):
+            return self._gripper_to_camera_cache
+
+        if SIM_MODE:
+            deadline = time.monotonic() + 10.0
+            last_exc = None
+            while time.monotonic() < deadline:
+                try:
+                    tf = self._tf_buffer.lookup_transform(
+                        SIM_GRIPPER_FRAME,
+                        SIM_CAMERA_FRAME,
+                        rclpy.time.Time(),
+                        timeout=Duration(seconds=0.5),
+                    )
+                    t = tf.transform.translation
+                    r = tf.transform.rotation
+                    M = np.eye(4)
+                    R_mat = Rotation.from_quat([r.x, r.y, r.z, r.w]).as_matrix()
+                    M[:3, :3] = R_mat
+                    M[:3, 3] = [t.x * 1000, t.y * 1000, t.z * 1000]  # m → mm
+                    self._gripper_to_camera_cache = M
+                    self.get_logger().info(
+                        f"sim gripper→camera (TF {SIM_GRIPPER_FRAME}→{SIM_CAMERA_FRAME}):\n"
+                        f"  translation_mm = ({M[0,3]:7.1f}, {M[1,3]:7.1f}, {M[2,3]:7.1f})\n"
+                        f"  quaternion(xyzw) = ({r.x:.4f}, {r.y:.4f}, {r.z:.4f}, {r.w:.4f})\n"
+                        f"  rotation =\n"
+                        f"    [{R_mat[0,0]:6.3f} {R_mat[0,1]:6.3f} {R_mat[0,2]:6.3f}]\n"
+                        f"    [{R_mat[1,0]:6.3f} {R_mat[1,1]:6.3f} {R_mat[1,2]:6.3f}]\n"
+                        f"    [{R_mat[2,0]:6.3f} {R_mat[2,1]:6.3f} {R_mat[2,2]:6.3f}]"
+                    )
+                    return M
+                except Exception as exc:
+                    last_exc = exc
+                    # spin_once instead of time.sleep so that TF subscription callbacks
+                    # actually fire while we wait — critical when this is called from
+                    # __init__ warmup (before main()'s spin loop has started). Falls
+                    # back gracefully when called mid-loop too (re-entrant spin_once
+                    # only drains the queue, no harm).
+                    rclpy.spin_once(self, timeout_sec=0.3)
+            raise RuntimeError(
+                f"TF lookup {SIM_GRIPPER_FRAME}→{SIM_CAMERA_FRAME} timeout: {last_exc}"
+            )
+
+        if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
+            raise FileNotFoundError(GRIPPER_TO_CAMERA_PATH)
+        self._gripper_to_camera_cache = np.load(GRIPPER_TO_CAMERA_PATH)
+        return self._gripper_to_camera_cache
 
     def publish_status(self, **payload):
         message = {
@@ -152,9 +240,13 @@ class RobotActionNode(DoobENode):
             else:
                 if not camera_coords:
                     raise ValueError("target candidate has no camera_coordinates or robot_base_coordinates")
-                if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
-                    raise FileNotFoundError(GRIPPER_TO_CAMERA_PATH)
-                base_coords = transform_camera_to_base(camera_coords, robot_pose, GRIPPER_TO_CAMERA_PATH, camera_unit)
+                if SIM_MODE:
+                    gripper_to_camera = self.get_gripper_to_camera()
+                else:
+                    if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
+                        raise FileNotFoundError(GRIPPER_TO_CAMERA_PATH)
+                    gripper_to_camera = GRIPPER_TO_CAMERA_PATH
+                base_coords = transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera, camera_unit)
                 source = "camera_coordinates"
             approach_pose = make_approach_pose(base_coords, robot_pose)
             pick_pose = make_pick_pose(base_coords, robot_pose)
