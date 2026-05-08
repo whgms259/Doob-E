@@ -100,10 +100,11 @@ PICK_DESCEND_MM = float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM", "-20.0"))
 # ---------------------------------------------------------------------------
 DEFAULT_DESCEND_OVERRIDES: List[Tuple[str, float]] = [
     # 2026-05-08 시연 검증값
-    ("red_bolt", -20.0),      # 빨간 볼트 (다른 볼트보다 얕게 — 헤드 두께 차이)
-    ("bolt",     -30.0),      # 빨강 외 모든 볼트
-    ("nut",      -17.0),      # 모든 너트
-    ("tool",     -30.0),      # 모든 도구 (2026-05-08 -15→-30 보정, 그리퍼 더 깊게)
+    ("red_bolt",     -20.0),  # 빨간 볼트 (다른 볼트보다 얕게 — 헤드 두께 차이)
+    ("bolt",         -30.0),  # 빨강 외 모든 볼트
+    ("nut",          -17.0),  # 모든 너트
+    ("tool_box_end", -15.0),  # 박스엔드만 더 얕게 (다른 도구보다 그립 깊이 깊음, 2026-05-08)
+    ("tool",         -30.0),  # 박스엔드 외 모든 도구
 ]
 
 
@@ -207,6 +208,17 @@ TOOL_CODE = {
     "plier": "P",
     "box_end": "B",
     "monkey": "M",
+}
+
+# UI 표시용 한국어 라벨 (Firebase key와 별개, 사람 친화적 메시지용)
+COLOR_KOR = {"red": "빨간", "blue": "파란", "green": "초록", "yellow": "노란"}
+SHAPE_KOR = {"square": "사각", "hexagon": "육각", "cross": "십자", "triangle": "삼각"}
+TOOL_KOR = {
+    "hammer": "망치",
+    "driver": "드라이버",
+    "plier": "플라이어",
+    "box_end": "박스엔드",
+    "monkey": "멍키",
 }
 
 
@@ -428,6 +440,25 @@ def transit_lift_pose(current_pose: List[float], transit_z_mm: float) -> List[fl
 def make_drop_high(drop_pose: List[float]) -> List[float]:
     """drop 직전 hover 포즈 (drop Z + DROP_APPROACH_MM)."""
     return list(drop_pose[:2]) + [drop_pose[2] + DROP_APPROACH_MM] + list(drop_pose[3:])
+
+
+def build_korean_label(obj: Dict[str, Any]) -> str:
+    """UI 친화적 한국어 라벨 (예: '박스엔드', '빨간볼트', '초록육각너트').
+
+    Firebase key(B/D/R_Z_B 등)는 build_item_label이 별도 담당.
+    매핑 누락 시 영어 원문으로 graceful fallback (UI에 빈 문자열 안 보이도록).
+    """
+    category = obj.get("category")
+    if category == "tool":
+        name = str(obj.get("name") or "").lower()
+        return TOOL_KOR.get(name, name or "도구")
+    color = COLOR_KOR.get(str(obj.get("color") or "").lower(), "")
+    if category == "bolt":
+        return f"{color}볼트" if color else "볼트"
+    if category == "nut":
+        shape = SHAPE_KOR.get(str(obj.get("shape") or "").lower(), "")
+        return f"{color}{shape}너트" if (color or shape) else "너트"
+    return str(obj.get("name") or category or "물체")
 
 
 def build_item_label(obj: Dict[str, Any]) -> Optional[str]:
@@ -688,6 +719,7 @@ class RobotMotionNode(DoobENode):
     def _dispatch_pick(self, candidate: Dict[str, Any]) -> None:
         object_id = candidate.get("object_id")
         raw_text = candidate.get("raw_text", "")
+        korean_label = build_korean_label(candidate)
         try:
             base_coords, source = self._resolve_base_coords_from_candidate(candidate)
             robot_pose = self._get_current_pose()
@@ -727,7 +759,7 @@ class RobotMotionNode(DoobENode):
         self.publish_status(
             state="moving", phase="approach_planned",
             current_target_id=object_id,
-            message=f"{object_id} approach pose 준비 완료. DRY_RUN={DRY_RUN}",
+            message=f"{korean_label} approach pose 준비 완료. DRY_RUN={DRY_RUN}",
             raw_text=raw_text, target=candidate, target_pose_preview=preview,
             task_progress={"current": 0, "total": 1},
         )
@@ -740,7 +772,7 @@ class RobotMotionNode(DoobENode):
         self.publish_status(
             state="moving", phase="approach_path",
             current_target_id=object_id,
-            message=f"{object_id} approach pose로 저속 이동 중입니다.",
+            message=f"{korean_label}을(를) approach pose로 저속 이동 중입니다.",
             raw_text=raw_text, target=candidate, target_pose_preview=preview,
             task_progress={"current": 0, "total": 1},
         )
@@ -750,7 +782,7 @@ class RobotMotionNode(DoobENode):
         self.publish_status(
             state="moving", phase="approach_reached",
             current_target_id=object_id,
-            message=f"{object_id} approach pose 도착.",
+            message=f"{korean_label} approach pose 도착.",
             raw_text=raw_text, target=candidate, target_pose_preview=preview,
             task_progress={"current": 1, "total": 1},
         )
@@ -763,7 +795,7 @@ class RobotMotionNode(DoobENode):
         self.publish_status(
             state="picking",
             current_target_id=object_id,
-            message=f"{object_id} pick pose로 내려가 그리퍼를 닫습니다.",
+            message=f"{korean_label}을(를) pick pose로 내려가 그리퍼를 닫습니다.",
             raw_text=raw_text, target=candidate, target_pose_preview=preview,
             task_progress={"current": 1, "total": 1},
         )
@@ -796,7 +828,7 @@ class RobotMotionNode(DoobENode):
         self.publish_status(
             state="idle", phase="picked",
             current_target_id=object_id,
-            message=f"{object_id} 집기 동작 완료. 기준좌표에서 대기 중입니다.",
+            message=f"{korean_label} 집기 동작 완료. 기준좌표에서 대기 중입니다.",
             raw_text=raw_text, target=candidate, target_pose_preview=preview,
             task_progress={"current": 1, "total": 1},
         )
@@ -1089,6 +1121,7 @@ class RobotMotionNode(DoobENode):
         obj = item["object"]
         object_id = obj.get("id")
         item_label = item["item_label"]
+        korean_label = build_korean_label(obj)
         pick_pose = item["pick_pose"]
         drop_pose = list(item["drop_pose"])  # copy — drop rz 보정 시 변경 가능
         completed = index - 1
@@ -1123,7 +1156,7 @@ class RobotMotionNode(DoobENode):
         self.publish_status(
             state="moving", phase="item_ready",
             current_target_id=object_id,
-            message=f"{item_label} 정리 pose 준비 완료",
+            message=f"{korean_label} 정리 pose 준비 완료",
             raw_text=raw_text, target=obj, target_pose_preview=preview,
             task_progress={"current": completed, "total": total},
         )
@@ -1142,7 +1175,7 @@ class RobotMotionNode(DoobENode):
             self.publish_status(
                 state="moving", phase="item_done",
                 current_target_id=object_id,
-                message=f"{item_label} (dry) 처리 완료",
+                message=f"{korean_label} (dry) 처리 완료",
                 raw_text=raw_text, target=obj, target_pose_preview=preview,
                 task_progress={"current": index, "total": total},
             )
@@ -1153,7 +1186,7 @@ class RobotMotionNode(DoobENode):
         self.publish_status(
             state="moving", phase="approach_path",
             current_target_id=object_id,
-            message=f"{item_label} 픽업 위치로 이동",
+            message=f"{korean_label} 픽업 위치로 이동 중입니다.",
             raw_text=raw_text, target=obj, target_pose_preview=preview,
             task_progress={"current": completed, "total": total},
         )
@@ -1164,7 +1197,7 @@ class RobotMotionNode(DoobENode):
         self.publish_status(
             state="picking",
             current_target_id=object_id,
-            message=f"{item_label} 집는 중",
+            message=f"{korean_label} 집는 중입니다.",
             raw_text=raw_text, target=obj, target_pose_preview=preview,
             task_progress={"current": completed, "total": total},
         )
@@ -1179,7 +1212,7 @@ class RobotMotionNode(DoobENode):
         self.publish_status(
             state="moving", phase="returning",
             current_target_id=object_id,
-            message=f"{item_label} 드롭 위치로 이동",
+            message=f"{korean_label} 드롭 위치로 이동 중입니다.",
             raw_text=raw_text, target=obj, target_pose_preview=preview,
             task_progress={"current": completed, "total": total},
         )
@@ -1192,7 +1225,7 @@ class RobotMotionNode(DoobENode):
         self.publish_status(
             state="placing",
             current_target_id=object_id,
-            message=f"{item_label} 슬롯에 놓는 중",
+            message=f"{korean_label} 슬롯에 놓는 중입니다.",
             raw_text=raw_text, target=obj, target_pose_preview=preview,
             task_progress={"current": completed, "total": total},
         )
@@ -1202,7 +1235,7 @@ class RobotMotionNode(DoobENode):
         self.publish_status(
             state="moving", phase="item_done",
             current_target_id=object_id,
-            message=f"{item_label} 정리 완료",
+            message=f"{korean_label} 정리 완료",
             raw_text=raw_text, target=obj, target_pose_preview=preview,
             task_progress={"current": index, "total": total},
         )

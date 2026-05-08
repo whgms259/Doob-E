@@ -153,10 +153,11 @@ function syncTaskSnapshot(state) {
         taskSnapshot = null;
         return;
     }
-    const commandId = command.command_id || null;
-    if (!taskSnapshot || taskSnapshot.commandId !== commandId) {
+    // active 진입 시점에만 캡처. 이후 새 명령(busy로 거부된 stop 등)이 들어와
+    // command_id가 바뀌어도 동결 유지 — 진행 중 작업의 트리거 raw_text 보존.
+    if (!taskSnapshot) {
         taskSnapshot = {
-            commandId,
+            commandId: command.command_id || null,
             rawText: command.raw_text || "",
             frozenObjects: Array.isArray(state.vision?.objects)
                 ? state.vision.objects.map((obj) => ({ ...obj }))
