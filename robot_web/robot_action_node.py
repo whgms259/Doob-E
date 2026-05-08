@@ -37,6 +37,13 @@ GRIPPER_TO_CAMERA_PATH = os.environ.get("ROBOT_GRIPPER_TO_CAMERA", _DEFAULT_CALI
 SIM_MODE = os.environ.get("ROBOT_SIM_MODE", "").lower() == "gazebo"
 SIM_CAMERA_FRAME = os.environ.get("ROBOT_SIM_CAMERA_FRAME", "d435i_color_optical_frame")
 SIM_GRIPPER_FRAME = os.environ.get("ROBOT_SIM_GRIPPER_FRAME", "attach_link")
+ENABLE_PLACE = os.environ.get("ROBOT_ENABLE_PLACE", "0").lower() in {"1", "true", "yes", "on"}
+PLACE_X_MM = float(os.environ.get("ROBOT_PLACE_X_MM", "300.0"))
+PLACE_Y_MM = float(os.environ.get("ROBOT_PLACE_Y_MM", "-200.0"))
+PLACE_Z_MM = float(os.environ.get("ROBOT_PLACE_Z_MM", "30.0"))
+PLACE_APPROACH_OFFSET_MM = float(os.environ.get("ROBOT_PLACE_APPROACH_OFFSET_MM", "100.0"))
+PLACE_VELOCITY = float(os.environ.get("ROBOT_PLACE_VEL", "20.0"))
+PLACE_ACCEL = float(os.environ.get("ROBOT_PLACE_ACC", "20.0"))
 
 
 def make_approach_pose(base_coords, robot_pose):
@@ -55,6 +62,30 @@ def make_pick_pose(base_coords, robot_pose):
         float(base_coords["x"]),
         float(base_coords["y"]),
         float(base_coords["z"]) + PICK_Z_OFFSET_MM,
+        float(robot_pose[3]),
+        float(robot_pose[4]),
+        float(robot_pose[5]),
+    ]
+
+
+def make_place_pose(robot_pose):
+    """Place position where the gripper releases the object — fixed drop zone from env."""
+    return [
+        PLACE_X_MM,
+        PLACE_Y_MM,
+        PLACE_Z_MM,
+        float(robot_pose[3]),
+        float(robot_pose[4]),
+        float(robot_pose[5]),
+    ]
+
+
+def make_place_approach_pose(robot_pose):
+    """Safe pose above place_pose — vertical descent start point."""
+    return [
+        PLACE_X_MM,
+        PLACE_Y_MM,
+        PLACE_Z_MM + PLACE_APPROACH_OFFSET_MM,
         float(robot_pose[3]),
         float(robot_pose[4]),
         float(robot_pose[5]),
@@ -115,7 +146,8 @@ class RobotActionNode(DoobENode):
             if SIM_MODE else ""
         )
         self.get_logger().info(
-            f"Listening on /robot/target_candidate. DRY_RUN={DRY_RUN} ENABLE_PICK={ENABLE_PICK}{sim_info}"
+            f"Listening on /robot/target_candidate. DRY_RUN={DRY_RUN} ENABLE_PICK={ENABLE_PICK}"
+            f" ENABLE_PLACE={ENABLE_PLACE}{sim_info}"
         )
         self.get_logger().info(f"Calibration: {GRIPPER_TO_CAMERA_PATH}")
         self.get_logger().info(
@@ -134,6 +166,16 @@ class RobotActionNode(DoobENode):
                 self.get_logger().error(
                     f"SIM_MODE TF warmup failed (will retry on first candidate): {exc}"
                 )
+        # HOME pose snapshot — captured from first candidate's robot_pose, used by
+        # _abort_cleanup HOME return and post-place HOME return.
+        self._home_pose = None
+        env_home = os.environ.get("ROBOT_HOME_POSE", "").strip()
+        if env_home:
+            try:
+                self._home_pose = [float(v) for v in env_home.split(",")]
+                self.get_logger().info(f"HOME pose from env: {self._home_pose}")
+            except Exception as exc:
+                self.get_logger().warn(f"ROBOT_HOME_POSE 파싱 실패, 첫 호출 시점 자동 캡처: {exc}")
 
     def load_gripper(self):
         if not GRIPPER_ENABLED:
@@ -255,11 +297,11 @@ class RobotActionNode(DoobENode):
                     self.get_logger().warn(f"sim cancel 호출 실패: {exc}")
 
     def _abort_cleanup(self, raw_text: str = ""):
-        """Post-abort: open gripper (guards None), publish idle status, reset flag.
+        """Post-abort: open gripper + return to HOME + publish idle status, reset flag.
 
         Calls sim_dsr_shim.clear_cancel() so next pick is not blocked.
         """
-        self.get_logger().info("Abort cleanup: gripper open + idle 발행")
+        self.get_logger().info("Abort cleanup: open gripper + return to HOME")
         if SIM_MODE:
             try:
                 import sim_dsr_shim
@@ -271,11 +313,18 @@ class RobotActionNode(DoobENode):
                 self.open_gripper()
             except Exception as exc:
                 self.get_logger().warn(f"abort cleanup open_gripper 실패: {exc}")
+        # HOME return (only if _home_pose captured AND dsr_api available)
+        if self._home_pose is not None and self.dsr_api:
+            try:
+                self.dsr_api["movel"](self._home_pose, vel=APPROACH_VELOCITY, acc=APPROACH_ACCEL)
+                self.dsr_api["mwait"]()
+            except Exception as exc:
+                self.get_logger().error(f"abort HOME 복귀 실패: {exc}")
         self._abort_requested = False
         self.publish_status(
             state="idle",
             current_target_id=None,
-            message="STOP 명령 수신 — 현재 동작을 중단합니다",
+            message="STOP — 동작 중단, HOME 복귀 완료." if self._home_pose else "STOP 명령 수신 — 현재 동작을 중단합니다",
             raw_text=raw_text,
             task_progress={"current": 0, "total": 1},
         )
@@ -296,6 +345,11 @@ class RobotActionNode(DoobENode):
             robot_base_coords = candidate.get("robot_base_coordinates")
             robot_base_unit = candidate.get("robot_base_unit") or candidate.get("coordinate_unit") or "mm"
             robot_pose = self.get_current_pose()
+            # HOME pose auto-capture — snapshot from first candidate's pose.
+            # Used for post-place HOME return and _abort_cleanup HOME return.
+            if self._home_pose is None:
+                self._home_pose = list(robot_pose)
+                self.get_logger().info(f"HOME pose snapshot (first candidate): {self._home_pose}")
             if robot_base_coords:
                 base_coords = coordinates_to_mm(robot_base_coords, robot_base_unit)
                 source = "robot_base_coordinates"
@@ -418,10 +472,13 @@ class RobotActionNode(DoobENode):
             self.close_gripper()
             self.dsr_api["movel"](approach_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL)
             self.dsr_api["mwait"]()
+
+            total_steps = 6 if ENABLE_PLACE else 3
             self.publish_status(
                 state="picked",
                 current_target_id=object_id,
-                message=f"{object_id} 집기 동작 완료. 현재 approach pose에서 대기 중입니다.",
+                message=f"{object_id} 집기 완료, place 단계로 진행합니다." if ENABLE_PLACE
+                        else f"{object_id} 집기 동작 완료. 현재 approach pose에서 대기 중입니다.",
                 raw_text=candidate.get("raw_text", ""),
                 target=candidate,
                 target_pose_preview={
@@ -434,9 +491,86 @@ class RobotActionNode(DoobENode):
                     "pick_pose": pick_pose,
                     "pick_z_offset_mm": PICK_Z_OFFSET_MM,
                     "enable_pick": ENABLE_PICK,
+                    "enable_place": ENABLE_PLACE,
                     "dry_run": DRY_RUN,
                 },
-                task_progress={"current": 3, "total": 3},
+                task_progress={"current": 3, "total": total_steps},
+            )
+
+            if not ENABLE_PLACE:
+                self.get_logger().info("ROBOT_ENABLE_PLACE is off: stopping at approach pose with object held.")
+                return
+
+            # ── Place sequence ────────────────────────────────────────────
+            place_approach = make_place_approach_pose(robot_pose)
+            place_pose = make_place_pose(robot_pose)
+            self.get_logger().info(f"Place approach pose(mm,deg): {place_approach}")
+            self.get_logger().info(f"Place pose(mm,deg): {place_pose}")
+
+            place_preview = {
+                **candidate,
+                "robot_pose": robot_pose,
+                "robot_base_coordinates": base_coords,
+                "robot_base_unit": "mm",
+                "approach_pose": approach_pose,
+                "pick_pose": pick_pose,
+                "place_approach_pose": place_approach,
+                "place_pose": place_pose,
+                "place_approach_offset_mm": PLACE_APPROACH_OFFSET_MM,
+                "enable_pick": ENABLE_PICK,
+                "enable_place": ENABLE_PLACE,
+                "dry_run": DRY_RUN,
+            }
+
+            self.publish_status(
+                state="moving_place",
+                current_target_id=object_id,
+                message=f"{object_id} place 위치로 이동 중입니다.",
+                raw_text=candidate.get("raw_text", ""),
+                target=candidate,
+                target_pose_preview=place_preview,
+                task_progress={"current": 4, "total": total_steps},
+            )
+            self.dsr_api["movel"](place_approach, vel=PLACE_VELOCITY, acc=PLACE_ACCEL)
+            self.dsr_api["mwait"]()
+
+            self.publish_status(
+                state="placing",
+                current_target_id=object_id,
+                message=f"{object_id} place pose로 강하 후 그리퍼를 엽니다.",
+                raw_text=candidate.get("raw_text", ""),
+                target=candidate,
+                target_pose_preview=place_preview,
+                task_progress={"current": 5, "total": total_steps},
+            )
+            self.dsr_api["movel"](place_pose, vel=PLACE_VELOCITY, acc=PLACE_ACCEL)
+            self.dsr_api["mwait"]()
+            self.open_gripper()
+            self.dsr_api["movel"](place_approach, vel=PLACE_VELOCITY, acc=PLACE_ACCEL)
+            self.dsr_api["mwait"]()
+
+            self.publish_status(
+                state="placed",
+                current_target_id=object_id,
+                message=f"{object_id} place 완료.",
+                raw_text=candidate.get("raw_text", ""),
+                target=candidate,
+                target_pose_preview=place_preview,
+                task_progress={"current": total_steps, "total": total_steps},
+            )
+
+            # HOME return — so camera can see messy_place again for next cycle.
+            if self._home_pose is not None:
+                self.get_logger().info(f"Returning to HOME: {self._home_pose}")
+                self.dsr_api["movel"](self._home_pose, vel=APPROACH_VELOCITY, acc=APPROACH_ACCEL)
+                self.dsr_api["mwait"]()
+
+            self.publish_status(
+                state="idle",
+                current_target_id=None,
+                message="HOME 복귀 완료, 다음 명령 대기.",
+                raw_text=candidate.get("raw_text", ""),
+                task_progress={"current": 0, "total": 0},
             )
         except Exception as exc:
             _is_cancel = self._abort_requested
