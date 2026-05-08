@@ -58,6 +58,36 @@ INSERT_SQL: Dict[str, str] = {
             (%(joint_pos_deg)s, %(joint_vel)s, %(joint_torque)s, %(joint_current)s, %(joint_temp)s,
              %(tcp_pos)s, %(tcp_vel)s, %(robot_state)s, %(is_estop)s, %(raw_msg)s)
     """,
+    "wake_word_events": """
+        INSERT INTO wake_word_events
+            (wake_word, audio_path, duration_sec, raw_msg)
+        VALUES
+            (%(wake_word)s, %(audio_path)s, %(duration_sec)s, %(raw_msg)s)
+    """,
+    "vision_events": """
+        INSERT INTO vision_events
+            (total_count, categories, objects)
+        VALUES
+            (%(total_count)s, %(categories)s, %(objects)s)
+    """,
+    "target_candidate_events": """
+        INSERT INTO target_candidate_events
+            (trace_id, target_id, target_label, target_xyz, payload)
+        VALUES
+            (%(trace_id)s, %(target_id)s, %(target_label)s, %(target_xyz)s, %(payload)s)
+    """,
+    "sort_task_events": """
+        INSERT INTO sort_task_events
+            (trace_id, object_count, payload)
+        VALUES
+            (%(trace_id)s, %(object_count)s, %(payload)s)
+    """,
+    "robot_error_events": """
+        INSERT INTO robot_error_events
+            (code, level, group_id, message, raw_msg)
+        VALUES
+            (%(code)s, %(level)s, %(group_id)s, %(message)s, %(raw_msg)s)
+    """,
 }
 
 # Columns that must be wrapped as Jsonb so psycopg encodes them as JSONB.
@@ -65,6 +95,11 @@ JSONB_COLUMNS: Dict[str, Tuple[str, ...]] = {
     "interaction_events": ("raw_msg",),
     "robot_status_events": ("payload",),
     "robot_telemetry": ("raw_msg",),
+    "wake_word_events": ("raw_msg",),
+    "vision_events": ("objects",),
+    "target_candidate_events": ("payload",),
+    "sort_task_events": ("payload",),
+    "robot_error_events": ("raw_msg",),
 }
 
 

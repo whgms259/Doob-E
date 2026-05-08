@@ -33,6 +33,11 @@ from .db_writer import DBWriter
 SYSTEM_COMMAND_TOPIC = "/system/command"
 ROBOT_STATUS_TOPIC = "/robot/status"
 ROBOT_STATE_TOPIC = "/dsr01/msg/robot_state"
+ROBOT_ERROR_TOPIC = "/dsr01/msg/robot_error"
+WAKE_WORD_TOPIC = "/voice/wake_word"
+VISION_TOPIC = "/vision/detected_objects"
+TARGET_CANDIDATE_TOPIC = "/robot/target_candidate"
+SORT_TASK_TOPIC = "/robot/sort_task"
 ROBOT_STATE_MIN_INTERVAL_S = 1.0
 DEFAULT_DSN = "postgresql://doobe:doobe_dev@127.0.0.1:5432/doobe"
 
@@ -56,15 +61,22 @@ class TelemetryNode(DoobENode):
         self._writer.start()
         self._last_robot_state_time = 0.0
 
+        # JSON-based topics (std_msgs/String + JSON payloads, doobE convention)
         self.create_json_subscription(SYSTEM_COMMAND_TOPIC, self._on_system_command)
         self.create_json_subscription(ROBOT_STATUS_TOPIC, self._on_robot_status)
+        self.create_json_subscription(WAKE_WORD_TOPIC, self._on_wake_word)
+        self.create_json_subscription(VISION_TOPIC, self._on_vision)
+        self.create_json_subscription(TARGET_CANDIDATE_TOPIC, self._on_target_candidate)
+        self.create_json_subscription(SORT_TASK_TOPIC, self._on_sort_task)
+        # Native dsr_msgs2 topics (lazy-loaded so the node runs without Doosan deps)
         self._subscribe_robot_state()
+        self._subscribe_robot_error()
 
         self.get_logger().info(
-            "telemetry_node alive — subscribed to "
-            f"{SYSTEM_COMMAND_TOPIC}, {ROBOT_STATUS_TOPIC}, "
-            f"{ROBOT_STATE_TOPIC} (downsampled to "
-            f"{1.0 / ROBOT_STATE_MIN_INTERVAL_S:.0f}Hz); writing to {dsn}"
+            "telemetry_node alive — subscribed to /system/command, /robot/status, "
+            "/voice/wake_word, /vision/detected_objects, /robot/target_candidate, "
+            "/robot/sort_task, /dsr01/msg/robot_state (1Hz), /dsr01/msg/robot_error; "
+            f"writing to {dsn}"
         )
 
     # ---- robot_state (Doosan blackbox) ----------------------------------
@@ -113,6 +125,97 @@ class TelemetryNode(DoobENode):
             },
         }
         self._writer.put("robot_telemetry", row)
+
+    # ---- robot_error (Doosan, event-based) ------------------------------
+
+    def _subscribe_robot_error(self) -> None:
+        try:
+            from dsr_msgs2.msg import RobotError
+        except Exception as exc:  # noqa: BLE001
+            self.get_logger().warn(
+                f"dsr_msgs2.RobotError unavailable ({exc}); robot_error logging disabled"
+            )
+            return
+        self.create_subscription(RobotError, ROBOT_ERROR_TOPIC, self._on_robot_error, 10)
+
+    def _on_robot_error(self, msg: Any) -> None:
+        # dsr_msgs2/RobotError fields: level, group, code, msg1 (per Doosan docs)
+        row = {
+            "code": int(getattr(msg, "code", 0) or 0),
+            "level": int(getattr(msg, "level", 0) or 0),
+            "group_id": int(getattr(msg, "group", 0) or 0),
+            "message": str(getattr(msg, "msg1", "") or ""),
+            "raw_msg": {
+                "msg2": str(getattr(msg, "msg2", "") or ""),
+                "msg3": str(getattr(msg, "msg3", "") or ""),
+            },
+        }
+        self._writer.put("robot_error_events", row)
+
+    # ---- wake_word (JSON via std_msgs/String) ---------------------------
+
+    def _on_wake_word(self, payload: Dict[str, Any]) -> None:
+        row = {
+            "wake_word": payload.get("wake_word"),
+            "audio_path": payload.get("audio_path"),
+            "duration_sec": float(payload.get("duration_sec") or 0.0) or None,
+            "raw_msg": payload,
+        }
+        self._writer.put("wake_word_events", row)
+
+    # ---- vision detections ----------------------------------------------
+
+    def _on_vision(self, payload: Dict[str, Any]) -> None:
+        objects = payload.get("objects") or []
+        # Keep a typed array of categories for fast SQL filtering / GROUP BY.
+        categories = sorted({str(o.get("category")) for o in objects if o.get("category")})
+        row = {
+            "total_count": int(payload.get("total_count") or len(objects)),
+            "categories": categories,
+            "objects": objects,
+        }
+        self._writer.put("vision_events", row)
+
+    # ---- target candidate (single-pick intent) --------------------------
+
+    def _on_target_candidate(self, payload: Dict[str, Any]) -> None:
+        # Payload shape: target_selector_node TargetPayload (best-effort field access).
+        target = payload.get("target") or payload.get("candidate") or payload
+        coords = (
+            target.get("coordinates")
+            or target.get("robot_base_coordinates")
+            or target.get("camera_coordinates")
+            or {}
+        )
+        if isinstance(coords, dict):
+            xyz = [coords.get("x"), coords.get("y"), coords.get("z")]
+            xyz = [float(v) for v in xyz if v is not None] or None
+        else:
+            xyz = _to_list(coords) or None
+        row = {
+            "trace_id": payload.get("command_id") or payload.get("trace_id"),
+            "target_id": str(target.get("id") or "") or None,
+            "target_label": (
+                target.get("label")
+                or target.get("name")
+                or target.get("category")
+            ),
+            "target_xyz": xyz,
+            "payload": payload,
+        }
+        self._writer.put("target_candidate_events", row)
+
+    # ---- sort task (batch sort intent) ----------------------------------
+
+    def _on_sort_task(self, payload: Dict[str, Any]) -> None:
+        objects = payload.get("objects_to_sort") or payload.get("objects") or []
+        command = payload.get("command") or {}
+        row = {
+            "trace_id": command.get("command_id") or payload.get("trace_id"),
+            "object_count": int(len(objects)),
+            "payload": payload,
+        }
+        self._writer.put("sort_task_events", row)
 
     def _on_system_command(self, payload: Dict[str, Any]) -> None:
         targets = payload.get("targets") or []
