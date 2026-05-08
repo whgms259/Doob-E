@@ -57,20 +57,22 @@ source ~/doobE/install/setup.bash         # 본 워크스페이스
 
 ---
 
-## 4. 실행 — 3개 터미널
+## 4. 실행 — 두 가지 모드
 
-### 터미널 1 — Doosan M0609 bringup
+### 4-A. 실기 모드 — 3개 터미널 (6-node 통합)
+
+#### 터미널 1 — Doosan M0609 bringup
 ```bash
 roboton           # 실기 (192.168.1.100:12345)
 # 또는: virtualon  # 가상 (127.0.0.1:12345)
 ```
 
-### 터미널 2 — RealSense
+#### 터미널 2 — RealSense
 ```bash
 ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true
 ```
 
-### 터미널 3 — DooB-E 6 노드 통합 launch
+#### 터미널 3 — DooB-E 6 노드 통합 launch
 
 기본 (DRY_RUN, 모터 안 움직임 — 첫 셋업·골든패스 검증용):
 ```bash
@@ -89,6 +91,24 @@ ros2 launch doobe_bringup all.launch.py \
 ```bash
 export ROBOT_WAKE_WORD_DEVICE=10   # python3 -m sounddevice로 인덱스 확인 후
 ```
+
+### 4-B. 시뮬레이션 모드 (Gazebo) — 2개 터미널
+
+실기 없이 Gazebo로 검증. SIM 캘리브레이션값은 `doobe_gazebo/launch/doobe_gazebo.launch.py`에 env override로 주입됨 (PICK_Z_OFFSET=25, descend=-15, ORIGIN_POS, transit_z 등).
+
+#### 터미널 1 — Gazebo + robot_motion_node + 카메라 bridge (alias: `gazebo`)
+```bash
+ros2 launch doobe_gazebo doobe_gazebo.launch.py
+```
+포함: dsr_gazebo2 SIM 로봇, spawn_objects, gz_camera_relay, robot_motion_node (sim_dsr_shim/sim_gripper 사용), TF/attach 브리지.
+
+#### 터미널 2 — server.py 모놀리식 HTTP/UI (alias: `server`)
+```bash
+python3 ~/doobE/src/robot_web/server.py
+```
+포함: wake_word listener, STT, YOLO, web UI :8000, /robot/sort_task publisher.
+
+> SIM 모드는 `robot_motion_node`가 `ROBOT_SIM_MODE=gazebo` env로 자동 분기 — `sim_dsr_shim` (KDL IK + smooth joint trajectory) + `sim_gripper` (Gazebo DetachableJoint) 사용. TF 기반 gripper→camera 변환 + Firebase home/transit z bypass(SIM env 직접 사용)도 자동.
 
 ---
 
@@ -237,3 +257,27 @@ ROBOT_YOLO_CONF=0.18 \
 ros2 launch doobe_bringup all.launch.py \
   dry_run:=false execute_pick:=true execute_sort:=true
 ```
+
+---
+
+## 12. 최근 동작 개선사항 (integration_yun 누적)
+
+### 정확도 — sort 중 객체 좌표 자동 갱신
+배치 sort 진행 중 그리퍼가 다른 객체 부딪치거나 미세 시프트 발생 시 다음 item 좌표가 어긋남. `robot_motion_node`가 매 item 사이 ORIGIN_POS 복귀 → fresh YOLO detection 요청 (`/robot/refresh_vision_request`) → server 응답 (`/vision/refresh_response`) → 잔여 plan items 좌표를 fresh frame 기준으로 재해석. UI는 `phase=observing` 단계 동안 fresh bbox 표시.
+
+### 안전 — 모션 중 마이크 자동 잠금
+로봇 모터 소음이 wake word를 오감지해 같은 명령이 자동 재실행되던 회귀 차단. `robot.state ∈ {moving, picking, placing}` (단 `phase=observing` 제외) 진입 시 `MIC_MUTED=True` 자동 설정, idle 복귀 시 자동 해제. 사용자 매뉴얼 토글(Voice pill 클릭)과 호환.
+
+### STOP 즉시 처리
+`robot_motion_node`가 `MultiThreadedExecutor` + `ReentrantCallbackGroup`으로 `/system/command action=stop`을 모션 진행 중에도 즉시 받아 `sim_dsr_shim.cancel_motion()` 호출. 그 후 `_abort_cleanup`이 그리퍼 open + ORIGIN_POS 복귀 + 큐 비우기 + idle publish.
+
+### Remaining count 실시간 갱신
+`publish_status`마다 `target_pose_preview.remaining_summary` 동봉 — UI가 transient `phase=item_done` state 놓쳐도 카운트 정확히 유지. 마지막 idle 발행 시 `{bolt:0, nut:0, tool:0, total:0}` 명시.
+
+### UI 개선
+- **Active Hand / Depth Camera pill 제거** — 운영 흐름과 무관한 진단 정보 정리
+- **Voice pill = mic 잠금 토글** — 별도 mic 버튼 없이 voice pill 클릭으로 lock/unlock (🔇 prefix + 빨간 강조)
+- **햄버거 토글** — admin mode 전용 좌측 controls 패널 슬라이드 (☰ 클릭). 일반 사용자 화면은 원본 그대로
+- **드래그 리사이즈 divider** — admin HUD에서 camera/queue 패널 비율 + Robot Message/Operator Command footer 비율을 직접 드래그로 조정. localStorage 영구 저장
+- **bbox grace period** — 모션 시작 후 5초 동안 bbox 유지 후 자동 fade-out
+- **Robot pill `Gazebo` 자동 표시** — `/gz/joint_states` 토픽 수신 감지로 SIM 활성 상태 표시
