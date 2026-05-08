@@ -53,6 +53,11 @@ let ttsCaptionTimer = null;
 let sortCompletedIds = new Set();
 let prevSortCurrentId = null;
 let prevSortActive = false;
+// motion 진입 시점 — bbox grace fade-out (5초간 유지 후 사라짐).
+let motionStartedAt = 0;
+const BBOX_GRACE_MS = 5000;
+// 마지막 non-empty detection 캐시 — STOP 직후 YOLO가 0 objects 반환해도 stale bbox 유지.
+let lastNonEmptyVisionObjects = [];
 
 // 5-enum 마이그레이션 (INTERFACES.md §3 + integration_node 24ba107c):
 // 이전: sort_requested/sorting/sort_item_ready/sort_item_done/moving/picking/placing
@@ -72,6 +77,10 @@ function updateSortProgress(robot) {
     if (sortActive && !prevSortActive) {
         sortCompletedIds = new Set();
         prevSortCurrentId = null;
+        // motion 진입 시점 기록 — bbox 5초 grace.
+        motionStartedAt = Date.now();
+        // grace 만료 즉시 bbox 제거 (다음 poll 700ms 기다리지 않음).
+        setTimeout(() => renderDetectionMap(), BBOX_GRACE_MS + 50);
     }
 
     if (sortActive && currentId !== prevSortCurrentId) {
@@ -932,6 +941,15 @@ function renderDetectionMap() {
     const imageWidth = appState.vision.image_width || 640;
     const imageHeight = appState.vision.image_height || 480;
 
+    // STOP 직후 YOLO가 0 objects 반환할 때 (sim camera 각도 변화, 일시 detection 실패 등)
+    // 직전 non-empty detection을 fallback으로 표시 — bbox 갑자기 사라지는 회귀 방지.
+    let visionObjects = appState.vision.objects;
+    if (visionObjects.length > 0) {
+        lastNonEmptyVisionObjects = visionObjects;
+    } else if (!isSortActive && lastNonEmptyVisionObjects.length > 0) {
+        visionObjects = lastNonEmptyVisionObjects;
+    }
+
     function classify(object) {
         const classes = [];
         if (isSortActive) classes.push("frozen");
@@ -940,7 +958,7 @@ function renderDetectionMap() {
         return classes.join(" ");
     }
 
-    const bboxOverlays = appState.vision.objects.filter((object) => object.bbox).map((object) => {
+    const bboxOverlays = visionObjects.filter((object) => object.bbox).map((object) => {
         const { x, y, width, height, points, angle_deg } = object.bbox;
         const destination = getDestination(object, appState.command) || "-";
         const extraClass = classify(object);
@@ -967,7 +985,7 @@ function renderDetectionMap() {
             </g>
         `;
     }).join("");
-    const objectMarkers = appState.vision.objects.filter((object) => !object.bbox).map((object) => {
+    const objectMarkers = visionObjects.filter((object) => !object.bbox).map((object) => {
         const left = Math.max(8, Math.min(92, (object.coordinates.x / 500) * 100));
         const top = Math.max(10, Math.min(90, (object.coordinates.y / 420) * 100));
         const destination = getDestination(object, appState.command) || "-";
@@ -998,14 +1016,15 @@ function renderDetectionMap() {
     const emptyOverlay = detectionMap.querySelector(".camera-empty-overlay");
     const snapshotOverlay = detectionMap.querySelector(".snapshot-overlay");
     bboxLayer.setAttribute("viewBox", `0 0 ${imageWidth} ${imageHeight}`);
-    // 모션 중(robot이 home idle 아님)엔 bbox/marker 렌더 skip — server는 YOLO paused지만
-    // appState.vision은 마지막 detection 캐시를 유지해 UI가 stale bbox를 그릴 위험. home/관측
-    // 상태에서만 표시. (사용자 요청: "움직이면서 bbox 떠있으니까 정신없음")
+    // 모션 중엔 bbox/marker 렌더 skip — server YOLO paused지만 appState.vision 캐시 잔존.
+    // 단 motion 진입 직후 5초 grace — 직전 detection이 자연스럽게 fade out.
+    // home/관측 상태에선 항상 표시. (사용자 요청: "움직이면서 bbox 떠있으니까 정신없음, 5초간 유지")
     const observing = robotState === "moving" && appState.robot.phase === "observing";
-    const renderBboxes = !isSortActive || observing;
+    const inGrace = isSortActive && motionStartedAt > 0 && (Date.now() - motionStartedAt) < BBOX_GRACE_MS;
+    const renderBboxes = !isSortActive || observing || inGrace;
     bboxLayer.innerHTML = renderBboxes ? bboxOverlays : "";
     markerLayer.innerHTML = renderBboxes ? objectMarkers : "";
-    if (emptyOverlay) emptyOverlay.hidden = appState.vision.objects.length > 0;
+    if (emptyOverlay) emptyOverlay.hidden = visionObjects.length > 0;
     if (snapshotOverlay) {
         if (isSortActive) {
             const total = (appState.robot.task_progress && appState.robot.task_progress.total) || 0;
