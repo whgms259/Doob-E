@@ -1681,11 +1681,125 @@ window.setInterval(pollStatusOnce, STATUS_POLL_INTERVAL_MS);
 setTemplate('fireworks');
 updateColor(BASE_PARTICLE_COLOR);
 setHoverZoneProgress(0);
+initGridSplitters();
 
 if (AUTO_ADMIN_MODE) {
     window.setTimeout(() => {
         if (!adminMode) enterAdminMode();
     }, ADMIN_AUTO_DELAY_MS);
+}
+
+// --- Admin HUD grid splitters ---
+// 사용자가 패널 사이를 드래그해 col1(camera) 너비, row1 높이를 조정.
+// 변경 즉시 localStorage 'grid-sizes-v1'에 저장 — 새로고침/admin 재진입 후에도 유지.
+function initGridSplitters() {
+    const main = document.querySelector('.dashboard-main');
+    if (!main) return;
+    const STORAGE_KEY = 'grid-sizes-v1';
+    const COL1_MIN = 240;
+    const COL1_MAX_DELTA = 400; // 우측에 최소 400px 보장
+    const ROW1_MIN = 180;
+    const ROW2_MIN = 136;
+
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); } catch (e) {}
+    if (saved.col1Width) main.style.setProperty('--col1-width', saved.col1Width);
+    if (saved.row1Height) main.style.setProperty('--row1-height', saved.row1Height);
+
+    const dividerV = document.createElement('div');
+    dividerV.className = 'grid-divider grid-divider-v';
+    dividerV.title = '드래그해서 좌우 패널 비율 조정';
+    main.appendChild(dividerV);
+
+    const dividerH = document.createElement('div');
+    dividerH.className = 'grid-divider grid-divider-h';
+    dividerH.title = '드래그해서 상하 패널 비율 조정';
+    main.appendChild(dividerH);
+
+    function getGap() {
+        return parseFloat(getComputedStyle(main).getPropertyValue('gap')) || 16;
+    }
+
+    function getTrackPx(prop) {
+        // grid-template-columns / grid-template-rows의 computed는 px 리스트
+        return getComputedStyle(main).getPropertyValue(prop).trim().split(/\s+/).map(parseFloat);
+    }
+
+    function updateDividerPositions() {
+        const cols = getTrackPx('grid-template-columns');
+        const rows = getTrackPx('grid-template-rows');
+        const gap = getGap();
+        if (cols.length < 2 || rows.length < 2) return;
+
+        // 수직 divider: col1 끝 + gap/2 - 4 (8px 가운데 정렬)
+        const xLine = cols[0] + gap / 2;
+        dividerV.style.left = (xLine - 4) + 'px';
+
+        // 수평 divider: row1 끝 + gap/2 - 4. col2 시작점부터 main 끝까지.
+        const yLine = rows[0] + gap / 2;
+        dividerH.style.top = (yLine - 4) + 'px';
+        dividerH.style.left = (cols[0] + gap) + 'px';
+        dividerH.style.right = '0px';
+    }
+
+    function persist() {
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+                col1Width: main.style.getPropertyValue('--col1-width') || saved.col1Width || '',
+                row1Height: main.style.getPropertyValue('--row1-height') || saved.row1Height || '',
+            }));
+        } catch (e) {}
+    }
+
+    function startDrag(divider, axis) {
+        return (e) => {
+            e.preventDefault();
+            divider.classList.add('dragging');
+            const rect = main.getBoundingClientRect();
+            const startX = e.clientX;
+            const startY = e.clientY;
+            const cols = getTrackPx('grid-template-columns');
+            const rows = getTrackPx('grid-template-rows');
+            const startCol1 = cols[0];
+            const startRow1 = rows[0];
+
+            function onMove(ev) {
+                if (axis === 'x') {
+                    const dx = ev.clientX - startX;
+                    const newCol1 = Math.max(
+                        COL1_MIN,
+                        Math.min(rect.width - COL1_MAX_DELTA, startCol1 + dx),
+                    );
+                    main.style.setProperty('--col1-width', newCol1 + 'px');
+                } else {
+                    const dy = ev.clientY - startY;
+                    const newRow1 = Math.max(
+                        ROW1_MIN,
+                        Math.min(rect.height - ROW2_MIN, startRow1 + dy),
+                    );
+                    main.style.setProperty('--row1-height', newRow1 + 'px');
+                }
+                updateDividerPositions();
+            }
+            function onUp() {
+                divider.classList.remove('dragging');
+                document.removeEventListener('mousemove', onMove);
+                document.removeEventListener('mouseup', onUp);
+                persist();
+            }
+            document.addEventListener('mousemove', onMove);
+            document.addEventListener('mouseup', onUp);
+        };
+    }
+
+    dividerV.addEventListener('mousedown', startDrag(dividerV, 'x'));
+    dividerH.addEventListener('mousedown', startDrag(dividerH, 'y'));
+
+    updateDividerPositions();
+    window.addEventListener('resize', updateDividerPositions);
+    if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(updateDividerPositions).observe(main);
+    }
 }
 
 function animate() {

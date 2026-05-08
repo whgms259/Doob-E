@@ -681,11 +681,38 @@ body.admin-mode #status {
 }
 
 .dashboard-main {
+    /* 사용자 드래그로 조정 가능 — JS(initGridSplitters)가 px 값으로 override.
+     * fr 단위로 시작해 첫 드래그 후 px로 고정. localStorage 'grid-sizes-v1' 영구 저장. */
+    --col1-width: minmax(360px, 1.35fr);
+    --row1-height: minmax(0, 1fr);
     display: grid;
-    grid-template-columns: minmax(360px, 1.35fr) minmax(300px, 0.9fr) minmax(280px, 0.8fr);
-    grid-template-rows: minmax(0, 1fr) minmax(136px, 28vh);
+    grid-template-columns: var(--col1-width) minmax(300px, 0.9fr) minmax(280px, 0.8fr);
+    grid-template-rows: var(--row1-height) minmax(136px, 28vh);
     gap: 16px;
     min-height: 0;
+    position: relative;
+}
+
+/* Drag dividers — admin HUD에서 패널 비율 조정. col1 ↔ col2+3, row1 ↔ row2.
+ * gap 중앙에 8px 박스, hover/drag 시 파란 하이라이트. */
+.grid-divider {
+    position: absolute;
+    z-index: 12;
+    background: transparent;
+    transition: background 0.12s ease;
+}
+.grid-divider:hover,
+.grid-divider.dragging {
+    background: rgba(120, 150, 255, 0.45);
+}
+.grid-divider-v {
+    width: 8px;
+    top: 0; bottom: 0;
+    cursor: col-resize;
+}
+.grid-divider-h {
+    height: 8px;
+    cursor: row-resize;
 }
 
 .panel {
