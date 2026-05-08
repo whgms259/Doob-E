@@ -173,6 +173,7 @@ YOLO_PAUSED_FOR_SORT = False
 PENDING_SORT = None  # {"command_id", "command", "kept_ids", "shortages"}
 LAST_ROBOT_HEARTBEAT = 0.0
 LAST_DEPTH_FRAME = 0.0
+LAST_CLOCK_MSG = 0.0  # Gazebo bridge가 publish하는 /clock 마지막 수신 시간 — SIM 감지용
 # UI mic toggle — 로봇 동작 중 wake word 오작동 방지. /api/mic POST로 토글.
 # True면 wake word 감지해도 무시. ROBOT_MIC_MUTED_ON_START=1로 startup 시 잠금 가능.
 MIC_MUTED = os.environ.get("ROBOT_MIC_MUTED_ON_START", "0").lower() in {"1", "true", "yes", "on"}
@@ -1252,11 +1253,17 @@ def compute_connection_state():
     now = time.time()
     robot_age = (now - LAST_ROBOT_HEARTBEAT) if LAST_ROBOT_HEARTBEAT else None
     depth_age = (now - LAST_DEPTH_FRAME) if LAST_DEPTH_FRAME else None
+    clock_age = (now - LAST_CLOCK_MSG) if LAST_CLOCK_MSG else None
+    # /clock이 최근 들어오면 Gazebo 시뮬 활성으로 판단. UI는 robot_connected 대신
+    # 'Gazebo' 라벨로 pill 표시 — SIM에선 dsr_bringup heartbeat 안 와도 연결로 간주.
+    sim_active = clock_age is not None and clock_age < ROBOT_HEARTBEAT_TIMEOUT_SEC
     return {
         "robot_connected": robot_age is not None and robot_age < ROBOT_HEARTBEAT_TIMEOUT_SEC,
         "depth_camera_online": depth_age is not None and depth_age < DEPTH_HEARTBEAT_TIMEOUT_SEC,
+        "sim_active": sim_active,
         "robot_heartbeat_age_sec": round(robot_age, 2) if robot_age is not None else None,
         "depth_frame_age_sec": round(depth_age, 2) if depth_age is not None else None,
+        "clock_age_sec": round(clock_age, 2) if clock_age is not None else None,
         "robot_heartbeat_topic": ROBOT_HEARTBEAT_TOPIC,
     }
 
@@ -1709,6 +1716,7 @@ def start_ros_bridge():
     try:
         import rclpy
         from rclpy.node import Node
+        from rosgraph_msgs.msg import Clock
         from sensor_msgs.msg import CameraInfo, Image, JointState
         from std_msgs.msg import String
     except ImportError:
@@ -1739,6 +1747,7 @@ def start_ros_bridge():
             self.create_subscription(String, "/robot/status", self.on_robot, 10)
             self.create_subscription(String, "/voice/wake_word", self.on_voice, 10)
             self.create_subscription(JointState, ROBOT_HEARTBEAT_TOPIC, self.on_robot_heartbeat, 10)
+            self.create_subscription(Clock, "/clock", self.on_clock, 10)
             self.create_subscription(String, "/robot/refresh_vision_request", self.on_refresh_vision, 10)
             TARGET_CANDIDATE_PUBLISHER = self.create_publisher(String, "/robot/target_candidate", 10)
             SORT_TASK_PUBLISHER = self.create_publisher(String, "/robot/sort_task", 10)
@@ -1834,6 +1843,12 @@ def start_ros_bridge():
         def on_robot_heartbeat(self, msg):
             global LAST_ROBOT_HEARTBEAT
             LAST_ROBOT_HEARTBEAT = time.time()
+
+        def on_clock(self, msg):
+            # /clock은 Gazebo bridge가 publish — 들어오면 SIM 활성. compute_connection_state가
+            # 마지막 수신 시각으로 sim_active 판단.
+            global LAST_CLOCK_MSG
+            LAST_CLOCK_MSG = time.time()
 
         def encode_jpeg(self, image):
             ok, buffer = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 82])

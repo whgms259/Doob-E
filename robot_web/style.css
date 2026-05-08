@@ -517,6 +517,12 @@ body.admin-mode {
     background: #0b1014;
 }
 
+/* admin-mode 시 햄버거 버튼이 dashboard-header 좌측에 겹치므로 타이틀을 우측으로 시프트.
+ * ☰ left:18 + width:38 = right edge 56 → header 내부 padding 64px로 안전 마진 확보. */
+body.admin-mode .dashboard-header {
+    padding-left: 64px;
+}
+
 body.admin-mode canvas {
     opacity: 0;
 }
@@ -1020,9 +1026,13 @@ body.admin-mode #status {
 }
 
 .dashboard-footer {
+    /* 사용자 드래그로 좌(robot message) ↔ 우(operator command) 비율 조정.
+     * JS(initGridSplitters)가 --footer-col1을 px로 override + localStorage 저장. */
+    --footer-col1: 1fr;
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: var(--footer-col1) 1fr;
     gap: 16px;
+    position: relative;
 }
 
 .message-block {

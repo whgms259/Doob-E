@@ -747,16 +747,20 @@ function updateConnectionPills(connection) {
     const conn = connection || {};
 
     if (robotEl && robotPill) {
-        const ok = conn.robot_connected === true;
-        const known = conn.robot_connected === true || conn.robot_connected === false;
-        robotEl.textContent = !known ? "Unknown" : ok ? "Connected" : "Disconnected";
+        const sim = conn.sim_active === true;
+        const ok = conn.robot_connected === true || sim;
+        const known = conn.robot_connected === true || conn.robot_connected === false || sim;
+        // SIM 활성 시 'Gazebo' 표시 (real heartbeat 무관) — server.py /clock 토픽으로 감지.
+        robotEl.textContent = sim ? "Gazebo" : !known ? "Unknown" : ok ? "Connected" : "Disconnected";
         robotPill.classList.toggle("status-ok", ok);
-        robotPill.classList.toggle("status-bad", known && !ok);
+        robotPill.classList.toggle("status-bad", known && !ok && !sim);
         const age = conn.robot_heartbeat_age_sec;
         const topic = conn.robot_heartbeat_topic || "/joint_states";
-        robotPill.title = age == null
-            ? `Waiting for heartbeat on ${topic}`
-            : `Last heartbeat ${age}s ago on ${topic}`;
+        robotPill.title = sim
+            ? `Gazebo 시뮬 활성 — /clock 수신 ${conn.clock_age_sec ?? "?"}s 전`
+            : age == null
+                ? `Waiting for heartbeat on ${topic}`
+                : `Last heartbeat ${age}s ago on ${topic}`;
     }
 
     if (depthEl && depthPill) {
@@ -1690,115 +1694,124 @@ if (AUTO_ADMIN_MODE) {
 }
 
 // --- Admin HUD grid splitters ---
-// 사용자가 패널 사이를 드래그해 col1(camera) 너비, row1 높이를 조정.
-// 변경 즉시 localStorage 'grid-sizes-v1'에 저장 — 새로고침/admin 재진입 후에도 유지.
+// 사용자가 패널 사이를 드래그해 main grid의 col1(camera) 너비, row1 높이,
+// footer의 col1(robot message) 너비를 조정. 변경 즉시 localStorage
+// 'grid-sizes-v1'에 저장 — 새로고침/admin 재진입 후에도 유지.
 function initGridSplitters() {
-    const main = document.querySelector('.dashboard-main');
-    if (!main) return;
     const STORAGE_KEY = 'grid-sizes-v1';
-    const COL1_MIN = 240;
-    const COL1_MAX_DELTA = 400; // 우측에 최소 400px 보장
-    const ROW1_MIN = 180;
-    const ROW2_MIN = 136;
 
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); } catch (e) {}
-    if (saved.col1Width) main.style.setProperty('--col1-width', saved.col1Width);
-    if (saved.row1Height) main.style.setProperty('--row1-height', saved.row1Height);
 
-    const dividerV = document.createElement('div');
-    dividerV.className = 'grid-divider grid-divider-v';
-    dividerV.title = '드래그해서 좌우 패널 비율 조정';
-    main.appendChild(dividerV);
-
-    const dividerH = document.createElement('div');
-    dividerH.className = 'grid-divider grid-divider-h';
-    dividerH.title = '드래그해서 상하 패널 비율 조정';
-    main.appendChild(dividerH);
-
-    function getGap() {
-        return parseFloat(getComputedStyle(main).getPropertyValue('gap')) || 16;
+    function persistAll() {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saved)); } catch (e) {}
     }
 
-    function getTrackPx(prop) {
-        // grid-template-columns / grid-template-rows의 computed는 px 리스트
-        return getComputedStyle(main).getPropertyValue(prop).trim().split(/\s+/).map(parseFloat);
+    function getGap(el) {
+        return parseFloat(getComputedStyle(el).getPropertyValue('gap')) || 16;
     }
 
-    function updateDividerPositions() {
-        const cols = getTrackPx('grid-template-columns');
-        const rows = getTrackPx('grid-template-rows');
-        const gap = getGap();
-        if (cols.length < 2 || rows.length < 2) return;
-
-        // 수직 divider: col1 끝 + gap/2 - 4 (8px 가운데 정렬)
-        const xLine = cols[0] + gap / 2;
-        dividerV.style.left = (xLine - 4) + 'px';
-
-        // 수평 divider: row1 끝 + gap/2 - 4. col2 시작점부터 main 끝까지.
-        const yLine = rows[0] + gap / 2;
-        dividerH.style.top = (yLine - 4) + 'px';
-        dividerH.style.left = (cols[0] + gap) + 'px';
-        dividerH.style.right = '0px';
+    function getTrackPx(el, prop) {
+        return getComputedStyle(el).getPropertyValue(prop).trim().split(/\s+/).map(parseFloat);
     }
 
-    function persist() {
-        try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify({
-                col1Width: main.style.getPropertyValue('--col1-width') || saved.col1Width || '',
-                row1Height: main.style.getPropertyValue('--row1-height') || saved.row1Height || '',
-            }));
-        } catch (e) {}
-    }
+    // 공통 splitter 빌더 — container 안에 divider 삽입 + drag 핸들러 + 위치 업데이트.
+    function makeSplitter(opts) {
+        const { container, axis, varName, savedKey, minBefore, minAfter, position } = opts;
+        if (!container) return;
+        if (saved[savedKey]) container.style.setProperty(varName, saved[savedKey]);
 
-    function startDrag(divider, axis) {
-        return (e) => {
+        const divider = document.createElement('div');
+        divider.className = `grid-divider grid-divider-${axis === 'x' ? 'v' : 'h'}`;
+        divider.title = '드래그해서 비율 조정';
+        container.appendChild(divider);
+
+        function refresh() {
+            const cols = getTrackPx(container, 'grid-template-columns');
+            const rows = getTrackPx(container, 'grid-template-rows');
+            const gap = getGap(container);
+            position(divider, cols, rows, gap);
+        }
+
+        divider.addEventListener('mousedown', (e) => {
             e.preventDefault();
             divider.classList.add('dragging');
-            const rect = main.getBoundingClientRect();
+            const rect = container.getBoundingClientRect();
             const startX = e.clientX;
             const startY = e.clientY;
-            const cols = getTrackPx('grid-template-columns');
-            const rows = getTrackPx('grid-template-rows');
-            const startCol1 = cols[0];
-            const startRow1 = rows[0];
+            const cols = getTrackPx(container, 'grid-template-columns');
+            const rows = getTrackPx(container, 'grid-template-rows');
+            const startSize = axis === 'x' ? cols[0] : rows[0];
+            const total = axis === 'x' ? rect.width : rect.height;
 
             function onMove(ev) {
-                if (axis === 'x') {
-                    const dx = ev.clientX - startX;
-                    const newCol1 = Math.max(
-                        COL1_MIN,
-                        Math.min(rect.width - COL1_MAX_DELTA, startCol1 + dx),
-                    );
-                    main.style.setProperty('--col1-width', newCol1 + 'px');
-                } else {
-                    const dy = ev.clientY - startY;
-                    const newRow1 = Math.max(
-                        ROW1_MIN,
-                        Math.min(rect.height - ROW2_MIN, startRow1 + dy),
-                    );
-                    main.style.setProperty('--row1-height', newRow1 + 'px');
-                }
-                updateDividerPositions();
+                const delta = axis === 'x' ? ev.clientX - startX : ev.clientY - startY;
+                const next = Math.max(minBefore, Math.min(total - minAfter, startSize + delta));
+                container.style.setProperty(varName, next + 'px');
+                refresh();
             }
             function onUp() {
                 divider.classList.remove('dragging');
                 document.removeEventListener('mousemove', onMove);
                 document.removeEventListener('mouseup', onUp);
-                persist();
+                saved[savedKey] = container.style.getPropertyValue(varName);
+                persistAll();
             }
             document.addEventListener('mousemove', onMove);
             document.addEventListener('mouseup', onUp);
-        };
+        });
+
+        refresh();
+        window.addEventListener('resize', refresh);
+        if (typeof ResizeObserver !== 'undefined') {
+            new ResizeObserver(refresh).observe(container);
+        }
     }
 
-    dividerV.addEventListener('mousedown', startDrag(dividerV, 'x'));
-    dividerH.addEventListener('mousedown', startDrag(dividerH, 'y'));
+    const main = document.querySelector('.dashboard-main');
+    if (main) {
+        // 수직: col1(camera) ↔ col2-3(target/remaining/queue)
+        makeSplitter({
+            container: main,
+            axis: 'x',
+            varName: '--col1-width',
+            savedKey: 'col1Width',
+            minBefore: 240,
+            minAfter: 400,
+            position: (d, cols, rows, gap) => {
+                d.style.left = (cols[0] + gap / 2 - 4) + 'px';
+            },
+        });
+        // 수평: row1 ↔ row2 (queue). camera 영역(col1) 제외.
+        makeSplitter({
+            container: main,
+            axis: 'y',
+            varName: '--row1-height',
+            savedKey: 'row1Height',
+            minBefore: 180,
+            minAfter: 136,
+            position: (d, cols, rows, gap) => {
+                d.style.top = (rows[0] + gap / 2 - 4) + 'px';
+                d.style.left = (cols[0] + gap) + 'px';
+                d.style.right = '0px';
+            },
+        });
+    }
 
-    updateDividerPositions();
-    window.addEventListener('resize', updateDividerPositions);
-    if (typeof ResizeObserver !== 'undefined') {
-        new ResizeObserver(updateDividerPositions).observe(main);
+    const footer = document.querySelector('.dashboard-footer');
+    if (footer) {
+        // 수직: Robot Message ↔ Operator Command
+        makeSplitter({
+            container: footer,
+            axis: 'x',
+            varName: '--footer-col1',
+            savedKey: 'footerCol1',
+            minBefore: 200,
+            minAfter: 200,
+            position: (d, cols, rows, gap) => {
+                d.style.left = (cols[0] + gap / 2 - 4) + 'px';
+            },
+        });
     }
 }
 
