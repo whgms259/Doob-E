@@ -42,6 +42,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import rclpy
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
 from std_msgs.msg import String
 
 from common.coord_transform import coordinates_to_mm, transform_camera_to_base
@@ -550,6 +552,23 @@ class RobotMotionNode(DoobENode):
         self._latest_refresh_vision = None
         self._refresh_lock = threading.Lock()
 
+        # STOP handling: ReentrantCallbackGroup로 motion 진행 중에도 /system/command
+        # action='stop'을 즉시 받아 _abort_requested 셋 + sim_dsr_shim.cancel_motion()
+        # 호출. main()이 MultiThreadedExecutor를 써야 효과 있음 (single-threaded는 queue됨).
+        self._abort_requested = False
+        self._stop_callback_group = ReentrantCallbackGroup()
+        self.create_json_subscription(
+            "/system/command",
+            self.on_system_command,
+            callback_group=self._stop_callback_group,
+        )
+        if SIM_MODE:
+            try:
+                import sim_dsr_shim as _shim
+                _shim.clear_cancel()
+            except Exception:
+                pass
+
         # Queues + busy guard. Pick has lower priority than sort but FIFO between same kind.
         self.pending_candidates: List[Dict[str, Any]] = []
         self.pending_tasks: List[Dict[str, Any]] = []
@@ -615,12 +634,33 @@ class RobotMotionNode(DoobENode):
     # ---- main spin tick ------------------------------------------------
 
     def process_next(self):
-        """Called from main spin loop. Dispatches one queued item if free."""
+        """Called from main spin loop. Dispatches one queued item if free.
+        Stale abort flag reset: STOP이 idle 시점에 들어왔으면 cancel_motion()이 no-op이라
+        _abort_cleanup이 호출 안 됨 → 다음 task 진입 시 flag만 reset (기존 robot_sort_node 검증)."""
         if self.busy:
             return
+        if self._abort_requested and not self.pending_tasks and not self.pending_candidates:
+            # idle 상태에서 STOP만 떨어진 케이스 — flag만 reset
+            self.get_logger().info("Stale abort flag (idle) — resetting")
+            self._abort_requested = False
+            if SIM_MODE:
+                try:
+                    import sim_dsr_shim
+                    sim_dsr_shim.clear_cancel()
+                except Exception:
+                    pass
         # sort priority (배치 진행 중이라면 단발 pick은 후순위)
         if self.pending_tasks:
             task = self.pending_tasks.pop(0)
+            if self._abort_requested:
+                self.get_logger().info("Stale abort flag — resetting and processing new task")
+                self._abort_requested = False
+                if SIM_MODE:
+                    try:
+                        import sim_dsr_shim
+                        sim_dsr_shim.clear_cancel()
+                    except Exception:
+                        pass
             self.busy = True
             try:
                 self._dispatch_sort(task)
@@ -879,6 +919,53 @@ class RobotMotionNode(DoobENode):
 
     # ---- Sort dispatch ("정리해줘") ------------------------------------
 
+    # ---- STOP handling --------------------------------------------------
+
+    def on_system_command(self, payload: dict):
+        """STOP 처리. ReentrantCallbackGroup이라 motion 진행 중에도 호출됨.
+        action=='stop'이면 _abort_requested=True + (SIM) sim_dsr_shim.cancel_motion()."""
+        if payload.get("action") == "stop":
+            self.get_logger().info("STOP 명령 수신 — 진행 중 모션 중단 요청")
+            self._abort_requested = True
+            if SIM_MODE:
+                try:
+                    import sim_dsr_shim
+                    sim_dsr_shim.cancel_motion()
+                    self.get_logger().info("sim_dsr_shim.cancel_motion() called")
+                except Exception as exc:
+                    self.get_logger().warn(f"sim cancel 호출 실패: {exc}")
+
+    def _abort_cleanup(self, raw_text: str = ""):
+        """Post-abort: open gripper + ORIGIN 복귀 + queue 비우기 + idle 발행 + flag reset."""
+        self.get_logger().info("Abort cleanup: open gripper + ORIGIN_POS 복귀 + queue clear")
+        if SIM_MODE:
+            try:
+                import sim_dsr_shim
+                sim_dsr_shim.clear_cancel()
+            except Exception:
+                pass
+        if self.gripper:
+            try:
+                self._open_gripper()
+            except Exception as exc:
+                self.get_logger().warn(f"abort cleanup open_gripper 실패: {exc}")
+        try:
+            self._move_linear(ORIGIN_POS, vel=SORT_VELOCITY, acc=SORT_ACCEL)
+        except Exception as exc:
+            self.get_logger().error(f"abort ORIGIN_POS 복귀 실패: {exc}")
+        self.pending_tasks.clear()
+        self.pending_candidates.clear()
+        self._abort_requested = False
+        zero_summary = {"bolt": 0, "nut": 0, "tool": 0, "total": 0}
+        self.publish_status(
+            state="idle",
+            current_target_id=None,
+            message="STOP 처리 완료. 기준좌표 대기 중.",
+            raw_text=raw_text,
+            target_pose_preview={"remaining_summary": zero_summary},
+            task_progress={"current": 0, "total": 0},
+        )
+
     # ---- mid-sort refresh ---------------------------------------------
 
     def on_refresh_response(self, msg):
@@ -963,11 +1050,12 @@ class RobotMotionNode(DoobENode):
         req.data = json.dumps({"command_id": f"refresh_{int(time.time() * 1000)}"})
         self.refresh_request_pub.publish(req)
 
-        # 5. fresh frame 도착 대기 (최대 1.5초). single-threaded라 spin_once로 drain.
+        # 5. fresh frame 도착 대기 (최대 1.5초). MultiThreadedExecutor가 별도 thread에서
+        # spin 중이라 on_refresh_response 콜백은 자동 발화 — 여기선 cache poll만.
         deadline = time.monotonic() + 1.5
         fresh = None
         while time.monotonic() < deadline:
-            rclpy.spin_once(self, timeout_sec=0.05)
+            time.sleep(0.05)
             with self._refresh_lock:
                 cur = self._latest_refresh_vision
             if cur and cur.get("timestamp") != seen_before:
@@ -1038,13 +1126,32 @@ class RobotMotionNode(DoobENode):
         )
 
         for idx, item in enumerate(plan, start=1):
+            if self._abort_requested:
+                self._abort_cleanup(raw_text=raw_text)
+                return
             # idx>1: 직전 pick에서 객체가 시프트됐을 수 있어 fresh detection으로 잔여 좌표 갱신.
             # 첫 item은 sort_task의 frozen snapshot 그대로 사용.
             if idx > 1:
                 self.refresh_remaining_plan(plan, idx - 1, raw_text)
+                if self._abort_requested:
+                    self._abort_cleanup(raw_text=raw_text)
+                    return
             try:
                 self._execute_sort_item(item, idx, total, raw_text, plan)
             except Exception as exc:
+                # 1) abort 요청 (STOP) — sim cancel 포함 → cleanup 후 리턴
+                is_cancel = self._abort_requested
+                if SIM_MODE and not is_cancel:
+                    try:
+                        import sim_dsr_shim
+                        if isinstance(exc, sim_dsr_shim.CancelledError):
+                            is_cancel = True
+                    except Exception:
+                        pass
+                if is_cancel:
+                    self._abort_cleanup(raw_text=raw_text)
+                    return
+                # 2) 그 외 예외 — error state 발행 + 종료
                 obj = item["object"]
                 self.get_logger().error(f"sort item {obj.get('id')} failed: {exc}")
                 self.publish_status(
@@ -1278,13 +1385,22 @@ class RobotMotionNode(DoobENode):
 def main(args=None):
     rclpy.init(args=args)
     node = RobotMotionNode()
+    # MultiThreadedExecutor + ReentrantCallbackGroup on /system/command lets the STOP
+    # callback fire while a long blocking movel() / batch loop is in progress. Without
+    # this, single-threaded spin would queue STOP until the entire batch finishes —
+    # making mid-batch abort impossible (옛 robot_sort_node 검증 패턴).
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(node)
+    spin_thread = threading.Thread(target=executor.spin, daemon=True)
+    spin_thread.start()
     try:
         while rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=0.1)
+            time.sleep(0.05)
             node.process_next()
     except KeyboardInterrupt:
         pass
     finally:
+        executor.shutdown()
         node.destroy_node()
         rclpy.shutdown()
 
