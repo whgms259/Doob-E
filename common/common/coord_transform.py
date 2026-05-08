@@ -5,7 +5,7 @@ Extracted verbatim from robot_action_node.py and robot_sort_node.py
 """
 from __future__ import annotations
 
-from typing import Dict, Sequence
+from typing import Dict, Sequence, Union
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -46,7 +46,7 @@ def get_robot_pose_matrix(x: float, y: float, z: float, rx: float, ry: float, rz
 def transform_camera_to_base(
     camera_coords: Dict[str, float],
     robot_pose: Sequence[float],
-    gripper_to_camera_path: str,
+    gripper_to_camera: Union[str, np.ndarray],
     coordinate_unit: str = "mm",
 ) -> Dict[str, float]:
     """Transform a camera-frame point to robot-base frame, in millimetres.
@@ -58,12 +58,15 @@ def transform_camera_to_base(
     robot_pose
         Six floats ``(x, y, z, rx, ry, rz)`` of the gripper in robot base frame
         (mm and degrees, ZYZ Euler — same convention as Doosan ``get_current_posx``).
-    gripper_to_camera_path
-        Path to a numpy ``.npy`` file holding the 4×4 gripper→camera calibration matrix.
+    gripper_to_camera
+        Either a path (str) to a ``.npy`` file or a 4×4 numpy array directly.
+        SIM_MODE callers pass a TF-derived matrix; real-robot callers pass the
+        hand-eye calibration ``.npy`` path.
     coordinate_unit
         Unit of ``camera_coords`` (``"mm"`` default).
     """
-    gripper_to_camera = np.load(gripper_to_camera_path)
+    if isinstance(gripper_to_camera, str):
+        gripper_to_camera = np.load(gripper_to_camera)
     coords_mm = coordinates_to_mm(camera_coords, coordinate_unit)
     camera_coord_mm = np.array([coords_mm["x"], coords_mm["y"], coords_mm["z"], 1.0])
     base_to_gripper = get_robot_pose_matrix(*robot_pose)
