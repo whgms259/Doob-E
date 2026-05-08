@@ -81,10 +81,13 @@ def generate_launch_description():
             'ROBOT_ENABLE_PICK':         '1',  # 풀 pick 사이클
             # 시뮬용 pick offset:
             #  - attach_link는 fingertip보다 15mm 위
-            #  - IK settle 오차 ~11mm + 물리 진동 마진까지 고려
-            #  - PICK_Z_OFFSET_MM=15 → attach_link target z=28mm (너트 top 13mm + 15)
-            #    → fingertip target z=13mm (지면 위 13mm), 오차 발생해도 바닥 안 닿음
-            'ROBOT_PICK_Z_OFFSET_MM':    '15',
+            #  - approach: attach_link = obj_top + PICK_Z_OFFSET_MM
+            #  - descend(-15) 후: attach_link = obj_top + PICK_Z_OFFSET_MM - 15
+            #  - 이전 15는 descend 후 fingertip이 ground 2mm 아래로 박혀 그리퍼-지면
+            #    충돌 → 객체 위치 미세 시프트 발생 (사용자 보고: 2번째 너트 좌표 빗나감).
+            #  - 25로 올림: descend 후 attach_link 23mm → fingertip 8mm (너트 중간).
+            #    ground 클리어 + 그립 품질 모두 확보.
+            'ROBOT_PICK_Z_OFFSET_MM':    '25',
             'ROBOT_APPROACH_OFFSET_MM':  '100',
             # 시뮬용 place drop zone — messy_place(425,50) 반대편에 안전 위치
             #  drop_pose: attach_link가 (300,-200,30)mm로 강하 → 그리퍼 open → 너트가
@@ -120,8 +123,10 @@ def generate_launch_description():
             'ROBOT_SORT_PICK_ACC':  '10.0',
             # 충돌 회피 — pick 직전 상공 진입 + place 후 상공 복귀 (lift-before-lateral)
             'ROBOT_SORT_APPROACH_OFFSET_MM': '100.0',
-            # pick_pose에 base z를 이 값만큼 올림 — 그리퍼 지면 충돌 방지 (sim attach_link 기준)
-            'ROBOT_SORT_PICK_Z_OFFSET_MM':   '15.0',
+            # pick_pose에 base z를 이 값만큼 올림 — 그리퍼 지면 충돌 방지 (sim attach_link 기준).
+            # action_node와 동일 컨벤션. 이전 15는 descend(-15) 후 fingertip이 ground 2mm 밑으로
+            # 박혀 객체 위치 시프트 → 다음 item 좌표 빗나감 회귀. 25로 올려 fingertip 8mm 위에서 그립.
+            'ROBOT_SORT_PICK_Z_OFFSET_MM':   '25.0',
             # 강하 거리 — yun이 SIM에서 calibrate한 -15mm (baseline default -20보다 5mm 짧음).
             # pick_pose에서 이 값만큼 상대 강하 후 그리퍼 닫음.
             'ROBOT_SORT_PICK_DESCEND_MM':    '-15.0',
