@@ -4,7 +4,11 @@ import os
 import time
 from pathlib import Path
 
+import numpy as np
 import rclpy
+import tf2_ros
+from rclpy.duration import Duration
+from scipy.spatial.transform import Rotation
 from std_msgs.msg import String
 
 from common.coord_transform import coordinates_to_mm, transform_camera_to_base
@@ -14,6 +18,10 @@ from common.object_selector import (
     object_matches_selector,
     parse_exclude_entry,
 )
+
+SIM_MODE = os.environ.get("ROBOT_SIM_MODE", "").lower() == "gazebo"
+SIM_CAMERA_FRAME = os.environ.get("ROBOT_SIM_CAMERA_FRAME", "d435i_color_optical_frame")
+SIM_GRIPPER_FRAME = os.environ.get("ROBOT_SIM_GRIPPER_FRAME", "attach_link")
 
 
 ROBOT_ID = os.environ.get("ROBOT_ID", "dsr01")
@@ -32,9 +40,14 @@ PICK_DESCEND_MM_BY_CATEGORY = {
 }
 PICK_LIFT_MM = float(os.environ.get("ROBOT_SORT_PICK_LIFT_MM", "20.0"))
 DROP_APPROACH_MM = float(os.environ.get("ROBOT_SORT_DROP_APPROACH_MM", "30.0"))
+_ORIGIN_DEFAULT = (
+    "367.93,6.11,234.42,-117.40,179.97,-27.39"  # sim attach_link HOME pose
+    if SIM_MODE else
+    "459.99,-30.0,445.90,87.55,179.97,85.15"    # real flange
+)
 ORIGIN_POS = [
     float(value)
-    for value in os.environ.get("ROBOT_SORT_ORIGIN_POS", "459.99,-30.0,445.90,87.55,179.97,85.15").split(",")
+    for value in os.environ.get("ROBOT_SORT_ORIGIN_POS", _ORIGIN_DEFAULT).split(",")
 ]
 BIN_POSITIONS_JSON = os.environ.get("ROBOT_BIN_POSITIONS_JSON", "")
 FIREBASE_KEY_PATH = os.environ.get(
@@ -139,6 +152,17 @@ def load_bin_positions():
 
 def load_dsr_api(node):
     try:
+        if SIM_MODE:
+            import sim_dsr_shim as api
+            return {
+                # sim_dsr_shim defines DR_MV_MOD_REL="rel" sentinel and posx()
+                # as drop-in replacements for DR_common2/DSR_ROBOT2 — yun verified.
+                "DR_MV_MOD_REL": api.DR_MV_MOD_REL,
+                "get_current_posx": api.get_current_posx,
+                "movel": api.movel,
+                "mwait": api.mwait,
+                "posx": api.posx,
+            }, None
         import DR_init
         DR_init.__dsr__id = ROBOT_ID
         DR_init.__dsr__model = ROBOT_MODEL
@@ -158,7 +182,10 @@ def load_dsr_api(node):
 
 def load_gripper():
     try:
-        from robot_control.onrobot import RG
+        if SIM_MODE:
+            from sim_gripper import RG
+        else:
+            from robot_control.onrobot import RG
         name = os.environ.get("ROBOT_GRIPPER_NAME", "rg2")
         ip = os.environ.get("ROBOT_TOOLCHARGER_IP", "192.168.1.1")
         port = os.environ.get("ROBOT_TOOLCHARGER_PORT", "502")
@@ -169,7 +196,17 @@ def load_gripper():
 
 class RobotSortNode(DoobENode):
     def __init__(self):
-        super().__init__("robot_sort_node", namespace=ROBOT_ID)
+        # SIM_MODE: namespace'd node listens on global /tf, /tf_static via remap.
+        # Required so get_gripper_to_camera() TF lookup matches Gazebo's global
+        # topic. cli_args=None keeps existing behaviour for real-robot mode.
+        sim_cli_args = (
+            ["--ros-args", "-r", "tf:=/tf", "-r", "tf_static:=/tf_static"]
+            if SIM_MODE else None
+        )
+        super().__init__("robot_sort_node", namespace=ROBOT_ID, cli_args=sim_cli_args)
+        if SIM_MODE:
+            self._tf_buffer = tf2_ros.Buffer()
+            self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
         self.status_pub = self.create_publisher(String, "/robot/status", 10)
         self.create_subscription(String, "/robot/sort_task", self.on_sort_task, 10)
         self.pending_tasks = []
@@ -184,15 +221,28 @@ class RobotSortNode(DoobENode):
             self.bin_error = str(exc)
             self.get_logger().warn(f"Bin positions unavailable: {self.bin_error}")
 
+        sim_info = (
+            f" SIM_MODE=gazebo frames={SIM_GRIPPER_FRAME}->{SIM_CAMERA_FRAME}"
+            if SIM_MODE else ""
+        )
         self.get_logger().info(
             f"Listening on /robot/sort_task. DRY_RUN={DRY_RUN} EXECUTE_SORT={EXECUTE_SORT} "
             f"travel_vel={VELOCITY:.1f} travel_acc={ACCEL:.1f} pick_vel={PICK_VELOCITY:.1f} pick_acc={PICK_ACCEL:.1f}"
+            f"{sim_info}"
         )
         if self.dsr_error:
             self.get_logger().warn(f"DSR API unavailable: {self.dsr_error}")
         if self.gripper_error:
             self.get_logger().warn(f"Gripper unavailable: {self.gripper_error}")
         self.get_logger().info(f"Calibration: {GRIPPER_TO_CAMERA_PATH}")
+        # Warm the gripper->camera cache once at startup to avoid blocking spin.
+        if SIM_MODE:
+            try:
+                self.get_gripper_to_camera()
+            except Exception as exc:
+                self.get_logger().error(
+                    f"SIM_MODE TF warmup failed (will retry on first sort task): {exc}"
+                )
 
     def publish_status(self, **payload):
         message = {
@@ -212,6 +262,54 @@ class RobotSortNode(DoobENode):
             self.get_logger().info(f"Received sort task: {command.get('command_id')} queue={len(self.pending_tasks)}")
         except Exception as exc:
             self.get_logger().error(f"Invalid sort task: {exc}")
+
+    def get_gripper_to_camera(self):
+        """Return 4x4 gripper->camera transform (translation in mm). Cached.
+
+        SIM_MODE: TF lookup SIM_GRIPPER_FRAME -> SIM_CAMERA_FRAME (URDF static).
+        Real mode: load .npy from GRIPPER_TO_CAMERA_PATH (hand-eye calibration).
+        """
+        if hasattr(self, "_gripper_to_camera_cache"):
+            return self._gripper_to_camera_cache
+
+        if SIM_MODE:
+            deadline = time.monotonic() + 10.0
+            last_exc = None
+            while time.monotonic() < deadline:
+                try:
+                    tf = self._tf_buffer.lookup_transform(
+                        SIM_GRIPPER_FRAME,
+                        SIM_CAMERA_FRAME,
+                        rclpy.time.Time(),
+                        timeout=Duration(seconds=0.5),
+                    )
+                    t = tf.transform.translation
+                    r = tf.transform.rotation
+                    M = np.eye(4)
+                    R_mat = Rotation.from_quat([r.x, r.y, r.z, r.w]).as_matrix()
+                    M[:3, :3] = R_mat
+                    M[:3, 3] = [t.x * 1000, t.y * 1000, t.z * 1000]  # m -> mm
+                    self._gripper_to_camera_cache = M
+                    self.get_logger().info(
+                        f"sim gripper->camera (TF {SIM_GRIPPER_FRAME}->{SIM_CAMERA_FRAME}):\n"
+                        f"  translation_mm = ({M[0,3]:7.1f}, {M[1,3]:7.1f}, {M[2,3]:7.1f})\n"
+                        f"  quaternion(xyzw) = ({r.x:.4f}, {r.y:.4f}, {r.z:.4f}, {r.w:.4f})"
+                    )
+                    return M
+                except Exception as exc:
+                    last_exc = exc
+                    # spin_once instead of time.sleep so that TF subscription callbacks
+                    # actually fire while we wait -- critical when called from __init__
+                    # warmup before main()'s spin loop has started.
+                    rclpy.spin_once(self, timeout_sec=0.3)
+            raise RuntimeError(
+                f"TF lookup {SIM_GRIPPER_FRAME}->{SIM_CAMERA_FRAME} timeout: {last_exc}"
+            )
+
+        if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
+            raise FileNotFoundError(GRIPPER_TO_CAMERA_PATH)
+        self._gripper_to_camera_cache = np.load(GRIPPER_TO_CAMERA_PATH)
+        return self._gripper_to_camera_cache
 
     def filter_objects(self, vision, command):
         raw_targets = command.get("targets") or ["nut", "bolt", "tool"]
@@ -252,10 +350,14 @@ class RobotSortNode(DoobENode):
         camera_unit = obj.get("camera_unit") or obj.get("coordinate_unit") or "mm"
         if not camera_coords:
             raise ValueError("missing camera_coordinates")
-        if not Path(GRIPPER_TO_CAMERA_PATH).exists():
-            raise FileNotFoundError(GRIPPER_TO_CAMERA_PATH)
         robot_pose = self.get_current_pose()
-        return transform_camera_to_base(camera_coords, robot_pose, GRIPPER_TO_CAMERA_PATH, camera_unit), "camera_to_base"
+        if SIM_MODE:
+            gripper_to_camera = self.get_gripper_to_camera()
+        else:
+            if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
+                raise FileNotFoundError(GRIPPER_TO_CAMERA_PATH)
+            gripper_to_camera = GRIPPER_TO_CAMERA_PATH
+        return transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera, camera_unit), "camera_to_base"
 
     def resolve_plan(self, task):
         command = task.get("command") or {}
