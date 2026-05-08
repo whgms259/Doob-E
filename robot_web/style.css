@@ -1035,3 +1035,22 @@ button.btn-mic.mic-muted {
     border-color: #ffb733;
     box-shadow: 0 0 8px rgba(255, 170, 40, 0.45);
 }
+
+/* STOP button — sits next to mic toggle. Red gradient for emergency emphasis. */
+button.btn-stop {
+    cursor: pointer;
+    font-family: inherit;
+    font-weight: 700;
+    color: #fff;
+    background: linear-gradient(180deg, #c8362f 0%, #8b1f1a 100%);
+    border: 1px solid #ff6b63;
+    transition: background 120ms, box-shadow 120ms;
+}
+button.btn-stop:hover:not(:disabled) {
+    background: linear-gradient(180deg, #d94941 0%, #a02a25 100%);
+    box-shadow: 0 0 8px rgba(255, 80, 60, 0.55);
+}
+button.btn-stop:disabled {
+    opacity: 0.7;
+    cursor: wait;
+}

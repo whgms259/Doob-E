@@ -663,19 +663,25 @@ def publish_system_command(payload):
     Without this, action="stop" parsed from local STT only updated APP_STATE +
     cleared pending_sort, but never reached robot_action_node / robot_sort_node
     so an in-progress motion or batch ignored the user's "정지" / "스톱".
+
+    Returns True if published successfully, False otherwise (e.g. publisher
+    not yet wired up). Callers like /api/stop surface this in the JSON
+    response so the UI can decide whether to retry.
     """
     publisher = SYSTEM_COMMAND_PUBLISHER
     if publisher is None:
         print("[robot_web] /system/command publisher is not ready.")
-        return
+        return False
     try:
         from std_msgs.msg import String
         msg = String()
         msg.data = json.dumps(payload, ensure_ascii=False)
         publisher.publish(msg)
         print(f"[robot_web] Published /system/command: action={payload.get('action')}")
+        return True
     except Exception as exc:
         print(f"[robot_web] Failed to publish /system/command: {exc}")
+        return False
 
 
 def remember_vision_snapshot(vision):
@@ -1610,6 +1616,31 @@ class RobotWebHandler(SimpleHTTPRequestHandler):
                 MIC_MUTED = bool(body.get("muted"))
             print(f"[robot_web] Mic {'MUTED' if MIC_MUTED else 'UNMUTED'} (UI 요청)")
             self.send_json({"ok": True, "mic_muted": MIC_MUTED})
+            return
+
+        if self.path == "/api/stop":
+            # UI STOP 버튼 — 음성 "두비야 멈춰"와 동등 동작.
+            # /system/command action=stop 발행 → robot_action/sort_node가
+            # multi-threaded ReentrantCallbackGroup으로 즉시 cancel + cleanup
+            # (open gripper + HOME 복귀 + idle).
+            try:
+                stop_cmd = {
+                    "topic": "/system/command",
+                    "command_id": f"stop_{int(time.time() * 1000)}",
+                    "raw_text": "STOP (UI 버튼)",
+                    "action": "stop",
+                    "primary_criteria": None,
+                    "targets": [],
+                    "exclude": [],
+                    "keep": [],
+                    "destinations": None,
+                }
+                # broadcast=True (default) → publish_system_command 자동 호출 +
+                # APP_STATE.command 갱신 + clear_pending_sort.
+                update_state_and_target("command", stop_cmd)
+                self.send_json({"ok": True, "action": "stop"})
+            except Exception as exc:
+                self.send_json({"ok": False, "error": str(exc)}, status=500)
             return
 
         if self.path != "/api/command":

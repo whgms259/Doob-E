@@ -676,6 +676,33 @@ function onMicLockButton() {
         });
 }
 
+function onStopButton() {
+    // 음성 "두비야 멈춰"와 동등 — /system/command action=stop 즉시 발행.
+    // robot_action/sort_node가 multi-threaded callback으로 motion 도중에도
+    // 즉시 abort + HOME 복귀.
+    const btn = document.getElementById("btn-stop");
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏹ STOPPING…";
+    }
+    fetch("/api/stop", { method: "POST", headers: { "Content-Type": "application/json" } })
+        .then((res) => res.json())
+        .then((data) => {
+            console.log("[STOP] response:", data);
+        })
+        .catch((err) => {
+            console.error("[STOP] failed:", err);
+        })
+        .finally(() => {
+            window.setTimeout(() => {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = "⏹ STOP";
+                }
+            }, 1500);
+        });
+}
+
 function onWakeWordDetected(voiceEvent = {}) {
     const voiceStatus = document.getElementById("voiceStatus");
     if (voiceStatus) voiceStatus.textContent = "listening";
