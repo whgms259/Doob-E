@@ -76,7 +76,7 @@ class TestTransformCameraToBase:
         out = transform_camera_to_base(
             camera_coords={"x": 100, "y": 200, "z": 300},
             robot_pose=(0, 0, 0, 0, 0, 0),
-            gripper_to_camera_path=str(calib_path),
+            gripper_to_camera=str(calib_path),
             coordinate_unit="mm",
         )
         assert out == {"x": 100.0, "y": 200.0, "z": 300.0}
@@ -90,7 +90,7 @@ class TestTransformCameraToBase:
         out = transform_camera_to_base(
             camera_coords={"x": 10, "y": 0, "z": 0},
             robot_pose=(50, 0, 0, 0, 0, 0),
-            gripper_to_camera_path=str(calib_path),
+            gripper_to_camera=str(calib_path),
             coordinate_unit="mm",
         )
         assert out == {"x": 60.0, "y": 0.0, "z": 0.0}
@@ -102,7 +102,7 @@ class TestTransformCameraToBase:
         out = transform_camera_to_base(
             camera_coords={"x": 0.1, "y": 0.2, "z": 0.3},  # in metres
             robot_pose=(0, 0, 0, 0, 0, 0),
-            gripper_to_camera_path=str(calib_path),
+            gripper_to_camera=str(calib_path),
             coordinate_unit="m",
         )
         # 0.1m → 100mm
