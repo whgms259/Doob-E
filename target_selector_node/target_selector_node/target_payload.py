@@ -171,6 +171,13 @@ def _compute_target_rz_deg(
     theta_tool = atan2(dy, dx) — current absolute angle of the tool in base XY.
     +Y is at 90°, so the rotation needed is ``90 - theta_tool``. ``KEYPOINT_FINGER_OFFSET_DEG``
     is added on top to absorb gripper-mount rotation (calibrated empirically).
+
+    **방향성 강제**: pose 모델이 도구별로 kpt0/kpt1을 일관되지 않게 라벨링하는 경우가
+    있어 (특히 Box-end처럼 대칭형) 결과가 +Y와 -Y 사이에서 진동하는 문제가 있음.
+    여기서는 ``dy < 0``이면 벡터를 180° 뒤집어 **항상 +Y쪽 반평면(dy >= 0)에서 정렬**
+    되도록 강제. 이로 인해 도구의 long axis는 일관되게 ±Y 사이의 윗쪽으로만 정렬되어
+    "끝점이 -Y로 가는" 케이스가 제거됨.
+
     Result wrapped to [-180, 180) and clamped to ``±KEYPOINT_MAX_DELTA_DEG``.
     """
     try:
@@ -180,7 +187,10 @@ def _compute_target_rz_deg(
         return None
     if abs(dx) < 1e-3 and abs(dy) < 1e-3:
         return None
-    theta_tool = math.degrees(math.atan2(dy, dx))
+    # 끝점을 +Y 반평면으로 강제 (kpt0/kpt1 swap 모호성 제거).
+    if dy < 0:
+        dx, dy = -dx, -dy
+    theta_tool = math.degrees(math.atan2(dy, dx))   # 이제 [0, 180]
     target_rz = 90.0 - theta_tool + KEYPOINT_FINGER_OFFSET_DEG
     target_rz = ((target_rz + 180.0) % 360.0) - 180.0
     if target_rz > KEYPOINT_MAX_DELTA_DEG:

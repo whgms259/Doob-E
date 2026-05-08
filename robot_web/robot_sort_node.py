@@ -25,10 +25,12 @@ ACCEL = float(os.environ.get("ROBOT_SORT_ACC", "30.0"))
 PICK_VELOCITY = float(os.environ.get("ROBOT_SORT_PICK_VEL", "12.0"))
 PICK_ACCEL = float(os.environ.get("ROBOT_SORT_PICK_ACC", "12.0"))
 PICK_DESCEND_MM = float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM", "-20.0"))
+# 도구는 더 깊게 내려가야 정확히 잡힘 — env로 조정 가능.
+# 너트/볼트는 기존 PICK_DESCEND_MM 그대로 fallback.
 PICK_DESCEND_MM_BY_CATEGORY = {
     "nut": float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM_NUT", str(PICK_DESCEND_MM))),
     "bolt": float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM_BOLT", str(PICK_DESCEND_MM))),
-    "tool": float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM_TOOL", str(PICK_DESCEND_MM))),
+    "tool": float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM_TOOL", "-30.0")),
 }
 PICK_LIFT_MM = float(os.environ.get("ROBOT_SORT_PICK_LIFT_MM", "20.0"))
 DROP_APPROACH_MM = float(os.environ.get("ROBOT_SORT_DROP_APPROACH_MM", "30.0"))
