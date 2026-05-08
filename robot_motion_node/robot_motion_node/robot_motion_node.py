@@ -1084,8 +1084,14 @@ class RobotMotionNode(DoobENode):
         updated = 0
         for item in remaining:
             old_obj = item["object"]
+            old_x, old_y, old_z = item["pick_pose"][0], item["pick_pose"][1], item["pick_pose"][2]
             match = self._match_object(old_obj, item["pick_pose"], new_objects)
             if not match:
+                self.get_logger().warn(
+                    f"Refresh: no match for {old_obj.get('id')} "
+                    f"(cat={old_obj.get('category')} color={old_obj.get('color')}) "
+                    f"in {len(new_objects)} new objects — keep old coords"
+                )
                 continue
             try:
                 new_coords, source = self._resolve_base_coords_from_obj(match)
@@ -1098,6 +1104,14 @@ class RobotMotionNode(DoobENode):
             item["object"] = match
             item["coordinate_source"] = f"{source}+refresh"
             updated += 1
+            dx = new_coords["x"] - old_x
+            dy = new_coords["y"] - old_y
+            self.get_logger().info(
+                f"Refresh updated {old_obj.get('id')}: "
+                f"({old_x:.1f},{old_y:.1f},{old_z:.1f}) → "
+                f"({item['pick_pose'][0]:.1f},{item['pick_pose'][1]:.1f},{item['pick_pose'][2]:.1f})  "
+                f"shift Δ=({dx:+.1f},{dy:+.1f})mm"
+            )
         self.get_logger().info(f"Refresh: {updated}/{len(remaining)} 좌표 갱신 (fresh objects={len(new_objects)})")
 
     def _dispatch_sort(self, task: Dict[str, Any]) -> None:
