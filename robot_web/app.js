@@ -54,10 +54,11 @@ let sortCompletedIds = new Set();
 let prevSortCurrentId = null;
 let prevSortActive = false;
 
-const SORT_ACTIVE_STATES = new Set([
-    "sort_requested", "sorting", "sort_item_ready",
-    "moving", "picking", "placing", "sort_item_done",
-]);
+// 5-enum 마이그레이션 (INTERFACES.md §3 + integration_node 24ba107c):
+// 이전: sort_requested/sorting/sort_item_ready/sort_item_done/moving/picking/placing
+// 현재: state ∈ {idle, moving, picking, placing, error} + phase 서브상태
+// sort 진행 = state가 motion 중 (idle/error 아님). phase는 세분 정보용.
+const SORT_ACTIVE_STATES = new Set(["moving", "picking", "placing"]);
 
 function isSortInProgressState(state) {
     return SORT_ACTIVE_STATES.has(state);
@@ -258,6 +259,9 @@ function normalizeRobotStatus(rawRobot) {
         topic: rawRobot?.topic || "/robot/status",
         timestamp: rawRobot?.timestamp || new Date().toISOString(),
         state: rawRobot?.state || rawRobot?.robot_state || "idle",
+        // 5-enum 보조 필드 (INTERFACES.md §3) — robot_motion_node가 publish.
+        phase: rawRobot?.phase || null,
+        error: rawRobot?.error || null,
         current_target_id: rawRobot?.current_target_id || rawRobot?.target_id || null,
         target: rawRobot?.target || null,
         target_pose_preview: rawRobot?.target_pose_preview || null,
@@ -348,11 +352,18 @@ function getVoiceReply(voice) {
 
 function getRobotReply(robot) {
     if (!robot?.state) return null;
-    if (robot.state === "target_preview") return robot.message || "어떻게 해드릴까요?";
-    if (robot.state === "target_locked") return "대상을 잡겠습니다.";
-    if (robot.state === "waiting_target") return robot.message || "조건에 맞는 대상을 찾는 중입니다.";
-    if (robot.state === "picked") return "집기 완료했습니다.";
-    if (robot.state === "target_pose_error" || robot.state === "error") return robot.message || "로봇 동작 중 오류가 발생했습니다.";
+    // 5-enum 매핑 (INTERFACES.md §3 부록 A):
+    //   target_preview  → state=idle, phase=target_preview
+    //   target_locked   → state=moving, phase=approach_planned (시점)
+    //   waiting_target  → state=idle, phase=waiting_target
+    //   picked          → state=idle, phase=picked
+    //   target_pose_error → state=error, error.type=target_pose
+    const phase = robot.phase;
+    if (robot.state === "idle" && phase === "target_preview") return robot.message || "어떻게 해드릴까요?";
+    if (robot.state === "moving" && phase === "approach_planned") return "대상을 잡겠습니다.";
+    if (robot.state === "idle" && phase === "waiting_target") return robot.message || "조건에 맞는 대상을 찾는 중입니다.";
+    if (robot.state === "idle" && phase === "picked") return "집기 완료했습니다.";
+    if (robot.state === "error") return robot.message || "로봇 동작 중 오류가 발생했습니다.";
     return null;
 }
 
@@ -789,7 +800,8 @@ function getDestination(object, command) {
 }
 
 function getCurrentObject() {
-    if (appState.robot.state === "target_locked" && appState.robot.target) {
+    // 5-enum: target_locked → state=moving + target. 모션 중 robot.target 우선.
+    if (isSortFlowState(appState.robot.state) && appState.robot.target) {
         return appState.robot.target;
     }
     return appState.vision.objects.find(object => object.id === appState.robot.current_target_id);
@@ -817,15 +829,8 @@ function summarizeObjects(objects) {
 }
 
 function isSortFlowState(state) {
-    return [
-        "sort_requested",
-        "sorting",
-        "sort_item_ready",
-        "sort_item_done",
-        "moving",
-        "picking",
-        "placing"
-    ].includes(state);
+    // 5-enum: motion 중인 state면 sort/pick 진행으로 간주.
+    return ["moving", "picking", "placing"].includes(state);
 }
 
 function makeRemainingSnapshot(state) {
@@ -853,13 +858,15 @@ function syncRemainingSnapshot(state) {
         remainingSnapshot = makeRemainingSnapshot(state);
     }
 
-    // Prefer authoritative server-provided summary when available — robot_sort_node
+    // Prefer authoritative server-provided summary when available — robot_motion_node
     // emits remaining_summary on every status (in-flight + done). Falls back to
-    // local decrement if server didn't include it (older sort flows).
+    // local decrement if server didn't include it.
+    // 5-enum: 항목 완료 시점은 state="moving" + phase="item_done" (별도 sort_item_done 없음).
+    const itemDone = robot.state === "moving" && robot.phase === "item_done";
     const serverSummary = robot.target_pose_preview?.remaining_summary;
     if (serverSummary) {
         remainingSnapshot.remaining = { bolt: 0, nut: 0, tool: 0, total: 0, ...serverSummary };
-        if (robot.current_target_id && robot.state === "sort_item_done") {
+        if (robot.current_target_id && itemDone) {
             remainingSnapshot.completedIds.add(robot.current_target_id);
         }
         return;
@@ -869,7 +876,7 @@ function syncRemainingSnapshot(state) {
     const shouldDecrement =
         target &&
         robot.current_target_id &&
-        robot.state === "sort_item_done" &&
+        itemDone &&
         !remainingSnapshot.completedIds.has(robot.current_target_id);
 
     if (shouldDecrement) {

@@ -993,12 +993,15 @@ def is_sort_work_state(state):
 def sync_yolo_pause_from_robot(robot):
     global YOLO_PAUSED_FOR_SORT
     state = (robot or {}).get("state")
+    phase = (robot or {}).get("phase")
     # 사용자 요청: 로봇이 홈 위치(idle) 정지 시에만 bbox 표시.
     # 로봇이 움직이면 카메라가 딸려 움직여 bbox가 노이지함.
     # state=None(초기/미응답)은 unpause로 두어 첫 vision 표시 가능.
-    # sort_observing: sort_node가 ORIGIN_POS 복귀 후 잔여 좌표 재감지 중인
-    # 단계 — 카메라 pose가 idle과 동일하므로 unpause해 fresh bbox 표시.
-    should_pause = state is not None and state not in {"idle", "sort_observing"}
+    # 5-enum (INTERFACES.md §3): {idle, moving, picking, placing, error}.
+    # phase="observing": refresh_remaining_plan이 ORIGIN_POS 복귀 후 잔여 좌표 재감지 중 —
+    # 카메라 pose가 idle과 동일하므로 unpause해 fresh bbox 표시.
+    is_observing = state == "moving" and phase == "observing"
+    should_pause = state is not None and state != "idle" and not is_observing
     if should_pause != YOLO_PAUSED_FOR_SORT:
         YOLO_PAUSED_FOR_SORT = should_pause
         print(f"[robot_web] YOLO {'paused (robot moving: ' + str(state) + ')' if should_pause else 'resumed (robot idle)'}")

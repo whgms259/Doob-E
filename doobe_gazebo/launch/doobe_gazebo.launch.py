@@ -1,11 +1,13 @@
-# v1.12 | 2026.05.07 | sim_dsr_shim/sim_gripper/pick_nearest_nut을 doobe_gazebo로 이전 + PYTHONPATH 주입
+# v1.13 | 2026.05.08 | robot_action+sort 통합본(robot_motion_node)으로 전환
+# integration_node 머지로 robot_web/robot_action_node + robot_sort_node가 삭제되고
+# 단일 robot_motion_node로 통합됨. 본 launch도 그에 맞춰 단일 ExecuteProcess로 단순화.
 
 import os
 import sys
 
-# robot_action_node / robot_sort_node가 import sim_dsr_shim, from sim_gripper import RG를
+# robot_motion_node가 import sim_dsr_shim, from sim_gripper import RG를
 # 호출할 수 있도록 sim 헬퍼 디렉토리를 PYTHONPATH로 주입.
-# 실제 파일은 doobe_gazebo/doobe_gazebo/ 안에 있고, robot_*_node는 sungyu의 robot_web 영역에 그대로 둠.
+# 실제 파일은 doobe_gazebo/doobe_gazebo/ 안에 있음.
 SIM_HELPER_DIR = os.path.expanduser('~/doobE/src/doobe_gazebo/doobe_gazebo')
 SIM_PYTHONPATH = SIM_HELPER_DIR + (':' + os.environ['PYTHONPATH'] if os.environ.get('PYTHONPATH') else '')
 
@@ -67,69 +69,41 @@ def generate_launch_description():
         output='log',
     )
 
-    # 4a. robot_action_node (Phase 3: SIM_MODE=gazebo로 실물과 동일 코드 실행)
-    #    /robot/target_candidate 수신 → sim_dsr_shim.movel(IK) → sim_gripper → /robot/status
-    robot_action_node = ExecuteProcess(
+    # 4. robot_motion_node (Phase 3: SIM_MODE=gazebo로 실물과 동일 코드 실행)
+    #    pick (단발) + sort (배치) 모두 단일 노드 — _execute_pick 공통 primitive +
+    #    sort _deliver_to. /robot/target_candidate + /robot/sort_task 둘 다 수신.
+    robot_motion_node = ExecuteProcess(
         cmd=[
             sys.executable,
-            os.path.expanduser('~/doobE/src/robot_web/robot_action_node.py'),
+            os.path.expanduser('~/doobE/src/robot_motion_node/robot_motion_node/robot_motion_node.py'),
         ],
         additional_env={
-            'PYTHONPATH':                SIM_PYTHONPATH,  # sim_dsr_shim / sim_gripper 임포트
-            'ROBOT_SIM_MODE':            'gazebo',
-            'ROBOT_ACTION_DRY_RUN':      '0',  # 실제 모션 실행
-            'ROBOT_ENABLE_PICK':         '1',  # 풀 pick 사이클
-            # 시뮬용 pick offset:
-            #  - attach_link는 fingertip보다 15mm 위
-            #  - approach: attach_link = obj_top + PICK_Z_OFFSET_MM
-            #  - descend(-15) 후: attach_link = obj_top + PICK_Z_OFFSET_MM - 15
-            #  - 이전 15는 descend 후 fingertip이 ground 2mm 아래로 박혀 그리퍼-지면
-            #    충돌 → 객체 위치 미세 시프트 발생 (사용자 보고: 2번째 너트 좌표 빗나감).
-            #  - 25로 올림: descend 후 attach_link 23mm → fingertip 8mm (너트 중간).
-            #    ground 클리어 + 그립 품질 모두 확보.
-            'ROBOT_PICK_Z_OFFSET_MM':    '25',
-            'ROBOT_APPROACH_OFFSET_MM':  '100',
-            # 시뮬용 place drop zone — messy_place(425,50) 반대편에 안전 위치
-            #  drop_pose: attach_link가 (300,-200,30)mm로 강하 → 그리퍼 open → 너트가
-            #  17mm 자유낙하해 바닥에 안착. messy_place와 충분히 떨어져 충돌 없음.
-            'ROBOT_ENABLE_PLACE':              '1',
-            'ROBOT_PLACE_X_MM':                '300',
-            'ROBOT_PLACE_Y_MM':                '-200',
-            'ROBOT_PLACE_Z_MM':                '30',
-            'ROBOT_PLACE_APPROACH_OFFSET_MM':  '100',
-        },
-        output='screen',
-    )
-
-    # 4b. robot_sort_node — /robot/sort_task 수신해 배치 pick+place
-    #    Firebase에서 destinations(bin_positions) 로드. 단일 너트 명령은
-    #    여전히 robot_action_node가 처리, 정리/sort 명령만 이쪽으로 옴.
-    robot_sort_node = ExecuteProcess(
-        cmd=[
-            sys.executable,
-            os.path.expanduser('~/doobE/src/robot_web/robot_sort_node.py'),
-        ],
-        additional_env={
-            'PYTHONPATH':           SIM_PYTHONPATH,  # sim_dsr_shim / sim_gripper 임포트
-            'ROBOT_SIM_MODE':       'gazebo',
-            'ROBOT_SORT_DRY_RUN':   '0',  # 실제 모션 실행
-            'ROBOT_EXECUTE_SORT':   '1',  # 풀 sort 사이클 활성화
-            # Firebase 인증키 — workspace 루트(/home/yun/doobE/), git에 안 잡히는 위치
-            'ROBOT_FIREBASE_KEY':   os.path.expanduser('~/doobE/serviceAccountKey.json'),
-            # sim용 모션 속도 (실물보다 보수적)
-            'ROBOT_SORT_VEL':       '20.0',
-            'ROBOT_SORT_ACC':       '20.0',
-            'ROBOT_SORT_PICK_VEL':  '10.0',
-            'ROBOT_SORT_PICK_ACC':  '10.0',
-            # 충돌 회피 — pick 직전 상공 진입 + place 후 상공 복귀 (lift-before-lateral)
-            'ROBOT_SORT_APPROACH_OFFSET_MM': '100.0',
-            # pick_pose에 base z를 이 값만큼 올림 — 그리퍼 지면 충돌 방지 (sim attach_link 기준).
-            # action_node와 동일 컨벤션. 이전 15는 descend(-15) 후 fingertip이 ground 2mm 밑으로
-            # 박혀 객체 위치 시프트 → 다음 item 좌표 빗나감 회귀. 25로 올려 fingertip 8mm 위에서 그립.
+            'PYTHONPATH':            SIM_PYTHONPATH,  # sim_dsr_shim / sim_gripper 임포트
+            'ROBOT_SIM_MODE':        'gazebo',
+            'ROBOT_MOTION_DRY_RUN':  '0',  # 실제 모션 실행
+            'ROBOT_ENABLE_PICK':     '1',  # 단발 pick 활성화
+            'ROBOT_EXECUTE_SORT':    '1',  # 배치 sort 활성화
+            # Firebase 인증키 — process2 (home POSX/POSJ + transit Z) + bin_positions
+            'ROBOT_FIREBASE_KEY':    os.path.expanduser('~/doobE/serviceAccountKey.json'),
+            # 시뮬용 pick (단발) offset — attach_link는 fingertip보다 15mm 위.
+            # ROBOT_PICK_Z_OFFSET_MM=25 → descend 후 fingertip이 ground 위 안전 마진 확보.
+            'ROBOT_PICK_Z_OFFSET_MM':        '25',
+            'ROBOT_APPROACH_OFFSET_MM':      '100',
+            # sim용 모션 속도 (실물보다 보수적). robot_motion_node default 90/40 대비 낮춤.
+            'ROBOT_SORT_VEL':                '20.0',
+            'ROBOT_SORT_ACC':                '20.0',
+            'ROBOT_SORT_PICK_VEL':           '10.0',
+            'ROBOT_SORT_PICK_ACC':           '10.0',
+            # SIM-safe sort pick: pick_pose.z = obj.z + 25. 이게 없으면 _execute_sort_item이
+            # 곧장 obj.z로 강하해 attach_link가 fingertip 15mm 위 → fingertip = obj.z-15+descend
+            # 으로 ground 침범. 25로 올리면 fingertip이 ground 위 8mm (너트 중간) 위치.
             'ROBOT_SORT_PICK_Z_OFFSET_MM':   '25.0',
-            # 강하 거리 — yun이 SIM에서 calibrate한 -15mm (baseline default -20보다 5mm 짧음).
-            # pick_pose에서 이 값만큼 상대 강하 후 그리퍼 닫음.
+            # 강하 거리 — SIM calibrate -15mm (baseline -20보다 5mm 짧음). DEFAULT_DESCEND_OVERRIDES
+            # (red_bolt -20, bolt -30, nut -17, tool -15)는 real-robot 기준. SIM은 글로벌 fallback 사용.
             'ROBOT_SORT_PICK_DESCEND_MM':    '-15.0',
+            # SIM에선 자동 home 복귀 비활성 (move_linear에 home_posx 필요한데 SIM 기준 좌표 미캘).
+            # 대신 refresh_remaining_plan이 매 item 사이 home 복귀 처리.
+            'ROBOT_MOTION_RETURN_HOME':      '0',
         },
         output='screen',
     )
@@ -178,8 +152,7 @@ def generate_launch_description():
         dsr_gazebo,
         spawn_objects,
         gz_camera_relay,
-        robot_action_node,
-        robot_sort_node,
+        robot_motion_node,
         pose_bridge,
         gripper_topic_bridge,
         gz_gripper,

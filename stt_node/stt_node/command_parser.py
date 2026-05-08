@@ -80,13 +80,13 @@ system_prompt = """
 출력: {"action":"sort","primary_criteria":null,"targets":["nut","tool"],"exclude":[],"keep":[],"destinations":null}
 
 입력: "초록 너트 정리해줘"
-출력: {"action":"sort","primary_criteria":null,"targets":["nut"],"exclude":["red","blue","yellow"],"keep":[],"destinations":null}
+출력: {"action":"sort","primary_criteria":null,"targets":["green_nut"],"exclude":[],"keep":[],"destinations":null}
 
 입력: "빨간 볼트만 정리해줘"
-출력: {"action":"sort","primary_criteria":null,"targets":["bolt"],"exclude":["blue","green","yellow"],"keep":[],"destinations":null}
+출력: {"action":"sort","primary_criteria":null,"targets":["red_bolt"],"exclude":[],"keep":[],"destinations":null}
 
 입력: "망치만 정리해줘"
-출력: {"action":"sort","primary_criteria":null,"targets":["tool"],"exclude":["tool_driver","tool_plier","tool_box_end","tool_monkey"],"keep":[],"destinations":null}
+출력: {"action":"sort","primary_criteria":null,"targets":["tool_hammer"],"exclude":[],"keep":[],"destinations":null}
 
 입력: "초록 볼트 2개 남기고 정리해줘"
 출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":[],"keep":[{"selector":"green_bolt","count":2}],"destinations":null}

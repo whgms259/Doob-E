@@ -36,6 +36,7 @@
 """
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -78,6 +79,11 @@ SORT_ACCEL = float(os.environ.get("ROBOT_SORT_ACC", "90.0"))
 SORT_PICK_VELOCITY = float(os.environ.get("ROBOT_SORT_PICK_VEL", "40.0"))
 SORT_PICK_ACCEL = float(os.environ.get("ROBOT_SORT_PICK_ACC", "40.0"))
 PICK_DESCEND_MM = float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM", "-20.0"))
+# SIM-safe approach lift — pick_pose.z = obj.z + SORT_PICK_Z_OFFSET_MM. SIM에서
+# attach_link가 fingertip보다 15mm 위라 obj.z에 그대로 붙으면 descend 후
+# 그리퍼가 ground 안으로 박히는 회귀 발생 (이전 robot_sort_node + integration_yun
+# 검증). default 0 (real-robot 영향 없음). doobe_gazebo.launch.py가 SIM에서 25로 override.
+SORT_PICK_Z_OFFSET_MM = float(os.environ.get("ROBOT_SORT_PICK_Z_OFFSET_MM", "0.0"))
 
 
 # ===========================================================================
@@ -423,6 +429,19 @@ def make_drop_high(drop_pose: List[float]) -> List[float]:
     return list(drop_pose[:2]) + [drop_pose[2] + DROP_APPROACH_MM] + list(drop_pose[3:])
 
 
+def summarize_plan_items(items):
+    """Plan items 잔여 카테고리 요약. UI remaining_summary 갱신용 — 매 publish_status에 동봉되어
+    sort_item_done 같은 transient state 놓쳐도 카운트가 정확히 유지됨."""
+    summary = {"bolt": 0, "nut": 0, "tool": 0, "total": 0}
+    for item in items or []:
+        category = (item.get("object") or {}).get("category") or "unknown"
+        if category not in summary:
+            summary[category] = 0
+        summary[category] += 1
+        summary["total"] += 1
+    return summary
+
+
 def build_item_label(obj: Dict[str, Any]) -> Optional[str]:
     """Sort drop_pose lookup key.
 
@@ -484,6 +503,14 @@ class RobotMotionNode(DoobENode):
         self.status_pub = self.create_publisher(String, "/robot/status", 10)
         self.create_subscription(String, "/robot/target_candidate", self.on_target_candidate, 10)
         self.create_subscription(String, "/robot/sort_task", self.on_sort_task, 10)
+        # Mid-sort fresh-detection round-trip: 매 item 사이 ORIGIN_POS 복귀 후
+        # /robot/refresh_vision_request 발행 → server.py가 /vision/refresh_response로
+        # 단발 detection 응답. plan[idx:] 좌표를 fresh frame 기준으로 재해석해
+        # 이전 pick에서 부딪쳐 미세 시프트된 객체 좌표 회귀 방지.
+        self.refresh_request_pub = self.create_publisher(String, "/robot/refresh_vision_request", 10)
+        self.create_subscription(String, "/vision/refresh_response", self.on_refresh_response, 10)
+        self._latest_refresh_vision = None
+        self._refresh_lock = threading.Lock()
 
         # Queues + busy guard. Pick has lower priority than sort but FIFO between same kind.
         self.pending_candidates: List[Dict[str, Any]] = []
@@ -814,6 +841,124 @@ class RobotMotionNode(DoobENode):
 
     # ---- Sort dispatch ("정리해줘") ------------------------------------
 
+    # ---- mid-sort refresh ---------------------------------------------
+
+    def on_refresh_response(self, msg):
+        """server.py가 보낸 fresh YOLO frame 캐시. timestamp로 freshness 판정."""
+        try:
+            payload = json.loads(msg.data)
+        except json.JSONDecodeError:
+            return
+        with self._refresh_lock:
+            self._latest_refresh_vision = payload
+
+    def _match_object(self, old_obj, old_pick_pose, new_objects, max_dist_mm=80.0):
+        """category+color+shape 일치 + base 좌표 거리 가장 가까운 detection 선택.
+
+        max_dist_mm 80mm 안에서만 매칭 — 너무 멀면 다른 객체로 간주, 보수적
+        선택. 같은 종류 객체가 여러 개라도 거리로 명확히 구분 가능.
+        """
+        old_category = old_obj.get("category")
+        old_color = old_obj.get("color")
+        old_shape = old_obj.get("shape")
+        best = None
+        best_dist = max_dist_mm
+        for obj in new_objects:
+            if obj.get("category") != old_category:
+                continue
+            if old_color and obj.get("color") != old_color:
+                continue
+            if old_shape and obj.get("shape") != old_shape:
+                continue
+            try:
+                coords, _ = self._resolve_base_coords_from_obj(obj)
+            except Exception:
+                continue
+            dx = coords["x"] - old_pick_pose[0]
+            dy = coords["y"] - old_pick_pose[1]
+            dist = (dx * dx + dy * dy) ** 0.5
+            if dist < best_dist:
+                best = obj
+                best_dist = dist
+        return best
+
+    def refresh_remaining_plan(self, plan, current_index, raw_text):
+        """ORIGIN_POS 복귀 후 server에 fresh detection 요청 → 잔여 plan 좌표 갱신.
+
+        current_index: 직전에 완료한 item의 1-based index. plan[current_index:]가
+        아직 처리 안 한 잔여 — 이들의 pick_pose를 fresh frame 기준으로 update.
+
+        DRY_RUN 또는 EXECUTE_SORT 꺼짐: 실제 모션 안 하므로 refresh 의미 없음, skip.
+
+        Single-threaded executor 환경에서 motion 진행 중 callback이 멈추므로
+        wait 루프에서 rclpy.spin_once를 명시 호출해 subscriber callback drain.
+        """
+        remaining = plan[current_index:]
+        if not remaining:
+            return
+        if DRY_RUN or not EXECUTE_SORT:
+            return
+
+        # 1. 관측 자세로 복귀 (HOME — 카메라 시야 원복)
+        try:
+            self._move_linear(self.home_posx, vel=SORT_VELOCITY, acc=SORT_ACCEL)
+        except Exception as exc:
+            self.get_logger().warn(f"Refresh: home 복귀 실패 — 기존 좌표 유지 ({exc})")
+            return
+
+        # 2. phase=observing 발행 — UI에 재감지 시점 알림 (server YOLO도 unpause 예외 트리거)
+        self.publish_status(
+            state="moving", phase="observing",
+            current_target_id=None,
+            message="잔여 객체 좌표 재감지 중",
+            raw_text=raw_text,
+            task_progress={"current": current_index, "total": len(plan)},
+        )
+
+        # 3. 직전 응답 timestamp 스냅샷 → 이후 들어오는 응답만 사용 (stale 캐시 무시)
+        with self._refresh_lock:
+            seen_before = self._latest_refresh_vision.get("timestamp") if self._latest_refresh_vision else None
+
+        # 4. server에 단발 detection 요청
+        req = String()
+        req.data = json.dumps({"command_id": f"refresh_{int(time.time() * 1000)}"})
+        self.refresh_request_pub.publish(req)
+
+        # 5. fresh frame 도착 대기 (최대 1.5초). single-threaded라 spin_once로 drain.
+        deadline = time.monotonic() + 1.5
+        fresh = None
+        while time.monotonic() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.05)
+            with self._refresh_lock:
+                cur = self._latest_refresh_vision
+            if cur and cur.get("timestamp") != seen_before:
+                fresh = cur
+                break
+
+        if not fresh:
+            self.get_logger().warn("Refresh: fresh vision 못 받음 — 기존 좌표 유지")
+            return
+
+        new_objects = fresh.get("objects") or []
+        updated = 0
+        for item in remaining:
+            old_obj = item["object"]
+            match = self._match_object(old_obj, item["pick_pose"], new_objects)
+            if not match:
+                continue
+            try:
+                new_coords, source = self._resolve_base_coords_from_obj(match)
+            except Exception as exc:
+                self.get_logger().warn(f"Refresh transform failed for {old_obj.get('id')}: {exc}")
+                continue
+            item["pick_pose"][0] = new_coords["x"]
+            item["pick_pose"][1] = new_coords["y"]
+            item["pick_pose"][2] = new_coords["z"] + SORT_PICK_Z_OFFSET_MM
+            item["object"] = match
+            item["coordinate_source"] = f"{source}+refresh"
+            updated += 1
+        self.get_logger().info(f"Refresh: {updated}/{len(remaining)} 좌표 갱신 (fresh objects={len(new_objects)})")
+
     def _dispatch_sort(self, task: Dict[str, Any]) -> None:
         command = task.get("command") or {}
         raw_text = command.get("raw_text", "")
@@ -842,18 +987,24 @@ class RobotMotionNode(DoobENode):
         for obj, reason in errors:
             self.get_logger().warn(f"Skipping {obj.get('id')}: {reason}")
         total = len(plan)
+        initial_summary = summarize_plan_items(plan)
 
         # 시작 — phase=sorting_loop (구 sorting)
         self.publish_status(
             state="moving", phase="sorting_loop",
             message=f"정리 작업 시작: 대상 {total}개",
             raw_text=raw_text,
+            target_pose_preview={"remaining_summary": initial_summary},
             task_progress={"current": 0, "total": total},
         )
 
         for idx, item in enumerate(plan, start=1):
+            # idx>1: 직전 pick에서 객체가 시프트됐을 수 있어 fresh detection으로 잔여 좌표 갱신.
+            # 첫 item은 sort_task의 frozen snapshot 그대로 사용.
+            if idx > 1:
+                self.refresh_remaining_plan(plan, idx - 1, raw_text)
             try:
-                self._execute_sort_item(item, idx, total, raw_text)
+                self._execute_sort_item(item, idx, total, raw_text, plan)
             except Exception as exc:
                 obj = item["object"]
                 self.get_logger().error(f"sort item {obj.get('id')} failed: {exc}")
@@ -873,11 +1024,13 @@ class RobotMotionNode(DoobENode):
             task_progress={"current": total, "total": total},
         )
 
-        # 최종 idle + task_progress.current=total (기준좌표 도착)
+        # 최종 idle + task_progress.current=total (기준좌표 도착) — remaining 0 명시
+        zero_summary = {"bolt": 0, "nut": 0, "tool": 0, "total": 0}
         self.publish_status(
             state="idle",
             message=f"정리 작업 완료: {total}개. 기준좌표에서 대기 중입니다.",
             raw_text=raw_text,
+            target_pose_preview={"remaining_summary": zero_summary},
             task_progress={"current": total, "total": total},
         )
 
@@ -914,7 +1067,7 @@ class RobotMotionNode(DoobENode):
                 pass
             pick_rz = ORIGIN_POS[5] + yaw_offset_val
             pick_pose = [
-                base_coords["x"], base_coords["y"], base_coords["z"],
+                base_coords["x"], base_coords["y"], base_coords["z"] + SORT_PICK_Z_OFFSET_MM,
                 ORIGIN_POS[3], ORIGIN_POS[4], pick_rz,
             ]
             plan.append({
@@ -957,7 +1110,7 @@ class RobotMotionNode(DoobENode):
         robot_pose = self._get_current_pose()
         return transform_camera_to_base(cam, robot_pose, GRIPPER_TO_CAMERA_PATH, cam_unit), "camera_coordinates"
 
-    def _execute_sort_item(self, item, index, total, raw_text):
+    def _execute_sort_item(self, item, index, total, raw_text, plan):
         obj = item["object"]
         object_id = obj.get("id")
         item_label = item["item_label"]
@@ -967,6 +1120,11 @@ class RobotMotionNode(DoobENode):
         completed = index - 1
         category = obj.get("category")
         descend_mm, descend_source = descend_mm_for(obj)
+
+        # remaining_summary: live 잔여 카운트. item N in-flight일 때(ready/picking/placing)는
+        # 자기 포함, item_done 후엔 빠짐. UI가 transient sort_item_done 상태 놓쳐도 정확.
+        remaining_during = summarize_plan_items(plan[index - 1:])
+        remaining_after = summarize_plan_items(plan[index:])
 
         preview = {
             "item_label": item_label,
@@ -982,7 +1140,9 @@ class RobotMotionNode(DoobENode):
             "pick_acc": SORT_PICK_ACCEL,
             "dry_run": DRY_RUN,
             "execute_sort": EXECUTE_SORT,
+            "remaining_summary": remaining_during,
         }
+        preview_done = {**preview, "remaining_summary": remaining_after}
 
         # phase=item_ready (구 sort_item_ready)
         self.publish_status(
@@ -1001,12 +1161,12 @@ class RobotMotionNode(DoobENode):
                 f"sort dry-run (DRY_RUN={DRY_RUN} EXECUTE_SORT={EXECUTE_SORT}): "
                 f"motion skipped for {object_id}"
             )
-            # task_progress.current 증가만 (구 sort_item_done)
+            # task_progress.current 증가만 (구 sort_item_done) — remaining_summary는 자기 빠진 후 카운트
             self.publish_status(
                 state="moving", phase="item_done",
                 current_target_id=object_id,
                 message=f"{item_label} (dry) 처리 완료",
-                raw_text=raw_text, target=obj, target_pose_preview=preview,
+                raw_text=raw_text, target=obj, target_pose_preview=preview_done,
                 task_progress={"current": index, "total": total},
             )
             return
@@ -1061,12 +1221,12 @@ class RobotMotionNode(DoobENode):
         )
         self._open_gripper()
         # 항목 완료 — task_progress.current 증가 (별도 state 없음 spec)
-        # 다음 항목 진입 직전이라 state=moving으로 간주
+        # 다음 항목 진입 직전이라 state=moving으로 간주. remaining_summary는 자기 빠진 카운트.
         self.publish_status(
             state="moving", phase="item_done",
             current_target_id=object_id,
             message=f"{item_label} 정리 완료",
-            raw_text=raw_text, target=obj, target_pose_preview=preview,
+            raw_text=raw_text, target=obj, target_pose_preview=preview_done,
             task_progress={"current": index, "total": total},
         )
 
