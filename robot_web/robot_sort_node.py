@@ -68,6 +68,11 @@ _DEFAULT_CALIB_PATH = os.path.abspath(
 )
 GRIPPER_TO_CAMERA_PATH = os.environ.get("ROBOT_GRIPPER_TO_CAMERA", _DEFAULT_CALIB_PATH)
 SIM_DROP_Z_OFFSET_MM = float(os.environ.get("ROBOT_SORT_SIM_DROP_Z_OFFSET_MM", "-185.0"))
+# PICK_Z_OFFSET_MM: pick_pose의 z를 vision z 위로 이만큼 올림. SIM 환경에서
+# attach_link가 fingertip보다 위에 있어 그리퍼가 정확히 객체에 닿도록 보정.
+# action_node의 ROBOT_PICK_Z_OFFSET_MM과 동일 컨벤션. default 0.0이면 보정 없음
+# (real-robot baseline 동작 유지). doobe_gazebo.launch.py가 SIM에서 15.0으로 override.
+PICK_Z_OFFSET_MM = float(os.environ.get("ROBOT_SORT_PICK_Z_OFFSET_MM", "0.0"))
 
 
 COLOR_CODE = {"red": "R", "blue": "B", "green": "G"}
@@ -463,7 +468,7 @@ class RobotSortNode(DoobENode):
             pick_pose = [
                 coords_mm["x"],
                 coords_mm["y"],
-                coords_mm["z"],
+                coords_mm["z"] + PICK_Z_OFFSET_MM,
                 ORIGIN_POS[3],
                 ORIGIN_POS[4],
                 pick_rz,

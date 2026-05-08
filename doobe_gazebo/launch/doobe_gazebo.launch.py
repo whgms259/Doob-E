@@ -122,6 +122,9 @@ def generate_launch_description():
             'ROBOT_SORT_APPROACH_OFFSET_MM': '100.0',
             # pick_pose에 base z를 이 값만큼 올림 — 그리퍼 지면 충돌 방지 (sim attach_link 기준)
             'ROBOT_SORT_PICK_Z_OFFSET_MM':   '15.0',
+            # 강하 거리 — yun이 SIM에서 calibrate한 -15mm (baseline default -20보다 5mm 짧음).
+            # pick_pose에서 이 값만큼 상대 강하 후 그리퍼 닫음.
+            'ROBOT_SORT_PICK_DESCEND_MM':    '-15.0',
         },
         output='screen',
     )
