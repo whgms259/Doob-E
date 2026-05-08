@@ -18,12 +18,23 @@ DEPTH_IMAGE_TOPIC = os.environ.get("ROBOT_DEPTH_TOPIC", "/camera/camera/aligned_
 CAMERA_INFO_TOPIC = os.environ.get("ROBOT_CAMERA_INFO_TOPIC", "/camera/camera/color/camera_info")
 STREAM_FPS = float(os.environ.get("ROBOT_STREAM_FPS", "15"))
 YOLO_ENABLED = os.environ.get("ROBOT_YOLO_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
-LOCAL_YOLO_MODEL_PATH = os.path.join(os.path.dirname(__file__), "best.pt")
+# Yun이 검증한 모델 우선순위 — medium(53MB)이 nano(6MB)보다 정확도 높음.
+# integration_node 베이스에서 best.pt 단독 lookup으로 회귀돼 nano를 우선 잡으며
+# Gazebo target 위치가 살짝 어긋났던 회귀 fix. medium_best.pt가 있으면 그걸,
+# 없으면 best.pt fallback (real-robot에서는 best.pt가 production 모델인 경우 대비).
+_LOCAL_MODEL_CANDIDATES = ("medium_best.pt", "best.pt")
+LOCAL_YOLO_MODEL_PATH = next(
+    (os.path.join(os.path.dirname(__file__), name)
+     for name in _LOCAL_MODEL_CANDIDATES
+     if os.path.exists(os.path.join(os.path.dirname(__file__), name))),
+    os.path.join(os.path.dirname(__file__), "best.pt"),
+)
 DEFAULT_YOLO_MODEL_PATH = LOCAL_YOLO_MODEL_PATH if os.path.exists(LOCAL_YOLO_MODEL_PATH) else os.path.expanduser("~/.config/Ultralytics/yoloe-26l-seg.pt")
 YOLO_MODEL_PATH = os.environ.get("ROBOT_YOLO_MODEL", DEFAULT_YOLO_MODEL_PATH)
 YOLO_FPS = float(os.environ.get("ROBOT_YOLO_FPS", "5"))
 YOLO_SET_CLASSES = os.environ.get("ROBOT_YOLO_SET_CLASSES", "auto").lower()
-DEFAULT_YOLO_LABEL_SCHEMA = "sungyu_nut" if os.path.basename(YOLO_MODEL_PATH) == "best.pt" else "auto"
+# medium_best.pt도 best.pt와 동일한 sungyu_nut compound label schema를 사용.
+DEFAULT_YOLO_LABEL_SCHEMA = "sungyu_nut" if os.path.basename(YOLO_MODEL_PATH) in {"best.pt", "medium_best.pt"} else "auto"
 YOLO_LABEL_SCHEMA = os.environ.get("ROBOT_YOLO_LABEL_SCHEMA", DEFAULT_YOLO_LABEL_SCHEMA).lower()
 VISION_COORDINATE_FRAME = os.environ.get("ROBOT_VISION_COORDINATE_FRAME", "camera_depth_optical_frame")
 VISION_COORDINATE_UNIT = os.environ.get("ROBOT_VISION_COORDINATE_UNIT", "mm").lower()
