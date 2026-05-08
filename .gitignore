@@ -19,12 +19,13 @@ __pycache__/
 
 .DS_Store
 
-# Large local model artifacts
+# Large local model artifacts (externally provisioned by team)
 mobileclip2_b.ts
 *.pt
 *.pt.bak.*
 *.onnx
 *.engine
+*.pkl
 
 # Sort debug snapshots
 robot_web/snapshots/
