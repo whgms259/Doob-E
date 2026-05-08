@@ -149,36 +149,55 @@ def make_target_pose_preview(
             end_base = transform_camera_to_base(
                 kp_direction["end_camera"], robot_pose, calibration_path, coordinate_unit,
             )
-            target_rz_deg = _compute_target_rz_deg(start_base, end_base)
-            preview["keypoint_base_direction"] = {
-                "start": start_base,
-                "end": end_base,
-                "image_orientation_deg": kp_direction.get("image_orientation_deg"),
-                "target_rz_deg": target_rz_deg,
-                "finger_offset_deg": KEYPOINT_FINGER_OFFSET_DEG,
-            }
+            yaws = _compute_keypoint_yaws(start_base, end_base)
+            if yaws is not None:
+                preview["keypoint_base_direction"] = {
+                    "start": start_base,
+                    "end": end_base,
+                    "image_orientation_deg": kp_direction.get("image_orientation_deg"),
+                    "theta_kpt_deg":  yaws["theta_kpt_deg"],
+                    "pick_rz_deg":    yaws["pick_rz_deg"],
+                    "drop_rz_deg":    yaws["drop_rz_deg"],
+                    # Backward-compat alias used by robot_action_node (single pick path).
+                    # action node has no separate drop, so it just uses pick_rz here.
+                    "target_rz_deg":  yaws["pick_rz_deg"],
+                    "finger_offset_deg": KEYPOINT_FINGER_OFFSET_DEG,
+                }
     except Exception as exc:                     # noqa: BLE001
         preview["robot_base_error"] = str(exc)
     return preview
 
 
-def _compute_target_rz_deg(
+def _compute_keypoint_yaws(
     start_base: Dict[str, Any],
     end_base: Dict[str, Any],
-) -> Optional[float]:
-    """Wrist yaw so that the keypoint vector start→end points along +Y of base.
+) -> Optional[Dict[str, float]]:
+    """Compute pick_rz and drop_rz so the tool ends up aligned with +Y at drop.
 
-    theta_tool = atan2(dy, dx) — current absolute angle of the tool in base XY.
-    +Y is at 90°, so the rotation needed is ``90 - theta_tool``. ``KEYPOINT_FINGER_OFFSET_DEG``
-    is added on top to absorb gripper-mount rotation (calibrated empirically).
+    Two values are returned:
 
-    **방향성 강제**: pose 모델이 도구별로 kpt0/kpt1을 일관되지 않게 라벨링하는 경우가
-    있어 (특히 Box-end처럼 대칭형) 결과가 +Y와 -Y 사이에서 진동하는 문제가 있음.
-    여기서는 ``dy < 0``이면 벡터를 180° 뒤집어 **항상 +Y쪽 반평면(dy >= 0)에서 정렬**
-    되도록 강제. 이로 인해 도구의 long axis는 일관되게 ±Y 사이의 윗쪽으로만 정렬되어
-    "끝점이 -Y로 가는" 케이스가 제거됨.
+    - ``pick_rz_deg``: wrist orientation at pick. Same formula as before
+      (``90° − θ_kpt + finger_offset``) — aligns the gripper finger axis
+      perpendicular to the tool's long axis so it can close.
 
-    Result wrapped to [-180, 180) and clamped to ``±KEYPOINT_MAX_DELTA_DEG``.
+    - ``drop_rz_deg``: wrist orientation at drop. Set so that the wrist
+      rotates by ``(90° − θ_kpt)`` between pick and drop. After this rotation,
+      the tool's start→end vector ends up at 90° (+Y) in the robot base frame.
+
+    Math (after grip, tool is rigid in gripper frame):
+        θ_kpt_in_gripper = θ_kpt − pick_rz                    (constant during transit)
+        θ_kpt_in_base_at_drop = drop_rz + θ_kpt_in_gripper
+        Solve for drop_rz so θ_kpt_in_base_at_drop = 90°:
+            drop_rz = 90° − θ_kpt_in_gripper
+                    = 90° − (θ_kpt − pick_rz)
+                    = pick_rz + (90° − θ_kpt)
+
+    **kpt0/kpt1 swap invariance**: pose 모델이 라벨을 swap해도(θ_kpt → θ_kpt + 180°)
+    drop_rz는 360° 차이로 동일한 물리 자세가 됨 → +Y 정렬은 라벨 일관성 없어도 보존.
+    pick_rz는 180° 차이가 나지만 그리퍼가 양면 대칭이라 잡기에는 무관.
+
+    Both values wrapped to [-180, 180) and clamped to ``±KEYPOINT_MAX_DELTA_DEG``.
+    Returns None if input vectors are empty or zero-length.
     """
     try:
         dx = float(end_base["x"]) - float(start_base["x"])
@@ -187,17 +206,22 @@ def _compute_target_rz_deg(
         return None
     if abs(dx) < 1e-3 and abs(dy) < 1e-3:
         return None
-    # 끝점을 +Y 반평면으로 강제 (kpt0/kpt1 swap 모호성 제거).
-    if dy < 0:
-        dx, dy = -dx, -dy
-    theta_tool = math.degrees(math.atan2(dy, dx))   # 이제 [0, 180]
-    target_rz = 90.0 - theta_tool + KEYPOINT_FINGER_OFFSET_DEG
-    target_rz = ((target_rz + 180.0) % 360.0) - 180.0
-    if target_rz > KEYPOINT_MAX_DELTA_DEG:
-        target_rz = KEYPOINT_MAX_DELTA_DEG
-    elif target_rz < -KEYPOINT_MAX_DELTA_DEG:
-        target_rz = -KEYPOINT_MAX_DELTA_DEG
-    return round(target_rz, 2)
+    theta_kpt = math.degrees(math.atan2(dy, dx))
+
+    pick_rz = 90.0 - theta_kpt + KEYPOINT_FINGER_OFFSET_DEG
+    drop_rz = pick_rz + (90.0 - theta_kpt)
+
+    pick_rz = ((pick_rz + 180.0) % 360.0) - 180.0
+    drop_rz = ((drop_rz + 180.0) % 360.0) - 180.0
+
+    pick_rz = max(-KEYPOINT_MAX_DELTA_DEG, min(KEYPOINT_MAX_DELTA_DEG, pick_rz))
+    drop_rz = max(-KEYPOINT_MAX_DELTA_DEG, min(KEYPOINT_MAX_DELTA_DEG, drop_rz))
+
+    return {
+        "theta_kpt_deg":  round(theta_kpt, 2),
+        "pick_rz_deg":    round(pick_rz, 2),
+        "drop_rz_deg":    round(drop_rz, 2),
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -58,12 +58,19 @@ def _tool_rz_overrides(
     if obj.get("category") != "tool":
         return {}
     kp_dir = preview.get("keypoint_base_direction") or {}
-    target_rz = kp_dir.get("target_rz_deg")
-    if target_rz is None:
-        return {}
+    pick_rz = kp_dir.get("pick_rz_deg")
+    drop_rz = kp_dir.get("drop_rz_deg")
+    # Backward fallback: if the new fields aren't present (older preview),
+    # use target_rz_deg for both (preserves previous behaviour).
+    if pick_rz is None or drop_rz is None:
+        legacy = kp_dir.get("target_rz_deg")
+        if legacy is None:
+            return {}
+        pick_rz = legacy if pick_rz is None else pick_rz
+        drop_rz = legacy if drop_rz is None else drop_rz
     return {
-        "pick_rz_override": float(target_rz),
-        "drop_rz_override": float(target_rz),
+        "pick_rz_override": float(pick_rz),
+        "drop_rz_override": float(drop_rz),
         "rz_override_source": "keypoint",
     }
 
