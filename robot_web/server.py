@@ -984,10 +984,13 @@ def is_sort_work_state(state):
 def sync_yolo_pause_from_robot(robot):
     global YOLO_PAUSED_FOR_SORT
     state = (robot or {}).get("state")
-    should_pause = is_sort_work_state(state)
+    # 사용자 요청: 로봇이 홈 위치(idle) 정지 시에만 bbox 표시.
+    # 로봇이 움직이면 카메라가 딸려 움직여 bbox가 노이지함.
+    # state=None(초기/미응답)은 unpause로 두어 첫 vision 표시 가능.
+    should_pause = state is not None and state != "idle"
     if should_pause != YOLO_PAUSED_FOR_SORT:
         YOLO_PAUSED_FOR_SORT = should_pause
-        print(f"[robot_web] YOLO {'paused for sort task' if should_pause else 'resumed'}")
+        print(f"[robot_web] YOLO {'paused (robot moving: ' + str(state) + ')' if should_pause else 'resumed (robot idle)'}")
 
 
 def clear_pending_sort():
