@@ -38,7 +38,9 @@ YOLO_SET_CLASSES = os.environ.get("ROBOT_YOLO_SET_CLASSES", "auto").lower()
 # blue bolt on the same pixel cluster). Tighten iou and enable agnostic_nms
 # to suppress cross-class overlaps. Configurable via env for real-robot tuning.
 YOLO_IOU = float(os.environ.get("ROBOT_YOLO_IOU", "0.5"))
-YOLO_CONF = float(os.environ.get("ROBOT_YOLO_CONF", "0.25"))
+# YOLO confidence threshold — 0.25는 노이즈/빈 영역까지 객체로 잡아 false-positive 발생
+# (사용자 보고: "너트 없는데도 빈 곳을 잡으려 함"). 0.5로 올려 stable detection만 통과.
+YOLO_CONF = float(os.environ.get("ROBOT_YOLO_CONF", "0.5"))
 YOLO_AGNOSTIC_NMS = os.environ.get("ROBOT_YOLO_AGNOSTIC_NMS", "1").lower() not in {"0", "false", "no", "off"}
 # medium_best.pt도 best.pt와 동일한 sungyu_nut compound label schema를 사용.
 DEFAULT_YOLO_LABEL_SCHEMA = "sungyu_nut" if os.path.basename(YOLO_MODEL_PATH) in {"best.pt", "medium_best.pt"} else "auto"
