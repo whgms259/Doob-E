@@ -41,9 +41,13 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import numpy as np
 import rclpy
+import tf2_ros
 from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.duration import Duration
 from rclpy.executors import MultiThreadedExecutor
+from scipy.spatial.transform import Rotation
 from std_msgs.msg import String
 
 from common.coord_transform import coordinates_to_mm, transform_camera_to_base
@@ -64,6 +68,8 @@ ROBOT_MODEL = os.environ.get("ROBOT_MODEL", "m0609")
 # SIM_MODE: gazebo로 설정되면 sim_dsr_shim + sim_gripper로 routing.
 # 이전 robot_action_node / robot_sort_node에 있던 검증 패턴을 motion_node로 이식.
 SIM_MODE = os.environ.get("ROBOT_SIM_MODE", "").lower() == "gazebo"
+SIM_CAMERA_FRAME = os.environ.get("ROBOT_SIM_CAMERA_FRAME", "d435i_color_optical_frame")
+SIM_GRIPPER_FRAME = os.environ.get("ROBOT_SIM_GRIPPER_FRAME", "attach_link")
 
 DRY_RUN = os.environ.get("ROBOT_MOTION_DRY_RUN", "1").lower() not in {"0", "false", "no", "off"}
 ENABLE_PICK = os.environ.get("ROBOT_ENABLE_PICK", "0").lower() in {"1", "true", "yes", "on"}
@@ -520,7 +526,16 @@ class RobotMotionNode(DoobENode):
     """단일 motion 노드. pick + sort 두 모드를 mutual-exclusion으로 처리."""
 
     def __init__(self):
-        super().__init__("robot_motion_node", namespace=ROBOT_ID)
+        # SIM_MODE: namespace'd node listens on global /tf, /tf_static via remap.
+        # Required so get_gripper_to_camera() TF lookup matches Gazebo's global topic.
+        sim_cli_args = (
+            ["--ros-args", "-r", "tf:=/tf", "-r", "tf_static:=/tf_static"]
+            if SIM_MODE else None
+        )
+        super().__init__("robot_motion_node", namespace=ROBOT_ID, cli_args=sim_cli_args)
+        if SIM_MODE:
+            self._tf_buffer = tf2_ros.Buffer()
+            self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
 
         # DSR / gripper
         self.dsr_api, self.dsr_error = load_dsr_api(self)
@@ -911,10 +926,9 @@ class RobotMotionNode(DoobENode):
             return coordinates_to_mm(robot_base, robot_base_unit), "robot_base_coordinates"
         if not camera_coords:
             raise ValueError("target candidate has no camera_coordinates or robot_base_coordinates")
-        if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
-            raise FileNotFoundError(GRIPPER_TO_CAMERA_PATH)
+        gripper_to_camera = self.get_gripper_to_camera()
         robot_pose = self._get_current_pose()
-        base = transform_camera_to_base(camera_coords, robot_pose, GRIPPER_TO_CAMERA_PATH, camera_unit)
+        base = transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera, camera_unit)
         return base, "camera_coordinates"
 
     # ---- Sort dispatch ("정리해줘") ------------------------------------
@@ -1246,8 +1260,52 @@ class RobotMotionNode(DoobENode):
             out.append(obj)
         return out
 
+    def get_gripper_to_camera(self):
+        """4×4 gripper→camera transform (translation in mm). 1회 캐시.
+
+        SIM_MODE: TF lookup SIM_GRIPPER_FRAME → SIM_CAMERA_FRAME (URDF static).
+        Real mode: GRIPPER_TO_CAMERA_PATH .npy (hand-eye calibration).
+        """
+        if hasattr(self, "_gripper_to_camera_cache"):
+            return self._gripper_to_camera_cache
+        if SIM_MODE:
+            deadline = time.monotonic() + 10.0
+            last_exc = None
+            while time.monotonic() < deadline:
+                try:
+                    tf = self._tf_buffer.lookup_transform(
+                        SIM_GRIPPER_FRAME,
+                        SIM_CAMERA_FRAME,
+                        rclpy.time.Time(),
+                        timeout=Duration(seconds=0.5),
+                    )
+                    t = tf.transform.translation
+                    r = tf.transform.rotation
+                    M = np.eye(4)
+                    R_mat = Rotation.from_quat([r.x, r.y, r.z, r.w]).as_matrix()
+                    M[:3, :3] = R_mat
+                    M[:3, 3] = [t.x * 1000, t.y * 1000, t.z * 1000]  # m -> mm
+                    self._gripper_to_camera_cache = M
+                    self.get_logger().info(
+                        f"sim gripper->camera (TF {SIM_GRIPPER_FRAME}->{SIM_CAMERA_FRAME}):\n"
+                        f"  translation_mm = ({M[0,3]:7.1f}, {M[1,3]:7.1f}, {M[2,3]:7.1f})"
+                    )
+                    return M
+                except Exception as exc:
+                    last_exc = exc
+                    # MultiThreadedExecutor가 spin 중이면 callback 자동 발화 — sleep만으로 OK.
+                    # 단 init 시점엔 executor 미시작이므로 spin_once 호출.
+                    time.sleep(0.3)
+            raise RuntimeError(
+                f"TF lookup {SIM_GRIPPER_FRAME}->{SIM_CAMERA_FRAME} timeout: {last_exc}"
+            )
+        if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
+            raise FileNotFoundError(GRIPPER_TO_CAMERA_PATH)
+        return GRIPPER_TO_CAMERA_PATH
+
     def _resolve_base_coords_from_obj(self, obj):
-        """비전 객체 dict에서 base 좌표 도출. coordinate_frame 인지."""
+        """비전 객체 dict에서 base 좌표 도출. coordinate_frame 인지.
+        SIM_MODE: TF lookup된 4×4 matrix 사용. Real: .npy file path."""
         rb = obj.get("robot_base_coordinates")
         unit = obj.get("robot_base_unit") or obj.get("coordinate_unit") or "mm"
         if rb:
@@ -1256,10 +1314,9 @@ class RobotMotionNode(DoobENode):
         cam_unit = obj.get("coordinate_unit") or "mm"
         if not cam:
             raise ValueError("object has no coordinates")
-        if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
-            raise FileNotFoundError(GRIPPER_TO_CAMERA_PATH)
+        gripper_to_camera = self.get_gripper_to_camera()
         robot_pose = self._get_current_pose()
-        return transform_camera_to_base(cam, robot_pose, GRIPPER_TO_CAMERA_PATH, cam_unit), "camera_coordinates"
+        return transform_camera_to_base(cam, robot_pose, gripper_to_camera, cam_unit), "camera_coordinates"
 
     def _execute_sort_item(self, item, index, total, raw_text, plan):
         obj = item["object"]
