@@ -89,11 +89,13 @@ def generate_launch_description():
             # ROBOT_PICK_Z_OFFSET_MM=25 → descend 후 fingertip이 ground 위 안전 마진 확보.
             'ROBOT_PICK_Z_OFFSET_MM':        '25',
             'ROBOT_APPROACH_OFFSET_MM':      '100',
-            # sim용 모션 속도 (실물보다 보수적). robot_motion_node default 90/40 대비 낮춤.
-            'ROBOT_SORT_VEL':                '20.0',
-            'ROBOT_SORT_ACC':                '20.0',
-            'ROBOT_SORT_PICK_VEL':           '10.0',
-            'ROBOT_SORT_PICK_ACC':           '10.0',
+            # SIM 모션 속도 — sim_dsr_shim이 vel(mm/s)로 duration 계산.
+            # 이전 20/10은 너무 느려서 시연 답답함. motion_node default(90/40)에 근접한
+            # 80/40으로 올려 transit 213mm을 ~2.7s에 처리. 너무 빨라 jerky하면 낮추세요.
+            'ROBOT_SORT_VEL':                '80.0',
+            'ROBOT_SORT_ACC':                '80.0',
+            'ROBOT_SORT_PICK_VEL':           '40.0',
+            'ROBOT_SORT_PICK_ACC':           '40.0',
             # SIM-safe sort pick: pick_pose.z = obj.z + 25. 이게 없으면 _execute_sort_item이
             # 곧장 obj.z로 강하해 attach_link가 fingertip 15mm 위 → fingertip = obj.z-15+descend
             # 으로 ground 침범. 25로 올리면 fingertip이 ground 위 8mm (너트 중간) 위치.
