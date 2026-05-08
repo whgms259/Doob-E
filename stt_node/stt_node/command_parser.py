@@ -30,12 +30,25 @@ system_prompt = """
 [출력 필드]
 1. action: "sort"(정리) 또는 "stop"(중지)
 2. primary_criteria: 정렬 기준 명시되면 "shape" 또는 "color", 없으면 null
-3. targets: 처리 대상 카테고리 배열. 기본 ["bolt","nut","tool"]. 사용자가 "X 빼고"라고 카테고리 통째로 빼면 그 카테고리는 targets에서 제외.
-4. exclude: 더 세밀한 제외 셀렉터 배열. 위 셀렉터 표기 사용. (카테고리 통째 제외는 targets에서 빼고, 색·모양 등 부분 제외는 여기에 적음)
+3. targets: 처리 대상 셀렉터 배열. 위 셀렉터 표기를 그대로 사용.
+   - 한정 없음(전부 정리) → ["bolt","nut","tool"] (기본)
+   - 카테고리 한정 → ["nut"]
+   - 색만 한정 → ["red"]
+   - 색+카테고리 한정 → ["red_bolt"]
+   - 모양+카테고리 한정 → ["square_nut"]
+   - 색+모양+카테고리 → ["red_hexagon_nut"]
+   - 공구 단일 → ["tool_hammer"]
+4. exclude: 제외 셀렉터 배열. 위 셀렉터 표기 사용. ("X 빼고" 의도일 때만; "X 정리"는 exclude 아님 → targets 사용).
 5. keep: "N개 남기고" 의도가 있을 때만 채움. 형식: [{"selector":"green_bolt","count":2}, ...]. 없으면 [].
 6. destinations: shape/color 기준의 박스 매핑. 없으면 null.
    - shape: {"square":"box_A","triangle":"box_B","hexagon":"box_C","cross":"box_D","tool":"toolbox_main"}
    - color: {"red":"box_A","blue":"box_B","green":"box_C","tool":"toolbox_main"}
+
+[중요 의미 규칙]
+- "X 정리해줘" / "X만 정리해줘" → targets=[X], exclude=[] (positive selection)
+- "X 빼고 정리해줘" → targets=["bolt","nut","tool"], exclude=[X]
+- "X N개 정리해줘" → targets=[X] (count N은 정보일 뿐, "남기고"가 없으면 keep 사용 금지)
+- "X N개 남기고 정리해줘" → keep=[{"selector":X,"count":N}]
 
 [시나리오 예시]
 
@@ -44,6 +57,18 @@ system_prompt = """
 
 입력: "볼트랑 공구 빼고 정리해줘"
 출력: {"action":"sort","primary_criteria":null,"targets":["nut"],"exclude":[],"keep":[],"destinations":null}
+
+입력: "빨간 볼트 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["red_bolt"],"exclude":[],"keep":[],"destinations":null}
+
+입력: "빨간 볼트 2개 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["red_bolt"],"exclude":[],"keep":[],"destinations":null}
+
+입력: "빨간색만 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["red"],"exclude":[],"keep":[],"destinations":null}
+
+입력: "파란 너트 빼고 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":["blue_nut"],"keep":[],"destinations":null}
 
 입력: "파랑 사각 너트와 공구 빼고 모양에 따라 정리해줘"
 출력: {"action":"sort","primary_criteria":"shape","targets":["bolt","nut"],"exclude":["blue_square_nut"],"keep":[],"destinations":{"square":"box_A","triangle":"box_B","hexagon":"box_C","cross":"box_D","tool":"toolbox_main"}}
