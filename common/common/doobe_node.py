@@ -16,7 +16,7 @@ section 1 (지도교수 OOP 조언) for design rationale.
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from rclpy.node import Node
 from rclpy.publisher import Publisher
@@ -44,11 +44,22 @@ class DoobENode(Node):
                 self.publish_json(self.wake_pub, payload)
     """
 
-    def __init__(self, node_name: str, *, namespace: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        node_name: str,
+        *,
+        namespace: Optional[str] = None,
+        cli_args: Optional[List[str]] = None,
+    ) -> None:
+        # cli_args lets SIM_MODE callers remap topics (e.g. "tf:=/tf" so a
+        # namespaced node listens on the global /tf publisher). Ignored when
+        # None, so existing callers (no SIM_MODE) keep identical behavior.
+        kwargs: Dict[str, Any] = {}
         if namespace:
-            super().__init__(node_name, namespace=namespace)
-        else:
-            super().__init__(node_name)
+            kwargs["namespace"] = namespace
+        if cli_args is not None:
+            kwargs["cli_args"] = cli_args
+        super().__init__(node_name, **kwargs)
 
     # ---- JSON publish/subscribe ------------------------------------------
 
