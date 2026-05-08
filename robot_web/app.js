@@ -1121,6 +1121,10 @@ function toggleAdminMode() {
     }
 }
 
+function toggleUiPanel() {
+    document.body.classList.toggle("ui-open");
+}
+
 function getPalmCenter(landmarks) {
     const palmIndices = [0, 5, 9, 13, 17];
     return palmIndices.reduce((center, index) => {

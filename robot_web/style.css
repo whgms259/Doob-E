@@ -491,6 +491,43 @@ body.admin-mode #hoverZone {
 .admin-only-pill { display: none !important; }
 body.admin-mode .admin-only-pill { display: inline-flex !important; }
 
+/* Hamburger toggle — 좌상단 controls 패널을 평소 숨기고 ☰ 클릭으로 펼침.
+ * admin mode에선 패널이 dim/hover-up 패턴(아래 body.admin-mode #ui 규칙)
+ * 그대로 사용 → 햄버거 버튼 자체는 admin에선 숨김. */
+#btn-hamburger {
+    position: absolute;
+    top: 18px; left: 18px;
+    width: 38px; height: 38px;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(8, 14, 22, 0.78);
+    border: 1px solid rgba(93, 220, 255, 0.26);
+    border-radius: 10px;
+    color: white;
+    cursor: pointer;
+    font-size: 18px;
+    z-index: 102;
+    backdrop-filter: blur(18px);
+    transition: left 0.22s ease, background 0.22s ease;
+}
+body.ui-open #btn-hamburger {
+    left: 268px;
+    background: rgba(40, 55, 70, 0.85);
+}
+body.admin-mode #btn-hamburger {
+    display: none;
+}
+body:not(.admin-mode) #ui {
+    transform: translateX(-120%);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.22s ease, opacity 0.22s ease;
+}
+body:not(.admin-mode).ui-open #ui {
+    transform: translateX(0);
+    opacity: 1;
+    pointer-events: auto;
+}
+
 body.admin-mode {
     background: #0b1014;
 }
