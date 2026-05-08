@@ -1980,7 +1980,12 @@ def start_ros_bridge():
                     cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
                     z_mm = self.get_depth_at(cx, cy)
                     if not z_mm:
-                        self.get_logger().warn(f"YOLO {cls_name} at ({cx},{cy}): no depth, dropping")
+                        # SIM: Gazebo 카메라 frustum/range 밖의 픽셀은 NaN으로 옴 →
+                        # 같은 객체에 대해 frame마다 spam됨. throttle로 5초당 한 번만.
+                        self.get_logger().warn(
+                            f"YOLO {cls_name} at ({cx},{cy}): no depth, dropping",
+                            throttle_duration_sec=5.0,
+                        )
                         continue
                     coords = self.pixel_to_3d(cx, cy, z_mm)
                     color_name = parsed.get("color")
