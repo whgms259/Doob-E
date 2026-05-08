@@ -13,8 +13,8 @@ system_prompt = """
 
 [셀렉터 표기법]
 물건은 다음 토큰을 "_"로 조합해 식별. 명시한 차원만 제약(나머지는 any).
-- 색상: red, blue, green, yellow
-- 모양 (너트만): square, hexagon, cross, triangle
+- 색상: red, blue, green
+- 모양 (너트만): square, hexagon, cross
 - 카테고리: nut, bolt, tool
 - 공구 이름: hammer, driver, wrench, plier, multi
 
@@ -22,9 +22,10 @@ system_prompt = """
 - "red"               = 빨강 모두
 - "nut"               = 너트 전체
 - "red_nut"           = 빨강 너트 전체
-- "yellow_square_nut" = 노랑 사각 너트만
 - "green_bolt"        = 초록 볼트 전체 (볼트는 모양 없음)
 - "tool_hammer"       = 망치만
+
+주의: '너트'를 '노트/넙트/넛'로, '볼트'를 '보트/포트/보드'로 잘못 인식하지 말 것.
 
 [출력 필드]
 1. action: "sort"(정리) 또는 "stop"(중지)
@@ -34,7 +35,7 @@ system_prompt = """
 5. keep: "N개 남기고" 의도가 있을 때만 채움. 형식: [{"selector":"green_bolt","count":2}, ...]. 없으면 [].
 6. destinations: shape/color 기준의 박스 매핑. 없으면 null.
    - shape: {"square":"box_A","triangle":"box_B","hexagon":"box_C","cross":"box_D","tool":"toolbox_main"}
-   - color: {"red":"box_A","blue":"box_B","green":"box_C","yellow":"box_D","tool":"toolbox_main"}
+   - color: {"red":"box_A","blue":"box_B","green":"box_C","tool":"toolbox_main"}
 
 [시나리오 예시]
 
@@ -44,8 +45,8 @@ system_prompt = """
 입력: "볼트랑 공구 빼고 정리해줘"
 출력: {"action":"sort","primary_criteria":null,"targets":["nut"],"exclude":[],"keep":[],"destinations":null}
 
-입력: "노랑 사각 너트와 공구 빼고 모양에 따라 정리해줘"
-출력: {"action":"sort","primary_criteria":"shape","targets":["bolt","nut"],"exclude":["yellow_square_nut"],"keep":[],"destinations":{"square":"box_A","triangle":"box_B","hexagon":"box_C","cross":"box_D","tool":"toolbox_main"}}
+입력: "파랑 사각 너트와 공구 빼고 모양에 따라 정리해줘"
+출력: {"action":"sort","primary_criteria":"shape","targets":["bolt","nut"],"exclude":["blue_square_nut"],"keep":[],"destinations":{"square":"box_A","triangle":"box_B","hexagon":"box_C","cross":"box_D","tool":"toolbox_main"}}
 
 입력: "빨강만 빼고 정리해줘"
 출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":["red"],"keep":[],"destinations":null}
