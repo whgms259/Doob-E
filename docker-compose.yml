@@ -36,8 +36,25 @@ services:
       postgres:
         condition: service_healthy
 
+  metabase:
+    image: metabase/metabase:v0.50.30
+    container_name: doobe_metabase
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3000"
+    volumes:
+      - metabase_data:/metabase-data
+    environment:
+      MB_DB_FILE: /metabase-data/metabase.db
+    networks:
+      - doobe_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   pgdata:
+  metabase_data:
 
 networks:
   doobe_net:

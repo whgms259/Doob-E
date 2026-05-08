@@ -50,12 +50,21 @@ INSERT_SQL: Dict[str, str] = {
         VALUES
             (%(trace_id)s, %(status)s, %(phase)s, %(current_task_id)s, %(payload)s)
     """,
+    "robot_telemetry": """
+        INSERT INTO robot_telemetry
+            (joint_pos_deg, joint_vel, joint_torque, joint_current, joint_temp,
+             tcp_pos, tcp_vel, robot_state, is_estop, raw_msg)
+        VALUES
+            (%(joint_pos_deg)s, %(joint_vel)s, %(joint_torque)s, %(joint_current)s, %(joint_temp)s,
+             %(tcp_pos)s, %(tcp_vel)s, %(robot_state)s, %(is_estop)s, %(raw_msg)s)
+    """,
 }
 
 # Columns that must be wrapped as Jsonb so psycopg encodes them as JSONB.
 JSONB_COLUMNS: Dict[str, Tuple[str, ...]] = {
     "interaction_events": ("raw_msg",),
     "robot_status_events": ("payload",),
+    "robot_telemetry": ("raw_msg",),
 }
 
 
