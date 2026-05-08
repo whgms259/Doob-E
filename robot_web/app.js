@@ -772,7 +772,7 @@ function updateConnectionPills(connection) {
         const age = conn.robot_heartbeat_age_sec;
         const topic = conn.robot_heartbeat_topic || "/joint_states";
         robotPill.title = sim
-            ? `Gazebo 시뮬 활성 — /clock 수신 ${conn.clock_age_sec ?? "?"}s 전`
+            ? `Gazebo 시뮬 활성 — /gz/joint_states 수신 ${conn.sim_heartbeat_age_sec ?? "?"}s 전`
             : age == null
                 ? `Waiting for heartbeat on ${topic}`
                 : `Last heartbeat ${age}s ago on ${topic}`;
