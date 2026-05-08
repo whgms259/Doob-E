@@ -33,13 +33,23 @@ WAKE_WORD_ENABLED = os.environ.get("ROBOT_WAKE_WORD_ENABLED", "1").lower() not i
 WAKE_WORD_DEVICE = int(os.environ.get("ROBOT_WAKE_WORD_DEVICE", "10"))
 WAKE_WORD_THRESHOLD = float(os.environ.get("ROBOT_WAKE_WORD_THRESHOLD", "0.5"))
 WAKE_WORD_LABEL = os.environ.get("ROBOT_WAKE_WORD_LABEL", "두비야")
-WAKE_WORD_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Doob-E-yun", "wake_word_training"))
+# Updated paths: integration commit bf86f7b8 removed Doob-E-yun / Doob-E-sungyu
+# personal namespace folders. wakeup_word.py / command_parser.py / .env now
+# live inside the new ROS2 packages (wake_word_node, stt_node). Each has an
+# ROBOT_*_DIR env override for users who keep the old layout.
+WAKE_WORD_DIR = os.environ.get(
+    "ROBOT_WAKE_WORD_DIR",
+    os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "wake_word_node", "wake_word_node")),
+)
 WAKE_WORD_MODEL = os.environ.get("ROBOT_WAKE_WORD_MODEL", os.path.join(WAKE_WORD_DIR, "models", "doobE.pkl"))
 STT_ENABLED = os.environ.get("ROBOT_STT_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
 STT_RECORD_SECONDS = float(os.environ.get("ROBOT_STT_RECORD_SECONDS", "5"))
 STT_DEVICE = int(os.environ.get("ROBOT_STT_DEVICE", str(WAKE_WORD_DEVICE)))
 STT_SAMPLE_RATE = int(os.environ.get("ROBOT_STT_SAMPLE_RATE", "16000"))
-SUNGYU_STT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Doob-E-sungyu", "stt", "stt"))
+SUNGYU_STT_DIR = os.environ.get(
+    "ROBOT_STT_DIR",
+    os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "stt_node", "stt_node")),
+)
 STT_ENV_FILE = os.environ.get("ROBOT_STT_ENV_FILE", os.path.join(SUNGYU_STT_DIR, ".env"))
 TTS_ENABLED = os.environ.get("ROBOT_TTS_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
 TTS_MODEL = os.environ.get("ROBOT_TTS_MODEL", "gpt-4o-mini-tts")
