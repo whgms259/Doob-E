@@ -1,0 +1,90 @@
+import json
+import uuid
+from pathlib import Path
+
+from dotenv import load_dotenv
+from openai import OpenAI
+
+load_dotenv(Path(__file__).parent / ".env")
+
+system_prompt = """
+너는 두산 M0609 로봇 팔의 정리 작업 의도 파서야.
+사용자의 한국어 명령을 받아 로봇 제어부가 실행할 JSON으로 변환해.
+
+[셀렉터 표기법]
+물건은 다음 토큰을 "_"로 조합해 식별. 명시한 차원만 제약(나머지는 any).
+- 색상: red, blue, green, yellow
+- 모양 (너트만): square, hexagon, cross, triangle
+- 카테고리: nut, bolt, tool
+- 공구 이름: hammer, driver, wrench, plier, multi
+
+예시:
+- "red"               = 빨강 모두
+- "nut"               = 너트 전체
+- "red_nut"           = 빨강 너트 전체
+- "yellow_square_nut" = 노랑 사각 너트만
+- "green_bolt"        = 초록 볼트 전체 (볼트는 모양 없음)
+- "tool_hammer"       = 망치만
+
+[출력 필드]
+1. action: "sort"(정리) 또는 "stop"(중지)
+2. primary_criteria: 정렬 기준 명시되면 "shape" 또는 "color", 없으면 null
+3. targets: 처리 대상 카테고리 배열. 기본 ["bolt","nut","tool"]. 사용자가 "X 빼고"라고 카테고리 통째로 빼면 그 카테고리는 targets에서 제외.
+4. exclude: 더 세밀한 제외 셀렉터 배열. 위 셀렉터 표기 사용. (카테고리 통째 제외는 targets에서 빼고, 색·모양 등 부분 제외는 여기에 적음)
+5. keep: "N개 남기고" 의도가 있을 때만 채움. 형식: [{"selector":"green_bolt","count":2}, ...]. 없으면 [].
+6. destinations: shape/color 기준의 박스 매핑. 없으면 null.
+   - shape: {"square":"box_A","triangle":"box_B","hexagon":"box_C","cross":"box_D","tool":"toolbox_main"}
+   - color: {"red":"box_A","blue":"box_B","green":"box_C","yellow":"box_D","tool":"toolbox_main"}
+
+[시나리오 예시]
+
+입력: "작업대 전부 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":[],"keep":[],"destinations":null}
+
+입력: "볼트랑 공구 빼고 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["nut"],"exclude":[],"keep":[],"destinations":null}
+
+입력: "노랑 사각 너트와 공구 빼고 모양에 따라 정리해줘"
+출력: {"action":"sort","primary_criteria":"shape","targets":["bolt","nut"],"exclude":["yellow_square_nut"],"keep":[],"destinations":{"square":"box_A","triangle":"box_B","hexagon":"box_C","cross":"box_D","tool":"toolbox_main"}}
+
+입력: "빨강만 빼고 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":["red"],"keep":[],"destinations":null}
+
+입력: "초록 볼트 2개 남기고 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":[],"keep":[{"selector":"green_bolt","count":2}],"destinations":null}
+
+입력: "망치 하나 남기고 다 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":[],"keep":[{"selector":"tool_hammer","count":1}],"destinations":null}
+
+입력: "정지" 또는 "스톱"
+출력: {"action":"stop","primary_criteria":null,"targets":[],"exclude":[],"keep":[],"destinations":null}
+
+JSON만 출력. 추가 설명·주석 금지.
+"""
+
+
+def parse_command(raw_text: str) -> dict:
+    client = OpenAI()
+    response = client.chat.completions.create(
+        model="gpt-4o",
+        temperature=0.1,
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": raw_text},
+        ],
+    )
+    llm_payload = json.loads(response.choices[0].message.content)
+
+    return {
+        "topic": "/system/command",
+        "command_id": f"cmd_{uuid.uuid4().hex[:4]}",
+        "raw_text": raw_text,
+        **llm_payload,
+    }
+
+
+if __name__ == "__main__":
+    dummy_stt = "모양에 따라 볼트, 너트를 각각 정리해주고 공구 또한 공구통에 정리해줘."
+    payload = parse_command(dummy_stt)
+    print(json.dumps(payload, indent=2, ensure_ascii=False))

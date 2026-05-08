@@ -1,0 +1,1981 @@
+#!/usr/bin/env python3
+import json
+import math
+import os
+import sys
+import threading
+import time
+import wave
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+
+HOST = "0.0.0.0"
+PORT = int(os.environ.get("ROBOT_WEB_PORT", "8000"))
+COLOR_IMAGE_TOPIC = os.environ.get("ROBOT_COLOR_TOPIC", "/camera/camera/color/image_raw")
+DEPTH_IMAGE_TOPIC = os.environ.get("ROBOT_DEPTH_TOPIC", "/camera/camera/aligned_depth_to_color/image_raw")
+CAMERA_INFO_TOPIC = os.environ.get("ROBOT_CAMERA_INFO_TOPIC", "/camera/camera/color/camera_info")
+STREAM_FPS = float(os.environ.get("ROBOT_STREAM_FPS", "15"))
+YOLO_ENABLED = os.environ.get("ROBOT_YOLO_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
+LOCAL_YOLO_MODEL_PATH = os.path.join(os.path.dirname(__file__), "best.pt")
+DEFAULT_YOLO_MODEL_PATH = LOCAL_YOLO_MODEL_PATH if os.path.exists(LOCAL_YOLO_MODEL_PATH) else os.path.expanduser("~/.config/Ultralytics/yoloe-26l-seg.pt")
+YOLO_MODEL_PATH = os.environ.get("ROBOT_YOLO_MODEL", DEFAULT_YOLO_MODEL_PATH)
+YOLO_FPS = float(os.environ.get("ROBOT_YOLO_FPS", "5"))
+YOLO_SET_CLASSES = os.environ.get("ROBOT_YOLO_SET_CLASSES", "auto").lower()
+DEFAULT_YOLO_LABEL_SCHEMA = "sungyu_nut" if os.path.basename(YOLO_MODEL_PATH) == "best.pt" else "auto"
+YOLO_LABEL_SCHEMA = os.environ.get("ROBOT_YOLO_LABEL_SCHEMA", DEFAULT_YOLO_LABEL_SCHEMA).lower()
+VISION_COORDINATE_FRAME = os.environ.get("ROBOT_VISION_COORDINATE_FRAME", "camera_depth_optical_frame")
+VISION_COORDINATE_UNIT = os.environ.get("ROBOT_VISION_COORDINATE_UNIT", "mm").lower()
+EXTERNAL_VISION_COORDINATE_FRAME = os.environ.get("ROBOT_EXTERNAL_VISION_COORDINATE_FRAME", VISION_COORDINATE_FRAME)
+EXTERNAL_VISION_COORDINATE_UNIT = os.environ.get("ROBOT_EXTERNAL_VISION_COORDINATE_UNIT", VISION_COORDINATE_UNIT).lower()
+WAKE_WORD_ENABLED = os.environ.get("ROBOT_WAKE_WORD_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
+WAKE_WORD_DEVICE = int(os.environ.get("ROBOT_WAKE_WORD_DEVICE", "10"))
+WAKE_WORD_THRESHOLD = float(os.environ.get("ROBOT_WAKE_WORD_THRESHOLD", "0.5"))
+WAKE_WORD_LABEL = os.environ.get("ROBOT_WAKE_WORD_LABEL", "두비야")
+WAKE_WORD_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Doob-E-yun", "wake_word_training"))
+WAKE_WORD_MODEL = os.environ.get("ROBOT_WAKE_WORD_MODEL", os.path.join(WAKE_WORD_DIR, "models", "doobE.pkl"))
+STT_ENABLED = os.environ.get("ROBOT_STT_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
+STT_RECORD_SECONDS = float(os.environ.get("ROBOT_STT_RECORD_SECONDS", "5"))
+STT_DEVICE = int(os.environ.get("ROBOT_STT_DEVICE", str(WAKE_WORD_DEVICE)))
+STT_SAMPLE_RATE = int(os.environ.get("ROBOT_STT_SAMPLE_RATE", "16000"))
+SUNGYU_STT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "Doob-E-sungyu", "stt", "stt"))
+STT_ENV_FILE = os.environ.get("ROBOT_STT_ENV_FILE", os.path.join(SUNGYU_STT_DIR, ".env"))
+TTS_ENABLED = os.environ.get("ROBOT_TTS_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
+TTS_MODEL = os.environ.get("ROBOT_TTS_MODEL", "gpt-4o-mini-tts")
+TTS_VOICE = os.environ.get("ROBOT_TTS_VOICE", "onyx")
+TTS_INSTRUCTIONS = os.environ.get(
+    "ROBOT_TTS_INSTRUCTIONS",
+    "한국어로 짧고 자연스럽게 말하세요. 정비소 도우미 로봇처럼 낮고 차분한 남성 톤을 유지하세요.",
+)
+TTS_MAX_CHARS = int(os.environ.get("ROBOT_TTS_MAX_CHARS", "160"))
+# Default: workspace-internal calibration (src/calibration/T_gripper2camera.npy).
+# Override with ROBOT_GRIPPER_TO_CAMERA env when using a different calibration.
+_DEFAULT_CALIB_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "calibration", "T_gripper2camera.npy")
+)
+GRIPPER_TO_CAMERA_PATH = os.environ.get("ROBOT_GRIPPER_TO_CAMERA", _DEFAULT_CALIB_PATH)
+YOLO_CLASSES = ["red bolt", "blue bolt", "green bolt", "yellow bolt"]
+YOLO_CLASS_COLORS = {
+    "red bolt": (0, 0, 255),
+    "blue bolt": (255, 100, 0),
+    "green bolt": (0, 255, 0),
+    "yellow bolt": (0, 255, 255),
+}
+COLOR_ALIASES = {
+    "red": ["red", "빨간", "빨강", "빨간색", "붉은"],
+    "blue": ["blue", "파란", "파랑", "파란색"],
+    "green": ["green", "초록", "초록색", "녹색"],
+    "yellow": ["yellow", "노란", "노랑", "노란색"],
+}
+SHAPE_ALIASES = {
+    "triangle": ["triangle", "tri", "삼각", "삼각형"],
+    "square": ["square", "rectangle", "rect", "사각", "사각형", "네모"],
+    "hexagon": ["hexagon", "hex", "육각", "육각형"],
+    "cross": ["cross", "십자", "십자형"],
+}
+CATEGORY_ALIASES = {
+    "bolt": ["bolt", "볼트"],
+    "nut": ["nut", "너트"],
+    "tool": ["tool", "공구", "도구"],
+}
+SUNGYU_COLOR_CODES = {"R": "red", "B": "blue", "G": "green", "Y": "yellow"}
+SUNGYU_SHAPE_CODES = {
+    "T": "triangle", "R": "square", "H": "hexagon", "C": "cross",
+    "Z": None,
+}
+SUNGYU_TYPE_CODES = {"N": "nut", "B": "bolt", "T": "tool"}
+SUNGYU_TOOL_NAMES = {
+    "HAMMER": "hammer",
+    "BOX-END": "box_end",
+    "BOXEND": "box_end",
+    "BOX_END": "box_end",
+    "PLIERS": "plier",
+    "PLIER": "plier",
+    "DRIVER": "driver",
+    "MONKEY": "monkey",
+}
+DETECTION_COLOR_BGR = {
+    "red": (0, 0, 255),
+    "blue": (255, 100, 0),
+    "green": (0, 255, 0),
+    "yellow": (0, 255, 255),
+}
+PICK_KEYWORDS = ["pick", "grab", "잡", "집", "들어", "가져"]
+SORT_KEYWORDS = ["sort", "arrange", "organize", "정리", "분류", "치워"]
+VISION_HISTORY_SECONDS = float(os.environ.get("ROBOT_VISION_HISTORY_SECONDS", "2.5"))
+VISION_HISTORY_MAX = int(os.environ.get("ROBOT_VISION_HISTORY_MAX", "40"))
+VISION_STABLE_RATIO = float(os.environ.get("ROBOT_VISION_STABLE_RATIO", "0.5"))
+VISION_STABLE_MIN_FRAMES = int(os.environ.get("ROBOT_VISION_STABLE_MIN_FRAMES", "2"))
+SORT_SNAPSHOT_DIR = os.environ.get(
+    "ROBOT_SORT_SNAPSHOT_DIR",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "snapshots"),
+)
+# Doosan dsr_bringup2가 namespace=ROBOT_ID로 joint_states publish하므로 default를 그에 맞춤.
+_ROBOT_ID_FOR_HEARTBEAT = os.environ.get("ROBOT_ID", "dsr01")
+ROBOT_HEARTBEAT_TOPIC = os.environ.get("ROBOT_HEARTBEAT_TOPIC", f"/{_ROBOT_ID_FOR_HEARTBEAT}/joint_states")
+ROBOT_HEARTBEAT_TIMEOUT_SEC = float(os.environ.get("ROBOT_HEARTBEAT_TIMEOUT_SEC", "2.0"))
+DEPTH_HEARTBEAT_TIMEOUT_SEC = float(os.environ.get("ROBOT_DEPTH_HEARTBEAT_TIMEOUT_SEC", "2.0"))
+OBB_GRASP_ENABLE = {
+    cat.strip().lower()
+    for cat in os.environ.get("ROBOT_OBB_GRASP_ENABLE", "tool,bolt").split(",")
+    if cat.strip()
+}
+OBB_FINGER_PERP = os.environ.get("ROBOT_OBB_FINGER_PERP", "1").lower() not in {"0", "false", "no", "off"}
+OBB_YAW_OFFSET_DEG = float(os.environ.get("ROBOT_OBB_YAW_OFFSET_DEG", "0.0"))
+OBB_MAX_DELTA_DEG = float(os.environ.get("ROBOT_OBB_MAX_DELTA_DEG", "90.0"))
+OBB_TOOL_FLIP_180 = {
+    name.strip().lower()
+    for name in os.environ.get("ROBOT_OBB_TOOL_FLIP_180", "").split(",")
+    if name.strip()
+}
+
+STATE_LOCK = threading.Lock()
+FRAME_LOCK = threading.Lock()
+VISION_HISTORY_LOCK = threading.Lock()
+PENDING_SORT_LOCK = threading.Lock()
+ACTIVE_COMMAND_ID = None
+ACTIVE_COMMAND_CONSUMED = False
+TARGET_CANDIDATE_PUBLISHER = None
+SORT_TASK_PUBLISHER = None
+VISION_HISTORY = []
+YOLO_PAUSED_FOR_SORT = False
+PENDING_SORT = None  # {"command_id", "command", "kept_ids", "shortages"}
+LAST_ROBOT_HEARTBEAT = 0.0
+LAST_DEPTH_FRAME = 0.0
+FRAMES = {
+    "color": None,
+    "depth": None,
+}
+APP_STATE = {
+    "vision": {
+        "topic": "/vision/detected_objects",
+        "timestamp": None,
+        "total_count": 0,
+        "objects": [],
+    },
+    "command": {
+        "topic": "/system/command",
+        "command_id": None,
+        "raw_text": "",
+        "action": None,
+        "primary_criteria": None,
+        "targets": [],
+        "destinations": {},
+    },
+    "robot": {
+        "topic": "/robot/status",
+        "timestamp": None,
+        "state": "idle",
+        "current_target_id": None,
+        "task_progress": {"current": 0, "total": 0},
+        "message": "비전/명령 입력을 기다리는 중입니다.",
+        "raw_text": "",
+    },
+    "voice": {
+        "topic": "/voice/wake_word",
+        "timestamp": None,
+        "state": "idle",
+        "event_id": 0,
+        "wake_word": None,
+        "confidence": None,
+    },
+}
+
+
+def parse_detection_label(label):
+    raw_label = str(label or "").strip()
+    if not raw_label:
+        return {"ignored": True, "class_name": raw_label}
+
+    upper_label = raw_label.upper()
+
+    stripped = upper_label
+    if "_" in upper_label:
+        head, tail = upper_label.split("_", 1)
+        if head.isdigit():
+            stripped = tail
+
+    if stripped in {"HAND", "BACKGROUND"}:
+        return {"ignored": True, "class_name": raw_label}
+
+    if stripped in SUNGYU_TOOL_NAMES:
+        tool_name = SUNGYU_TOOL_NAMES[stripped]
+        return {
+            "ignored": False,
+            "class_name": raw_label,
+            "category": "tool",
+            "color": None,
+            "shape": None,
+            "name": tool_name,
+            "label_schema": "sungyu_tool",
+        }
+
+    code_parts = stripped.split("_")
+    if len(code_parts) == 3:
+        color = SUNGYU_COLOR_CODES.get(code_parts[0])
+        shape_key = code_parts[1]
+        category = SUNGYU_TYPE_CODES.get(code_parts[2])
+        shape_known = shape_key in SUNGYU_SHAPE_CODES
+        shape = SUNGYU_SHAPE_CODES.get(shape_key) if shape_known else None
+        if color and category and shape_known:
+            display_parts = [v for v in [color, shape, category] if v]
+            return {
+                "ignored": False,
+                "class_name": raw_label,
+                "category": category,
+                "color": color,
+                "shape": shape,
+                "name": " ".join(display_parts),
+                "label_schema": "sungyu_compound",
+            }
+        if YOLO_LABEL_SCHEMA == "sungyu_nut":
+            return {"ignored": True, "class_name": raw_label}
+
+    text = raw_label.lower().replace("_", " ").replace("-", " ")
+    color = None
+    shape = None
+    category = None
+    for color_name, aliases in COLOR_ALIASES.items():
+        if any(alias in text for alias in aliases):
+            color = color_name
+            break
+    for shape_name, aliases in SHAPE_ALIASES.items():
+        if any(alias in text for alias in aliases):
+            shape = shape_name
+            break
+    for category_name, aliases in CATEGORY_ALIASES.items():
+        if any(alias in text for alias in aliases):
+            category = category_name
+            break
+
+    tokens = text.split()
+    if not category and tokens:
+        category = tokens[-1]
+
+    return {
+        "ignored": False,
+        "class_name": raw_label,
+        "category": category or "unknown",
+        "color": color,
+        "shape": shape,
+        "name": raw_label,
+        "label_schema": "text",
+    }
+
+
+def split_detection_label(label):
+    parsed = parse_detection_label(label)
+    return parsed.get("color"), parsed.get("category")
+
+
+def make_detection_id(color, category, index, shape=None, name=None):
+    if category == "tool" and name:
+        prefix = f"tool_{str(name).lower().replace(' ', '_')}"
+    else:
+        parts = [value for value in [color, shape, category] if value]
+        prefix = "_".join(parts) if parts else "object"
+    return f"{prefix}_{index:03d}"
+
+
+def should_set_yolo_classes():
+    if YOLO_SET_CLASSES in {"1", "true", "yes", "on"}:
+        return True
+    if YOLO_SET_CLASSES in {"0", "false", "no", "off"}:
+        return False
+    return "yoloe" in os.path.basename(YOLO_MODEL_PATH).lower()
+
+
+def command_text(command):
+    pieces = [
+        command.get("raw_text", ""),
+        command.get("transcript", ""),
+        command.get("action", ""),
+        command.get("primary_criteria", ""),
+    ]
+    for key in ("target", "object", "label", "name", "category", "color", "shape"):
+        if command.get(key):
+            pieces.append(str(command.get(key)).replace("_", " "))
+    for target in command.get("targets") or []:
+        pieces.append(str(target).replace("_", " "))
+    for exclude in command.get("exclude") or []:
+        pieces.append(str(exclude).replace("_", " "))
+    return " ".join(str(piece) for piece in pieces if piece).lower()
+
+
+def infer_requested_colors(command):
+    text = command_text(command)
+    explicit = command.get("color")
+    colors = {explicit} if explicit else set()
+    for color, aliases in COLOR_ALIASES.items():
+        if any(alias in text for alias in aliases):
+            colors.add(color)
+    return {color for color in colors if color}
+
+
+def infer_requested_categories(command):
+    text = command_text(command)
+    categories = set()
+    explicit = command.get("category")
+    if explicit:
+        categories.add(str(explicit).lower())
+    for target in command.get("targets") or []:
+        target_text = str(target).lower().replace("_", " ")
+        for category, aliases in CATEGORY_ALIASES.items():
+            if category == target_text or any(alias in target_text for alias in aliases):
+                categories.add(category)
+    for category, aliases in CATEGORY_ALIASES.items():
+        if any(alias in text for alias in aliases):
+            categories.add(category)
+    if "part" in text or "부품" in text:
+        categories.update(["bolt", "nut"])
+    return categories
+
+
+def infer_requested_shapes(command):
+    text = command_text(command)
+    explicit = command.get("shape")
+    shapes = {str(explicit).lower()} if explicit else set()
+    for shape, aliases in SHAPE_ALIASES.items():
+        if any(alias in text for alias in aliases):
+            shapes.add(shape)
+    return {shape for shape in shapes if shape}
+
+
+def is_pick_command(command):
+    text = command_text(command)
+    return command.get("action") in {"pick", "grab"} or any(keyword in text for keyword in PICK_KEYWORDS)
+
+
+def is_sort_command(command):
+    text = command_text(command)
+    return command.get("action") == "sort" or any(keyword in text for keyword in SORT_KEYWORDS)
+
+
+def parse_object_selector(entry):
+    if not entry:
+        return {}
+    text = str(entry).lower().strip().replace("-", "_").replace(" ", "_")
+    if text.startswith("tool_") and len(text) > 5:
+        return {"category": "tool", "name": text[5:]}
+
+    selector = {}
+    for token in text.split("_"):
+        for color, aliases in COLOR_ALIASES.items():
+            if token == color or token in aliases:
+                selector["color"] = color
+        for shape, aliases in SHAPE_ALIASES.items():
+            if token == shape or token in aliases:
+                selector["shape"] = shape
+        for category, aliases in CATEGORY_ALIASES.items():
+            if token == category or token in aliases:
+                selector["category"] = category
+    return selector
+
+
+def object_matches_selector(obj, selector):
+    if not selector:
+        return False
+    if selector.get("name") and str(obj.get("name") or "").lower() != selector["name"]:
+        return False
+    for key in ("color", "shape", "category"):
+        if not selector.get(key):
+            continue
+        obj_value = obj.get(key)
+        if key == "shape" and obj_value is None:
+            continue
+        if obj_value != selector[key]:
+            return False
+    return True
+
+
+def object_is_excluded(obj, exclude_list):
+    return any(object_matches_selector(obj, parse_object_selector(entry)) for entry in (exclude_list or []))
+
+
+def score_target_object(obj, requested_colors, requested_categories, requested_shapes):
+    category = obj.get("category")
+    color = obj.get("color")
+    shape = obj.get("shape")
+    name = str(obj.get("name") or "").lower()
+
+    if requested_categories and category not in requested_categories:
+        return None
+    if requested_colors and color not in requested_colors and not any(color_name in name for color_name in requested_colors):
+        return None
+    if requested_shapes and shape is not None and shape not in requested_shapes and not any(shape_name in name for shape_name in requested_shapes):
+        return None
+
+    score = 0.0
+    if category in requested_categories:
+        score += 10.0
+    if color in requested_colors or any(color_name in name for color_name in requested_colors):
+        score += 5.0
+    if shape in requested_shapes or any(shape_name in name for shape_name in requested_shapes):
+        score += 3.0
+    try:
+        score += float(obj.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        pass
+    return score
+
+
+def select_command_target(command, vision):
+    objects = vision.get("objects") or []
+    if not objects:
+        return None
+
+    requested_colors = infer_requested_colors(command)
+    requested_categories = infer_requested_categories(command)
+    requested_shapes = infer_requested_shapes(command)
+    if not requested_colors and not requested_categories and not requested_shapes:
+        return None
+
+    candidates = []
+    for obj in objects:
+        if object_is_excluded(obj, command.get("exclude")):
+            continue
+        score = score_target_object(obj, requested_colors, requested_categories, requested_shapes)
+        if score is not None:
+            candidates.append((score, obj))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def target_message(command, target):
+    label = target.get("name") or " ".join(
+        value for value in [target.get("color"), target.get("shape"), target.get("category")] if value
+    )
+    action = "집기 대상" if is_pick_command(command) else "작업 대상"
+    confidence = target.get("confidence")
+    confidence_text = f" (conf {float(confidence):.2f})" if isinstance(confidence, (int, float)) else ""
+    return f"{label}을(를) {action}으로 선택했습니다.{confidence_text}"
+
+
+def get_robot_pose_matrix(x, y, z, rx, ry, rz):
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+
+    rotation = Rotation.from_euler("ZYZ", [rx, ry, rz], degrees=True).as_matrix()
+    transform = np.eye(4)
+    transform[:3, :3] = rotation
+    transform[:3, 3] = [x, y, z]
+    return transform
+
+
+def get_current_robot_pose_optional():
+    try:
+        from DSR_ROBOT2 import get_current_posx
+        return list(get_current_posx()[0])
+    except Exception as exc:
+        return None, str(exc)
+
+
+def coordinate_unit_scale(unit):
+    normalized = str(unit or "mm").lower()
+    if normalized in {"m", "meter", "meters"}:
+        return 1000.0
+    if normalized in {"cm", "centimeter", "centimeters"}:
+        return 10.0
+    return 1.0
+
+
+def coordinates_to_mm(coords, unit):
+    scale = coordinate_unit_scale(unit)
+    return {
+        "x": float(coords["x"]) * scale,
+        "y": float(coords["y"]) * scale,
+        "z": float(coords["z"]) * scale,
+    }
+
+
+def normalize_grasp_yaw_deg(angle_deg, category, name=None):
+    """OBB 이미지 각도 → 그리퍼 손목 yaw 오프셋(도). 적용 대상이 아니면 None."""
+    if angle_deg is None:
+        return None
+    if category not in OBB_GRASP_ENABLE:
+        return None
+    yaw = float(angle_deg)
+    if OBB_FINGER_PERP:
+        yaw += 90.0
+    yaw += OBB_YAW_OFFSET_DEG
+    yaw = ((yaw + 90.0) % 180.0) - 90.0
+    if yaw > OBB_MAX_DELTA_DEG:
+        yaw = OBB_MAX_DELTA_DEG
+    elif yaw < -OBB_MAX_DELTA_DEG:
+        yaw = -OBB_MAX_DELTA_DEG
+    if name and str(name).lower() in OBB_TOOL_FLIP_180:
+        yaw += 180.0
+    return round(yaw, 2)
+
+
+def is_robot_base_frame(frame):
+    normalized = str(frame or "").lower()
+    return normalized in {"robot_base", "base", "dsr_base", "base_link", "robot"} or normalized.endswith("/base_link")
+
+
+def transform_camera_to_base(camera_coords, robot_pose, gripper_to_camera_path, coordinate_unit="mm"):
+    import numpy as np
+
+    gripper_to_camera = np.load(gripper_to_camera_path)
+    coords_mm = coordinates_to_mm(camera_coords, coordinate_unit)
+    camera_coord_mm = np.array([
+        coords_mm["x"],
+        coords_mm["y"],
+        coords_mm["z"],
+        1.0,
+    ])
+
+    base_to_gripper = get_robot_pose_matrix(*robot_pose)
+    base_to_camera = base_to_gripper @ gripper_to_camera
+    base_coord_mm = base_to_camera @ camera_coord_mm
+    return {
+        "x": round(float(base_coord_mm[0]), 3),
+        "y": round(float(base_coord_mm[1]), 3),
+        "z": round(float(base_coord_mm[2]), 3),
+    }
+
+
+def make_target_pose_preview(target):
+    coords = target.get("coordinates")
+    coordinate_unit = str(target.get("coordinate_unit") or target.get("camera_unit") or VISION_COORDINATE_UNIT).lower()
+    coordinate_frame = target.get("coordinate_frame") or target.get("frame_id") or VISION_COORDINATE_FRAME
+    source = "robot_base" if is_robot_base_frame(coordinate_frame) else "camera"
+    preview = {
+        "source": source,
+        "object_id": target.get("id"),
+        "coordinate_frame": coordinate_frame,
+        "coordinate_unit": coordinate_unit,
+        "camera_coordinates": coords if source == "camera" else None,
+        "pixel": target.get("pixel"),
+        "depth_mm": target.get("depth_mm"),
+        "bbox": target.get("bbox"),
+        "camera_unit": coordinate_unit if source == "camera" else None,
+        "robot_base_coordinates": None,
+        "robot_base_unit": "mm",
+        "robot_pose": None,
+        "calibration_path": GRIPPER_TO_CAMERA_PATH,
+    }
+
+    if not coords:
+        return preview
+    if source == "robot_base":
+        preview["robot_base_coordinates"] = coordinates_to_mm(coords, coordinate_unit)
+        return preview
+
+    if not os.path.exists(GRIPPER_TO_CAMERA_PATH):
+        preview["robot_base_error"] = "calibration_file_missing"
+        return preview
+
+    robot_pose_result = get_current_robot_pose_optional()
+    if isinstance(robot_pose_result, tuple):
+        robot_pose, error = robot_pose_result
+    else:
+        robot_pose, error = robot_pose_result, None
+    if not robot_pose:
+        preview["robot_base_error"] = error or "robot_pose_unavailable"
+        return preview
+
+    try:
+        preview["robot_pose"] = robot_pose
+        preview["robot_base_coordinates"] = transform_camera_to_base(
+            coords,
+            robot_pose,
+            GRIPPER_TO_CAMERA_PATH,
+            coordinate_unit,
+        )
+    except Exception as exc:
+        preview["robot_base_error"] = str(exc)
+
+    return preview
+
+
+def make_target_candidate(command, target, preview):
+    return {
+        "topic": "/robot/target_candidate",
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "command_id": command.get("command_id"),
+        "raw_text": command.get("raw_text"),
+        "object_id": target.get("id"),
+        "category": target.get("category"),
+        "name": target.get("name"),
+        "color": target.get("color"),
+        "shape": target.get("shape"),
+        "confidence": target.get("confidence"),
+        "coordinate_frame": preview.get("coordinate_frame"),
+        "coordinate_unit": preview.get("coordinate_unit"),
+        "camera_coordinates": preview.get("camera_coordinates"),
+        "camera_unit": preview.get("camera_unit"),
+        "robot_base_coordinates": preview.get("robot_base_coordinates"),
+        "robot_base_unit": preview.get("robot_base_unit"),
+        "pixel": preview.get("pixel"),
+        "depth_mm": preview.get("depth_mm"),
+        "bbox": preview.get("bbox"),
+    }
+
+
+def publish_target_candidate(candidate):
+    publisher = TARGET_CANDIDATE_PUBLISHER
+    if publisher is None:
+        print("[robot_web] /robot/target_candidate publisher is not ready.")
+        return
+    try:
+        from std_msgs.msg import String
+        msg = String()
+        msg.data = json.dumps(candidate, ensure_ascii=False)
+        publisher.publish(msg)
+        print(f"[robot_web] Published target candidate: {candidate.get('object_id')}")
+    except Exception as exc:
+        print(f"[robot_web] Failed to publish target candidate: {exc}")
+
+
+def remember_vision_snapshot(vision):
+    snapshot = json.loads(json.dumps(vision or {}, ensure_ascii=False))
+    now = time.time()
+    with VISION_HISTORY_LOCK:
+        VISION_HISTORY.append((now, snapshot))
+        cutoff = now - VISION_HISTORY_SECONDS
+        while VISION_HISTORY and (VISION_HISTORY[0][0] < cutoff or len(VISION_HISTORY) > VISION_HISTORY_MAX):
+            VISION_HISTORY.pop(0)
+
+
+def read_recent_vision_snapshots():
+    now = time.time()
+    cutoff = now - VISION_HISTORY_SECONDS
+    with VISION_HISTORY_LOCK:
+        return [
+            json.loads(json.dumps(snapshot, ensure_ascii=False))
+            for ts, snapshot in VISION_HISTORY
+            if ts >= cutoff
+        ]
+
+
+def stable_object_key(obj):
+    bbox = obj.get("bbox") or {}
+    pixel = obj.get("pixel") or {}
+    cx = bbox.get("cx", pixel.get("x"))
+    cy = bbox.get("cy", pixel.get("y"))
+    bucket_x = int(float(cx) // 80) if cx is not None else 0
+    bucket_y = int(float(cy) // 80) if cy is not None else 0
+    return (
+        obj.get("category"),
+        obj.get("color"),
+        obj.get("shape"),
+        obj.get("name") or obj.get("class_name"),
+        bucket_x,
+        bucket_y,
+    )
+
+
+def object_confidence(obj):
+    try:
+        return float(obj.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _median(values):
+    cleaned = []
+    for v in values:
+        if v is None:
+            continue
+        try:
+            cleaned.append(float(v))
+        except (TypeError, ValueError):
+            continue
+    if not cleaned:
+        return None
+    cleaned.sort()
+    n = len(cleaned)
+    mid = n // 2
+    return cleaned[mid] if n % 2 else 0.5 * (cleaned[mid - 1] + cleaned[mid])
+
+
+def _apply_median_position(obj, frames):
+    bbox = obj.get("bbox")
+    if isinstance(bbox, dict):
+        for field in ("cx", "cy"):
+            m = _median([(f.get("bbox") or {}).get(field) for f in frames])
+            if m is not None:
+                bbox[field] = m
+    pixel = obj.get("pixel")
+    if isinstance(pixel, dict):
+        for field in ("x", "y"):
+            m = _median([(f.get("pixel") or {}).get(field) for f in frames])
+            if m is not None:
+                pixel[field] = m
+    m = _median([f.get("depth_mm") for f in frames])
+    if m is not None:
+        obj["depth_mm"] = m
+    coords = obj.get("coordinates")
+    if isinstance(coords, (list, tuple)) and coords:
+        median_coords = list(coords)
+        for i in range(len(coords)):
+            vals = []
+            for f in frames:
+                fc = f.get("coordinates")
+                if isinstance(fc, (list, tuple)) and len(fc) > i:
+                    vals.append(fc[i])
+            m = _median(vals)
+            if m is not None:
+                median_coords[i] = m
+        obj["coordinates"] = median_coords
+
+
+def make_stable_sort_vision(command, vision):
+    snapshots = read_recent_vision_snapshots()
+    if not snapshots:
+        snapshots = [vision]
+
+    total_frames = len(snapshots)
+    raw_targets = command.get("targets") or []
+    target_selectors = [parse_object_selector(t) for t in raw_targets]
+    target_selectors = [s for s in target_selectors if s]
+    merged = {}
+    for snapshot in snapshots:
+        for obj in (snapshot.get("objects") or []):
+            if target_selectors and not any(object_matches_selector(obj, sel) for sel in target_selectors):
+                continue
+            if object_is_excluded(obj, command.get("exclude")):
+                continue
+            key = stable_object_key(obj)
+            current = merged.get(key)
+            if current is None:
+                merged[key] = {
+                    "best": obj,
+                    "best_confidence": object_confidence(obj),
+                    "frames": [obj],
+                }
+                continue
+            current["frames"].append(obj)
+            confidence = object_confidence(obj)
+            if confidence >= current["best_confidence"]:
+                current["best"] = obj
+                current["best_confidence"] = confidence
+
+    if total_frames >= VISION_STABLE_MIN_FRAMES:
+        min_required = max(VISION_STABLE_MIN_FRAMES, int(round(total_frames * VISION_STABLE_RATIO)))
+    else:
+        min_required = 1
+
+    objects = []
+    dropped = 0
+    for item in merged.values():
+        seen = len(item["frames"])
+        if seen < min_required:
+            dropped += 1
+            continue
+        obj = json.loads(json.dumps(item["best"], ensure_ascii=False))
+        _apply_median_position(obj, item["frames"])
+        obj["stable_seen_count"] = seen
+        obj["stable_total_frames"] = total_frames
+        objects.append(obj)
+
+    objects.sort(key=lambda obj: (
+        str(obj.get("category") or ""),
+        str(obj.get("color") or ""),
+        str(obj.get("shape") or ""),
+        str(obj.get("id") or ""),
+    ))
+
+    return {
+        **vision,
+        "objects": objects,
+        "total_count": len(objects),
+        "snapshot": {
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "source": "recent_vision_history",
+            "history_seconds": VISION_HISTORY_SECONDS,
+            "history_frames": total_frames,
+            "object_count": len(objects),
+            "min_required_frames": min_required,
+            "stable_ratio": VISION_STABLE_RATIO,
+            "dropped_unstable": dropped,
+            "frozen": True,
+        },
+    }
+
+
+def apply_keep_selection(stable_vision, command, locked_kept_ids=None):
+    """keep 룰 적용. ID 잠금 우선, 그 다음 신뢰도 desc."""
+    keep_rules = command.get("keep") or []
+    objects = stable_vision.get("objects") or []
+
+    if not keep_rules:
+        return {
+            "kept_objects": [],
+            "sortable_objects": list(objects),
+            "shortages": [],
+            "kept_ids": [],
+        }
+
+    locked = set(locked_kept_ids or [])
+    kept_ids = set()
+    kept_objects = []
+    shortages = []
+
+    for rule in keep_rules:
+        if not isinstance(rule, dict):
+            continue
+        selector_text = rule.get("selector")
+        try:
+            count = int(rule.get("count", 0))
+        except (TypeError, ValueError):
+            count = 0
+        if not selector_text or count <= 0:
+            continue
+        sel = parse_object_selector(selector_text)
+        if not sel:
+            continue
+        matches = [o for o in objects if object_matches_selector(o, sel)]
+        locked_matches = [o for o in matches if o.get("id") in locked]
+        unlocked = [o for o in matches if o.get("id") not in locked]
+        unlocked.sort(key=lambda o: object_confidence(o), reverse=True)
+        ordered = locked_matches + unlocked
+        chosen = ordered[:count]
+        for obj in chosen:
+            kept_ids.add(obj.get("id"))
+            kept_objects.append(obj)
+        if len(matches) < count:
+            shortages.append({
+                "selector": selector_text,
+                "required": count,
+                "matched": len(matches),
+                "deficit": count - len(matches),
+            })
+
+    sortable = [o for o in objects if o.get("id") not in kept_ids]
+    return {
+        "kept_objects": kept_objects,
+        "sortable_objects": sortable,
+        "shortages": shortages,
+        "kept_ids": list(kept_ids),
+    }
+
+
+def summarize_object_categories(objects):
+    summary = {"bolt": 0, "nut": 0, "tool": 0, "total": 0}
+    for obj in objects or []:
+        category = obj.get("category") or "unknown"
+        if category not in summary:
+            summary[category] = 0
+        summary[category] += 1
+        summary["total"] += 1
+    return summary
+
+
+def make_sort_task(command, vision):
+    objects = []
+    for obj in (vision.get("objects") or []):
+        if object_is_excluded(obj, command.get("exclude")):
+            continue
+        preview = make_target_pose_preview(obj)
+        objects.append({
+            **obj,
+            "target_pose_preview": preview,
+            "robot_base_coordinates": preview.get("robot_base_coordinates"),
+            "robot_base_unit": preview.get("robot_base_unit"),
+            "camera_coordinates": preview.get("camera_coordinates"),
+            "camera_unit": preview.get("camera_unit"),
+            "coordinate_frame": preview.get("coordinate_frame"),
+            "coordinate_unit": preview.get("coordinate_unit"),
+            "robot_base_error": preview.get("robot_base_error"),
+        })
+    return {
+        "topic": "/robot/sort_task",
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "snapshot": vision.get("snapshot"),
+        "command": command,
+        "vision": {
+            **vision,
+            "objects": objects,
+            "total_count": len(objects),
+        },
+    }
+
+
+def publish_sort_task(task):
+    publisher = SORT_TASK_PUBLISHER
+    if publisher is None:
+        print("[robot_web] /robot/sort_task publisher is not ready.")
+        return
+    try:
+        from std_msgs.msg import String
+        msg = String()
+        msg.data = json.dumps(task, ensure_ascii=False)
+        publisher.publish(msg)
+        command_id = (task.get("command") or {}).get("command_id")
+        count = len(((task.get("vision") or {}).get("objects") or []))
+        snapshot = task.get("snapshot") or {}
+        frames = snapshot.get("history_frames", "-")
+        seconds = snapshot.get("history_seconds", "-")
+        print(f"[robot_web] Published sort task: {command_id} objects={count} history_frames={frames} history_seconds={seconds}")
+    except Exception as exc:
+        print(f"[robot_web] Failed to publish sort task: {exc}")
+
+
+def is_sort_work_state(state):
+    return state in {
+        "sort_requested",
+        "sorting",
+        "sort_item_ready",
+        "moving",
+        "picking",
+        "placing",
+        "sort_item_done",
+    }
+
+
+def sync_yolo_pause_from_robot(robot):
+    global YOLO_PAUSED_FOR_SORT
+    state = (robot or {}).get("state")
+    should_pause = is_sort_work_state(state)
+    if should_pause != YOLO_PAUSED_FOR_SORT:
+        YOLO_PAUSED_FOR_SORT = should_pause
+        print(f"[robot_web] YOLO {'paused for sort task' if should_pause else 'resumed'}")
+
+
+def clear_pending_sort():
+    global PENDING_SORT
+    with PENDING_SORT_LOCK:
+        PENDING_SORT = None
+
+
+def format_shortage_message(shortages):
+    if not shortages:
+        return ""
+    parts = []
+    for s in shortages:
+        sel = s.get("selector", "?")
+        deficit = s.get("deficit", 0)
+        parts.append(f"{sel} {deficit}개 부족")
+    return " · ".join(parts) + " — 추가 후 자동 시작"
+
+
+def process_pending_sort_if_ready():
+    """vision 업데이트마다 호출. PENDING_SORT가 있으면 재평가하고, 부족 해소 시 task 발행."""
+    global PENDING_SORT
+    with PENDING_SORT_LOCK:
+        pending = PENDING_SORT
+    if not pending:
+        return
+
+    state = read_state()
+    vision = state.get("vision") or {}
+    command = pending["command"]
+    stable_vision = make_stable_sort_vision(command, vision)
+    keep_result = apply_keep_selection(stable_vision, command, locked_kept_ids=pending.get("kept_ids"))
+    snap_meta = stable_vision.setdefault("snapshot", {})
+    snap_meta["kept_ids"] = keep_result["kept_ids"]
+    snap_meta["shortages"] = keep_result["shortages"]
+
+    robot = dict(state.get("robot") or {})
+    robot.update({
+        "topic": "/robot/status",
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "raw_text": command.get("raw_text", robot.get("raw_text", "")),
+    })
+
+    if keep_result["shortages"]:
+        with PENDING_SORT_LOCK:
+            PENDING_SORT = {**pending, "kept_ids": keep_result["kept_ids"]}
+        robot.update({
+            "state": "sort_pending_items",
+            "message": format_shortage_message(keep_result["shortages"]),
+            "target_pose_preview": {
+                "snapshot": stable_vision.get("snapshot"),
+                "object_count": len(keep_result["sortable_objects"]),
+                "kept_count": len(keep_result["kept_objects"]),
+                "shortages": keep_result["shortages"],
+                "remaining_summary": summarize_object_categories(keep_result["sortable_objects"]),
+                "frozen": False,
+            },
+            "task_progress": {"current": 0, "total": len(keep_result["sortable_objects"])},
+        })
+        update_state("robot", robot)
+        return
+
+    with PENDING_SORT_LOCK:
+        PENDING_SORT = None
+
+    sortable_vision = {**stable_vision, "objects": keep_result["sortable_objects"], "total_count": len(keep_result["sortable_objects"])}
+    snapshot_image_path = save_sort_snapshot_image(command.get("command_id"), sortable_vision)
+    if snapshot_image_path:
+        snap_meta["image_path"] = snapshot_image_path
+    task = make_sort_task(command, sortable_vision)
+    sync_yolo_pause_from_robot({"state": "sort_requested"})
+    kept_msg = f", {len(keep_result['kept_objects'])}개 보존" if keep_result["kept_objects"] else ""
+    robot.update({
+        "state": "sort_requested",
+        "message": f"부족 해소. 정리 대상 {len(keep_result['sortable_objects'])}개{kept_msg}",
+        "target_pose_preview": {
+            "snapshot": sortable_vision.get("snapshot"),
+            "object_count": len(keep_result["sortable_objects"]),
+            "kept_count": len(keep_result["kept_objects"]),
+            "shortages": [],
+            "remaining_summary": summarize_object_categories(keep_result["sortable_objects"]),
+            "frozen": True,
+        },
+        "task_progress": {"current": 0, "total": len(keep_result["sortable_objects"])},
+    })
+    update_state("robot", robot)
+    publish_sort_task(task)
+
+
+def refresh_robot_target():
+    global ACTIVE_COMMAND_CONSUMED, PENDING_SORT
+    if not ACTIVE_COMMAND_ID or ACTIVE_COMMAND_CONSUMED:
+        return
+
+    state = read_state()
+    command = state.get("command") or {}
+    if command.get("command_id") != ACTIVE_COMMAND_ID:
+        return
+
+    vision = state.get("vision") or {}
+    target = select_command_target(command, vision)
+    robot = state.get("robot") or {}
+    robot = dict(robot)
+    robot.update({
+        "topic": "/robot/status",
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "raw_text": command.get("raw_text", robot.get("raw_text", "")),
+    })
+
+    if is_sort_command(command) and not is_pick_command(command):
+        stable_vision = make_stable_sort_vision(command, vision)
+        keep_result = apply_keep_selection(stable_vision, command, locked_kept_ids=None)
+        snap_meta = stable_vision.setdefault("snapshot", {})
+        snap_meta["kept_ids"] = keep_result["kept_ids"]
+        snap_meta["shortages"] = keep_result["shortages"]
+
+        if keep_result["shortages"]:
+            with PENDING_SORT_LOCK:
+                PENDING_SORT = {
+                    "command_id": command.get("command_id"),
+                    "command": command,
+                    "kept_ids": keep_result["kept_ids"],
+                }
+            ACTIVE_COMMAND_CONSUMED = True
+            robot.update({
+                "state": "sort_pending_items",
+                "current_target_id": None,
+                "message": format_shortage_message(keep_result["shortages"]),
+                "target": None,
+                "target_pose_preview": {
+                    "snapshot": stable_vision.get("snapshot"),
+                    "object_count": len(keep_result["sortable_objects"]),
+                    "kept_count": len(keep_result["kept_objects"]),
+                    "shortages": keep_result["shortages"],
+                    "remaining_summary": summarize_object_categories(keep_result["sortable_objects"]),
+                    "frozen": False,
+                },
+                "task_progress": {"current": 0, "total": len(keep_result["sortable_objects"])},
+            })
+        else:
+            sortable_vision = {**stable_vision, "objects": keep_result["sortable_objects"], "total_count": len(keep_result["sortable_objects"])}
+            snapshot_image_path = save_sort_snapshot_image(command.get("command_id"), sortable_vision)
+            if snapshot_image_path:
+                snap_meta["image_path"] = snapshot_image_path
+            task = make_sort_task(command, sortable_vision)
+            ACTIVE_COMMAND_CONSUMED = True
+            sync_yolo_pause_from_robot({"state": "sort_requested"})
+            kept_msg = f", {len(keep_result['kept_objects'])}개 보존" if keep_result["kept_objects"] else ""
+            robot.update({
+                "state": "sort_requested",
+                "current_target_id": None,
+                "message": f"최근 화면을 고정했습니다. 정리 대상 {len(keep_result['sortable_objects'])}개{kept_msg}",
+                "target": None,
+                "target_pose_preview": {
+                    "snapshot": sortable_vision.get("snapshot"),
+                    "object_count": len(keep_result["sortable_objects"]),
+                    "kept_count": len(keep_result["kept_objects"]),
+                    "shortages": [],
+                    "remaining_summary": summarize_object_categories(keep_result["sortable_objects"]),
+                    "frozen": True,
+                },
+                "task_progress": {"current": 0, "total": len(keep_result["sortable_objects"])},
+            })
+            publish_sort_task(task)
+    elif target:
+        should_execute_pick = is_pick_command(command)
+        if should_execute_pick:
+            ACTIVE_COMMAND_CONSUMED = True
+        preview = make_target_pose_preview(target)
+        candidate = make_target_candidate(command, target, preview)
+        robot.update({
+            "state": "target_locked" if should_execute_pick else "target_preview",
+            "current_target_id": target.get("id"),
+            "message": target_message(command, target) if should_execute_pick else "어떻게 해드릴까요?",
+            "target": target,
+            "target_pose_preview": preview,
+            "task_progress": {
+                "current": 0,
+                "total": len(vision.get("objects") or []),
+            },
+        })
+        if should_execute_pick:
+            publish_target_candidate(candidate)
+    elif command.get("raw_text") and is_pick_command(command):
+        robot.update({
+            "state": "waiting_target",
+            "current_target_id": None,
+            "message": "명령 조건에 맞는 물체를 찾는 중입니다.",
+        })
+
+    update_state("robot", robot)
+
+
+def update_state(section, payload):
+    with STATE_LOCK:
+        APP_STATE[section] = payload
+    if section == "vision":
+        remember_vision_snapshot(payload)
+
+
+def update_state_and_target(section, payload):
+    global ACTIVE_COMMAND_ID, ACTIVE_COMMAND_CONSUMED
+    update_state(section, payload)
+    if section == "command":
+        ACTIVE_COMMAND_ID = payload.get("command_id") or f"manual_{int(time.time() * 1000)}"
+        if "command_id" not in payload:
+            payload = {**payload, "command_id": ACTIVE_COMMAND_ID}
+            update_state("command", payload)
+        ACTIVE_COMMAND_CONSUMED = False
+    if section == "command" and payload.get("action") == "stop":
+        clear_pending_sort()
+    if section in {"vision", "command"}:
+        refresh_robot_target()
+    if section == "vision":
+        process_pending_sort_if_ready()
+
+
+def read_state():
+    with STATE_LOCK:
+        return json.loads(json.dumps(APP_STATE, ensure_ascii=False))
+
+
+def compute_connection_state():
+    now = time.time()
+    robot_age = (now - LAST_ROBOT_HEARTBEAT) if LAST_ROBOT_HEARTBEAT else None
+    depth_age = (now - LAST_DEPTH_FRAME) if LAST_DEPTH_FRAME else None
+    return {
+        "robot_connected": robot_age is not None and robot_age < ROBOT_HEARTBEAT_TIMEOUT_SEC,
+        "depth_camera_online": depth_age is not None and depth_age < DEPTH_HEARTBEAT_TIMEOUT_SEC,
+        "robot_heartbeat_age_sec": round(robot_age, 2) if robot_age is not None else None,
+        "depth_frame_age_sec": round(depth_age, 2) if depth_age is not None else None,
+        "robot_heartbeat_topic": ROBOT_HEARTBEAT_TOPIC,
+    }
+
+
+def normalize_external_vision_payload(payload):
+    vision = dict(payload or {})
+    frame = vision.get("coordinate_frame") or vision.get("frame_id") or EXTERNAL_VISION_COORDINATE_FRAME
+    unit = str(vision.get("coordinate_unit") or EXTERNAL_VISION_COORDINATE_UNIT).lower()
+    objects = []
+    for index, raw_obj in enumerate(vision.get("objects") or []):
+        obj = dict(raw_obj)
+        parsed = parse_detection_label(obj.get("class_name") or obj.get("label") or obj.get("name") or "")
+        if not obj.get("category") and not parsed.get("ignored"):
+            obj["category"] = parsed.get("category")
+        if obj.get("color") is None and not parsed.get("ignored"):
+            obj["color"] = parsed.get("color")
+        if obj.get("shape") is None and not parsed.get("ignored"):
+            obj["shape"] = parsed.get("shape")
+        if not obj.get("name") and parsed.get("name"):
+            obj["name"] = parsed.get("name")
+        if not obj.get("id"):
+            obj["id"] = make_detection_id(obj.get("color"), obj.get("category"), index + 1, obj.get("shape"), obj.get("name"))
+        obj.setdefault("coordinate_frame", frame)
+        obj.setdefault("coordinate_unit", unit)
+        objects.append(obj)
+
+    vision["objects"] = objects
+    vision["total_count"] = vision.get("total_count", len(objects))
+    vision["coordinate_frame"] = frame
+    vision["coordinate_unit"] = unit
+    if "frame_id" not in vision:
+        vision["frame_id"] = frame
+    return vision
+
+
+def update_frame(kind, frame):
+    with FRAME_LOCK:
+        FRAMES[kind] = frame
+
+
+def read_frame(kind):
+    with FRAME_LOCK:
+        return FRAMES.get(kind)
+
+
+def _draw_objects_on_image(image, vision):
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return
+    objects = (vision or {}).get("objects") or []
+    source_width = (vision or {}).get("image_width") or image.shape[1]
+    source_height = (vision or {}).get("image_height") or image.shape[0]
+    scale_x = image.shape[1] / max(source_width, 1)
+    scale_y = image.shape[0] / max(source_height, 1)
+    for obj in objects:
+        bbox = obj.get("bbox") or {}
+        if not bbox:
+            continue
+        x1 = int((bbox.get("x_min") or bbox.get("x1") or bbox.get("left") or 0) * scale_x)
+        y1 = int((bbox.get("y_min") or bbox.get("y1") or bbox.get("top") or 0) * scale_y)
+        x2 = int((bbox.get("x_max") or bbox.get("x2") or (bbox.get("x", 0) + bbox.get("width", 0))) * scale_x)
+        y2 = int((bbox.get("y_max") or bbox.get("y2") or (bbox.get("y", 0) + bbox.get("height", 0))) * scale_y)
+        label = obj.get("name") or obj.get("category") or "object"
+        conf = obj.get("confidence")
+        if conf is not None:
+            label = f"{label} {float(conf):.2f}"
+        angle_deg = bbox.get("angle_deg")
+        if angle_deg is not None and obj.get("grasp_yaw_offset_deg") is not None:
+            label = f"{label} {float(angle_deg):.0f}deg"
+        seen = obj.get("stable_seen_count")
+        total = obj.get("stable_total_frames")
+        if seen is not None and total:
+            label = f"{label} [{seen}/{total}]"
+        color = YOLO_CLASS_COLORS.get(obj.get("class_name")) or YOLO_CLASS_COLORS.get(obj.get("name"))
+        color = color or DETECTION_COLOR_BGR.get(obj.get("color"), (0, 255, 0))
+        points = bbox.get("points")
+        if isinstance(points, list) and len(points) >= 3:
+            try:
+                pts = np.array(
+                    [[int(float(p["x"]) * scale_x), int(float(p["y"]) * scale_y)] for p in points],
+                    dtype=np.int32,
+                )
+                cv2.polylines(image, [pts], isClosed=True, color=color, thickness=2)
+            except Exception:
+                cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+        else:
+            cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+        cv2.putText(image, label, (x1, max(18, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
+
+
+def save_sort_snapshot_image(command_id, stable_vision=None):
+    frame_bytes = read_frame("color")
+    if not frame_bytes:
+        return None
+    try:
+        import cv2
+        import numpy as np
+        os.makedirs(SORT_SNAPSHOT_DIR, exist_ok=True)
+        ts = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+        cid = str(command_id or "noid").replace("/", "_").replace(" ", "_")
+        path = os.path.join(SORT_SNAPSHOT_DIR, f"sort_{ts}_{cid}.jpg")
+
+        out_bytes = frame_bytes
+        if stable_vision and (stable_vision.get("objects") or []):
+            arr = np.frombuffer(frame_bytes, dtype=np.uint8)
+            image = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if image is not None:
+                _draw_objects_on_image(image, stable_vision)
+                snap = stable_vision.get("snapshot") or {}
+                header = f"sort {len(stable_vision.get('objects') or [])} objs"
+                if snap.get("history_frames") is not None:
+                    header += f" | hist {snap.get('history_frames')}f"
+                if snap.get("dropped_unstable") is not None:
+                    header += f" | dropped {snap.get('dropped_unstable')}"
+                cv2.putText(image, header, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 200, 255), 2)
+                ok, buf = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+                if ok:
+                    out_bytes = buf.tobytes()
+
+        with open(path, "wb") as fh:
+            fh.write(out_bytes)
+        print(f"[robot_web] Saved sort snapshot: {path}")
+        return path
+    except Exception as exc:
+        print(f"[robot_web] Failed to save sort snapshot: {exc}")
+        return None
+
+
+def publish_wake_word_event(confidence=None):
+    current = read_state().get("voice", {})
+    update_state("voice", {
+        "topic": "/voice/wake_word",
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "state": "detected",
+        "event_id": int(current.get("event_id") or 0) + 1,
+        "wake_word": WAKE_WORD_LABEL,
+        "confidence": confidence,
+    })
+
+
+def update_voice_state(state, **extra):
+    current = read_state().get("voice", {})
+    payload = {
+        "topic": current.get("topic", "/voice/wake_word"),
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "state": state,
+        "event_id": int(current.get("event_id") or 0),
+        "wake_word": current.get("wake_word"),
+        "confidence": current.get("confidence"),
+    }
+    payload.update(extra)
+    update_state("voice", payload)
+
+
+def load_stt_tools():
+    if SUNGYU_STT_DIR not in sys.path:
+        sys.path.insert(0, SUNGYU_STT_DIR)
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(STT_ENV_FILE)
+    except Exception as exc:
+        print(f"[robot_web] dotenv load skipped: {exc}")
+    from command_parser import parse_command
+    from openai import OpenAI
+    import numpy as np
+    import sounddevice as sd
+    return parse_command, OpenAI, np, sd
+
+
+def load_openai_client():
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(STT_ENV_FILE)
+    except Exception as exc:
+        print(f"[robot_web] dotenv load skipped: {exc}")
+    from openai import OpenAI
+    return OpenAI()
+
+
+def synthesize_speech(text):
+    if not TTS_ENABLED:
+        raise RuntimeError("TTS disabled by ROBOT_TTS_ENABLED")
+
+    text = str(text or "").strip()
+    if not text:
+        raise ValueError("empty TTS text")
+    if len(text) > TTS_MAX_CHARS:
+        text = text[:TTS_MAX_CHARS].rstrip() + "..."
+
+    client = load_openai_client()
+    tmp = NamedTemporaryFile(suffix=".mp3", delete=False)
+    tmp_path = tmp.name
+    tmp.close()
+    try:
+        with client.audio.speech.with_streaming_response.create(
+            model=TTS_MODEL,
+            voice=TTS_VOICE,
+            input=text,
+            instructions=TTS_INSTRUCTIONS,
+        ) as response:
+            response.stream_to_file(tmp_path)
+        return Path(tmp_path).read_bytes()
+    finally:
+        Path(tmp_path).unlink(missing_ok=True)
+
+
+def record_fixed_seconds(sd, np):
+    sample_count = int(STT_SAMPLE_RATE * STT_RECORD_SECONDS)
+    print(f"[robot_web] Recording command for {STT_RECORD_SECONDS:.1f}s on device={STT_DEVICE}")
+    audio = sd.rec(
+        sample_count,
+        samplerate=STT_SAMPLE_RATE,
+        channels=1,
+        dtype="int16",
+        device=STT_DEVICE,
+    )
+    sd.wait()
+    return np.asarray(audio, dtype=np.int16).reshape(-1)
+
+
+def write_wav_temp(audio):
+    tmp = NamedTemporaryFile(suffix=".wav", delete=False)
+    tmp_path = tmp.name
+    tmp.close()
+    with wave.open(tmp_path, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(STT_SAMPLE_RATE)
+        wav_file.writeframes(audio.tobytes())
+    return tmp_path
+
+
+def transcribe_audio(OpenAI, audio):
+    client = OpenAI()
+    tmp_path = write_wav_temp(audio)
+    try:
+        with open(tmp_path, "rb") as audio_file:
+            response = client.audio.transcriptions.create(
+                model="gpt-4o-transcribe",
+                file=audio_file,
+                language="ko",
+            )
+        return response.text
+    finally:
+        Path(tmp_path).unlink(missing_ok=True)
+
+
+def capture_and_parse_command():
+    if not STT_ENABLED:
+        update_voice_state("heard")
+        return
+    try:
+        parse_command, OpenAI, np, sd = load_stt_tools()
+        update_voice_state("recording")
+        audio = record_fixed_seconds(sd, np)
+        if not len(audio):
+            update_voice_state("error", error="empty_audio")
+            return
+
+        update_voice_state("transcribing")
+        transcript = transcribe_audio(OpenAI, audio)
+        print(f"[robot_web] STT transcript: {transcript}")
+
+        update_voice_state("parsing", transcript=transcript)
+        command = parse_command(transcript)
+        update_state_and_target("command", command)
+        update_voice_state("command_ready", transcript=transcript, command_id=command.get("command_id"))
+        print(f"[robot_web] Command parsed: {json.dumps(command, ensure_ascii=False)}")
+    except Exception as exc:
+        update_voice_state("error", error=str(exc))
+        print(f"[robot_web] STT command pipeline failed: {exc}")
+
+
+def start_wake_word_listener():
+    if not WAKE_WORD_ENABLED:
+        print("[robot_web] Wake word listener disabled by ROBOT_WAKE_WORD_ENABLED.")
+        return
+
+    def listen():
+        try:
+            if WAKE_WORD_DIR not in sys.path:
+                sys.path.insert(0, WAKE_WORD_DIR)
+            from wakeup_word import WakeupWord
+        except Exception as exc:
+            print(f"[robot_web] Wake word import failed: {exc}")
+            return
+
+        if not os.path.exists(WAKE_WORD_MODEL):
+            print(f"[robot_web] Wake word model not found: {WAKE_WORD_MODEL}")
+            return
+
+        try:
+            detector = WakeupWord(
+                model_path=WAKE_WORD_MODEL,
+                threshold=WAKE_WORD_THRESHOLD,
+                device=WAKE_WORD_DEVICE,
+            )
+        except Exception as exc:
+            print(f"[robot_web] Wake word setup failed: {exc}")
+            return
+
+        print(
+            f"[robot_web] Wake word listening: '{WAKE_WORD_LABEL}' "
+            f"device={WAKE_WORD_DEVICE} threshold={WAKE_WORD_THRESHOLD}"
+        )
+        try:
+            while True:
+                detector.wait_for_wakeword()
+                publish_wake_word_event()
+                print(f"[robot_web] Wake word detected: {WAKE_WORD_LABEL}")
+                capture_and_parse_command()
+        except Exception as exc:
+            print(f"[robot_web] Wake word listener stopped: {exc}")
+        finally:
+            detector.stop_stream()
+
+    threading.Thread(target=listen, daemon=True).start()
+
+
+class RobotWebHandler(SimpleHTTPRequestHandler):
+    def send_json(self, payload, status=200):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_audio(self, audio, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", "audio/mpeg")
+        self.send_header("Content-Length", str(len(audio)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(audio)
+
+    def do_GET(self):
+        if self.path == "/api/status":
+            payload = read_state()
+            payload["connection"] = compute_connection_state()
+            self.send_json(payload)
+            return
+        if self.path == "/api/camera/color.mjpg":
+            self.stream_mjpeg("color")
+            return
+        if self.path == "/api/camera/depth.mjpg":
+            self.stream_mjpeg("depth")
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        if self.path == "/api/tts":
+            length = int(self.headers.get("Content-Length", "0"))
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                audio = synthesize_speech(payload.get("text", ""))
+                self.send_audio(audio)
+            except Exception as exc:
+                self.send_json({"ok": False, "error": str(exc)}, status=500)
+            return
+
+        if self.path != "/api/command":
+            self.send_json({"error": "not_found"}, status=404)
+            return
+
+        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            update_state_and_target("command", payload)
+            self.send_json({"ok": True})
+        except json.JSONDecodeError as exc:
+            self.send_json({"ok": False, "error": str(exc)}, status=400)
+
+    def stream_mjpeg(self, kind):
+        self.send_response(200)
+        self.send_header("Age", "0")
+        self.send_header("Cache-Control", "no-cache, private")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        self.end_headers()
+
+        delay = 1.0 / max(STREAM_FPS, 1.0)
+        while True:
+            frame = read_frame(kind)
+            if frame is None:
+                time.sleep(0.1)
+                continue
+
+            try:
+                self.wfile.write(b"--frame\r\n")
+                self.wfile.write(b"Content-Type: image/jpeg\r\n")
+                self.wfile.write(f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii"))
+                self.wfile.write(frame)
+                self.wfile.write(b"\r\n")
+                time.sleep(delay)
+            except (BrokenPipeError, ConnectionResetError):
+                break
+
+
+def start_ros_bridge():
+    try:
+        import rclpy
+        from rclpy.node import Node
+        from sensor_msgs.msg import CameraInfo, Image, JointState
+        from std_msgs.msg import String
+    except ImportError:
+        print("[robot_web] ROS2 Python packages not found. Serving mock /api/status only.")
+        return
+
+    try:
+        import cv2
+        import numpy as np
+        from cv_bridge import CvBridge
+    except ImportError:
+        cv2 = None
+        np = None
+        CvBridge = None
+        print("[robot_web] cv2/cv_bridge not found. ROS JSON bridge is available, camera stream is disabled.")
+
+    try:
+        from ultralytics import YOLO
+    except ImportError:
+        YOLO = None
+
+    class RobotWebBridge(Node):
+        def __init__(self):
+            global TARGET_CANDIDATE_PUBLISHER, SORT_TASK_PUBLISHER
+            super().__init__("robot_web_bridge")
+            self.create_subscription(String, "/vision/detected_objects", self.on_vision, 10)
+            self.create_subscription(String, "/system/command", self.on_command, 10)
+            self.create_subscription(String, "/robot/status", self.on_robot, 10)
+            self.create_subscription(String, "/voice/wake_word", self.on_voice, 10)
+            self.create_subscription(JointState, ROBOT_HEARTBEAT_TOPIC, self.on_robot_heartbeat, 10)
+            TARGET_CANDIDATE_PUBLISHER = self.create_publisher(String, "/robot/target_candidate", 10)
+            SORT_TASK_PUBLISHER = self.create_publisher(String, "/robot/sort_task", 10)
+            self.bridge = CvBridge() if CvBridge else None
+            self.color_frame = None
+            self.depth_frame = None
+            self.intrinsics = None
+            self.yolo_model = None
+            if self.bridge:
+                self.create_subscription(Image, COLOR_IMAGE_TOPIC, self.on_color_image, 10)
+                self.create_subscription(Image, DEPTH_IMAGE_TOPIC, self.on_depth_image, 10)
+                self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.on_camera_info, 10)
+                self.setup_yolo()
+            self.get_logger().info("Subscribed to /vision/detected_objects, /system/command, /robot/status, /voice/wake_word")
+            self.get_logger().info("Publishing /robot/target_candidate and /robot/sort_task")
+            if self.bridge:
+                self.get_logger().info(f"Streaming color image topic: {COLOR_IMAGE_TOPIC}")
+                self.get_logger().info(f"Streaming depth image topic: {DEPTH_IMAGE_TOPIC}")
+                self.get_logger().info(f"Camera info topic: {CAMERA_INFO_TOPIC}")
+
+        def setup_yolo(self):
+            if not YOLO_ENABLED:
+                self.get_logger().info("YOLO detection disabled by ROBOT_YOLO_ENABLED.")
+                return
+            if YOLO is None:
+                self.get_logger().warn("ultralytics is not installed. YOLO bounding boxes are disabled.")
+                return
+            if not os.path.exists(YOLO_MODEL_PATH):
+                self.get_logger().warn(f"YOLO model not found: {YOLO_MODEL_PATH}")
+                return
+            try:
+                self.yolo_model = YOLO(YOLO_MODEL_PATH)
+                if should_set_yolo_classes():
+                    self.yolo_model.set_classes(YOLO_CLASSES)
+                period = 1.0 / max(YOLO_FPS, 0.1)
+                self.create_timer(period, self.run_yolo_detection)
+                self.get_logger().info(f"YOLO model loaded: {YOLO_MODEL_PATH}")
+                if should_set_yolo_classes():
+                    self.get_logger().info(f"YOLO text classes: {YOLO_CLASSES}")
+                self.get_logger().info(f"YOLO label schema: {YOLO_LABEL_SCHEMA}")
+            except Exception as exc:
+                self.yolo_model = None
+                self.get_logger().warn(f"YOLO model load failed: {exc}")
+
+        def parse_json(self, msg, section):
+            try:
+                payload = json.loads(msg.data)
+                if section == "vision":
+                    payload = normalize_external_vision_payload(payload)
+                if section == "robot":
+                    sync_yolo_pause_from_robot(payload)
+                update_state_and_target(section, payload)
+            except json.JSONDecodeError as exc:
+                self.get_logger().warn(f"Invalid JSON on {section}: {exc}")
+
+        def on_vision(self, msg):
+            self.parse_json(msg, "vision")
+
+        def on_command(self, msg):
+            self.parse_json(msg, "command")
+
+        def on_robot(self, msg):
+            self.parse_json(msg, "robot")
+
+        def on_voice(self, msg):
+            try:
+                payload = json.loads(msg.data)
+            except json.JSONDecodeError:
+                payload = {"wake_word": msg.data}
+
+            current = read_state().get("voice", {})
+            update_state("voice", {
+                "topic": payload.get("topic", "/voice/wake_word"),
+                "timestamp": payload.get("timestamp", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
+                "state": payload.get("state", "detected"),
+                "event_id": int(current.get("event_id") or 0) + 1,
+                "wake_word": payload.get("wake_word", "두비야"),
+                "confidence": payload.get("confidence"),
+            })
+
+        def on_camera_info(self, msg):
+            self.intrinsics = {
+                "fx": msg.k[0],
+                "fy": msg.k[4],
+                "ppx": msg.k[2],
+                "ppy": msg.k[5],
+            }
+
+        def on_robot_heartbeat(self, msg):
+            global LAST_ROBOT_HEARTBEAT
+            LAST_ROBOT_HEARTBEAT = time.time()
+
+        def encode_jpeg(self, image):
+            ok, buffer = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+            if not ok:
+                return None
+            return buffer.tobytes()
+
+        def on_color_image(self, msg):
+            if not self.bridge:
+                return
+            try:
+                image = self.bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
+                self.color_frame = image
+                frame = self.encode_jpeg(image)
+                if frame:
+                    update_frame("color", frame)
+            except Exception as exc:
+                self.get_logger().warn(f"Color image conversion failed: {exc}")
+
+        def on_depth_image(self, msg):
+            global LAST_DEPTH_FRAME
+            LAST_DEPTH_FRAME = time.time()
+            if not self.bridge:
+                return
+            try:
+                depth = self.bridge.imgmsg_to_cv2(msg, desired_encoding="passthrough")
+                self.depth_frame = depth
+                colorized = self.colorize_depth(depth)
+                self.draw_detections(colorized)
+                frame = self.encode_jpeg(colorized)
+                if frame:
+                    update_frame("depth", frame)
+            except Exception as exc:
+                self.get_logger().warn(f"Depth image conversion failed: {exc}")
+
+        def colorize_depth(self, depth):
+            depth = np.nan_to_num(depth, nan=0.0, posinf=0.0, neginf=0.0)
+            if depth.dtype != np.uint8:
+                depth = cv2.normalize(depth, None, 0, 255, cv2.NORM_MINMAX)
+                depth = depth.astype(np.uint8)
+            return cv2.applyColorMap(depth, cv2.COLORMAP_TURBO)
+
+        def get_depth_at(self, x, y):
+            if self.depth_frame is None:
+                return None
+            h, w = self.depth_frame.shape[:2]
+            for radius in (2, 5, 10, 20):
+                x1, y1 = max(0, x - radius), max(0, y - radius)
+                x2, y2 = min(w, x + radius + 1), min(h, y + radius + 1)
+                patch = self.depth_frame[y1:y2, x1:x2]
+                valid = patch[patch > 0]
+                if len(valid) >= 5:
+                    return float(np.median(valid))
+            return None
+
+        def pixel_to_3d(self, x, y, z_mm):
+            if self.intrinsics is None:
+                return None
+            x_mm = (x - self.intrinsics["ppx"]) * z_mm / self.intrinsics["fx"]
+            y_mm = (y - self.intrinsics["ppy"]) * z_mm / self.intrinsics["fy"]
+            return x_mm, y_mm, z_mm
+
+        def scalar(self, value):
+            if hasattr(value, "item"):
+                return value.item()
+            return value
+
+        def array_values(self, value):
+            if hasattr(value, "detach"):
+                value = value.detach().cpu().numpy()
+            return value
+
+        def extract_yolo_detections(self, result):
+            detections = []
+            boxes = getattr(result, "boxes", None)
+            if boxes is not None:
+                for box in boxes:
+                    cls_index = int(self.scalar(box.cls[0] if hasattr(box.cls, "__len__") else box.cls))
+                    conf = float(self.scalar(box.conf[0] if hasattr(box.conf, "__len__") else box.conf))
+                    x1, y1, x2, y2 = map(int, self.array_values(box.xyxy[0]))
+                    detections.append({
+                        "class_name": result.names[cls_index],
+                        "x1": x1,
+                        "y1": y1,
+                        "x2": x2,
+                        "y2": y2,
+                        "confidence": conf,
+                        "bbox_mode": "xyxy",
+                    })
+
+            obb = getattr(result, "obb", None)
+            if obb is not None:
+                for box in obb:
+                    cls_index = int(self.scalar(box.cls[0] if hasattr(box.cls, "__len__") else box.cls))
+                    conf = float(self.scalar(box.conf[0] if hasattr(box.conf, "__len__") else box.conf))
+                    points = None
+                    if hasattr(box, "xyxyxyxy"):
+                        points = self.array_values(box.xyxyxyxy[0]).reshape(-1, 2)
+                    angle_deg = None
+                    obb_w = None
+                    obb_h = None
+                    if hasattr(box, "xywhr"):
+                        try:
+                            xywhr = self.array_values(box.xywhr[0])
+                            obb_w = float(xywhr[2])
+                            obb_h = float(xywhr[3])
+                            angle_deg = math.degrees(float(xywhr[4]))
+                        except Exception:
+                            angle_deg = None
+                    if points is not None:
+                        x1, y1 = points.min(axis=0)
+                        x2, y2 = points.max(axis=0)
+                        obb_points = [{"x": round(float(x), 1), "y": round(float(y), 1)} for x, y in points]
+                    else:
+                        x1, y1, x2, y2 = map(float, self.array_values(box.xyxy[0]))
+                        obb_points = None
+                    detections.append({
+                        "class_name": result.names[cls_index],
+                        "x1": int(x1),
+                        "y1": int(y1),
+                        "x2": int(x2),
+                        "y2": int(y2),
+                        "confidence": conf,
+                        "bbox_mode": "obb",
+                        "obb_points": obb_points,
+                        "obb_angle_deg": angle_deg,
+                        "obb_w": obb_w,
+                        "obb_h": obb_h,
+                    })
+            return detections
+
+        def run_yolo_detection(self):
+            if self.yolo_model is None or self.color_frame is None:
+                return
+            if YOLO_PAUSED_FOR_SORT:
+                return
+            try:
+                image = self.color_frame.copy()
+                height, width = image.shape[:2]
+                results = self.yolo_model(image, verbose=False)
+                objects = []
+                detections = []
+                for result in results:
+                    detections.extend(self.extract_yolo_detections(result))
+
+                detections.sort(key=lambda item: (item["class_name"], item["x1"], item["y1"]))
+                class_counts = {}
+                for detection in detections:
+                    cls_name = detection["class_name"]
+                    parsed = parse_detection_label(cls_name)
+                    if parsed.get("ignored"):
+                        continue
+
+                    x1 = detection["x1"]
+                    y1 = detection["y1"]
+                    x2 = detection["x2"]
+                    y2 = detection["y2"]
+                    conf = detection["confidence"]
+                    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+                    z_mm = self.get_depth_at(cx, cy)
+                    if not z_mm:
+                        self.get_logger().warn(f"YOLO {cls_name} at ({cx},{cy}): no depth, dropping")
+                        continue
+                    coords = self.pixel_to_3d(cx, cy, z_mm)
+                    color_name = parsed.get("color")
+                    shape = parsed.get("shape")
+                    category = parsed.get("category")
+                    class_counts[cls_name] = class_counts.get(cls_name, 0) + 1
+                    object_id = make_detection_id(color_name, category, class_counts[cls_name], shape, parsed.get("name"))
+                    coordinates = {
+                        "x": round(coords[0], 1) if coords else cx,
+                        "y": round(coords[1], 1) if coords else cy,
+                        "z": round(coords[2], 1) if coords else (round(z_mm, 1) if z_mm else 0),
+                    }
+                    bbox = {
+                        "x_min": x1,
+                        "y_min": y1,
+                        "x_max": x2,
+                        "y_max": y2,
+                        "width": x2 - x1,
+                        "height": y2 - y1,
+                        "cx": cx,
+                        "cy": cy,
+                        "mode": detection["bbox_mode"],
+                    }
+                    if detection.get("obb_points"):
+                        bbox["points"] = detection["obb_points"]
+                    obb_angle_deg = detection.get("obb_angle_deg")
+                    if obb_angle_deg is not None:
+                        bbox["angle_deg"] = round(float(obb_angle_deg), 2)
+                    if detection.get("obb_w") is not None:
+                        bbox["obb_w"] = round(float(detection["obb_w"]), 1)
+                    if detection.get("obb_h") is not None:
+                        bbox["obb_h"] = round(float(detection["obb_h"]), 1)
+                    grasp_yaw_offset_deg = normalize_grasp_yaw_deg(obb_angle_deg, category, parsed.get("name") or cls_name)
+                    obj_record = {
+                        "id": object_id,
+                        "category": category,
+                        "name": parsed.get("name") or cls_name,
+                        "class_name": cls_name,
+                        "color": color_name,
+                        "shape": shape,
+                        "confidence": round(conf, 4),
+                        "bbox": bbox,
+                        "pixel": {"x": cx, "y": cy},
+                        "depth_mm": z_mm,
+                        "coordinate_frame": VISION_COORDINATE_FRAME,
+                        "coordinate_unit": VISION_COORDINATE_UNIT,
+                        "coordinates": coordinates,
+                    }
+                    if grasp_yaw_offset_deg is not None:
+                        obj_record["grasp_yaw_offset_deg"] = grasp_yaw_offset_deg
+                    objects.append(obj_record)
+
+                update_state_and_target("vision", {
+                    "topic": "/vision/detected_objects",
+                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "frame_id": VISION_COORDINATE_FRAME,
+                    "coordinate_frame": VISION_COORDINATE_FRAME,
+                    "coordinate_unit": VISION_COORDINATE_UNIT,
+                    "image_width": width,
+                    "image_height": height,
+                    "total_count": len(objects),
+                    "objects": objects,
+                })
+            except Exception as exc:
+                self.get_logger().warn(f"YOLO detection failed: {exc}")
+
+        def draw_detections(self, image):
+            if YOLO_PAUSED_FOR_SORT:
+                return
+            vision = read_state().get("vision", {})
+            source_width = vision.get("image_width") or image.shape[1]
+            source_height = vision.get("image_height") or image.shape[0]
+            scale_x = image.shape[1] / max(source_width, 1)
+            scale_y = image.shape[0] / max(source_height, 1)
+            for obj in vision.get("objects", []):
+                bbox = obj.get("bbox") or {}
+                if not bbox:
+                    continue
+                x1 = int((bbox.get("x_min") or bbox.get("x1") or bbox.get("left") or 0) * scale_x)
+                y1 = int((bbox.get("y_min") or bbox.get("y1") or bbox.get("top") or 0) * scale_y)
+                x2 = int((bbox.get("x_max") or bbox.get("x2") or (bbox.get("x", 0) + bbox.get("width", 0))) * scale_x)
+                y2 = int((bbox.get("y_max") or bbox.get("y2") or (bbox.get("y", 0) + bbox.get("height", 0))) * scale_y)
+                label = obj.get("name") or obj.get("category") or "object"
+                conf = obj.get("confidence")
+                if conf is not None:
+                    label = f"{label} {float(conf):.2f}"
+                color = YOLO_CLASS_COLORS.get(obj.get("class_name")) or YOLO_CLASS_COLORS.get(obj.get("name"))
+                color = color or DETECTION_COLOR_BGR.get(obj.get("color"), (0, 255, 0))
+                cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+                cv2.putText(image, label, (x1, max(18, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
+
+    def spin():
+        rclpy.init()
+        node = RobotWebBridge()
+        try:
+            rclpy.spin(node)
+        finally:
+            node.destroy_node()
+            rclpy.shutdown()
+
+    threading.Thread(target=spin, daemon=True).start()
+
+
+def main():
+    os.chdir(os.path.dirname(os.path.abspath(__file__)))
+    start_ros_bridge()
+    start_wake_word_listener()
+    server = ThreadingHTTPServer((HOST, PORT), RobotWebHandler)
+    print(f"[robot_web] Serving on http://127.0.0.1:{PORT}")
+    print("[robot_web] API: GET /api/status")
+    print("[robot_web] Camera: GET /api/camera/color.mjpg")
+    print("[robot_web] Camera: GET /api/camera/depth.mjpg")
+    print(f"[robot_web] YOLO: {'enabled' if YOLO_ENABLED else 'disabled'} ({YOLO_MODEL_PATH})")
+    print(f"[robot_web] YOLO label schema: {YOLO_LABEL_SCHEMA}, set_classes={YOLO_SET_CLASSES}")
+    print(f"[robot_web] Vision coordinates: frame={VISION_COORDINATE_FRAME} unit={VISION_COORDINATE_UNIT}")
+    print(f"[robot_web] External vision default: frame={EXTERNAL_VISION_COORDINATE_FRAME} unit={EXTERNAL_VISION_COORDINATE_UNIT}")
+    print(f"[robot_web] Wake word: {'enabled' if WAKE_WORD_ENABLED else 'disabled'} ({WAKE_WORD_MODEL})")
+    print(f"[robot_web] STT: {'enabled' if STT_ENABLED else 'disabled'} record={STT_RECORD_SECONDS:.1f}s device={STT_DEVICE}")
+    print(f"[robot_web] Health check: robot heartbeat topic={ROBOT_HEARTBEAT_TOPIC} timeout={ROBOT_HEARTBEAT_TIMEOUT_SEC:.1f}s, depth timeout={DEPTH_HEARTBEAT_TIMEOUT_SEC:.1f}s")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

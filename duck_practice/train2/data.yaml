@@ -1,0 +1,16 @@
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+kpt_shape: [4, 3]
+flip_idx: [0, 1, 2, 3]
+
+nc: 5
+names: ['Box-end', 'Driver', 'Hammer', 'Monkey', 'Pliers']
+
+roboflow:
+  workspace: -m3llf
+  project: doobe-keypoint
+  version: 9
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/-m3llf/doobe-keypoint/dataset/9
