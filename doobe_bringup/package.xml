@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>doobe_bringup</name>
+  <version>0.1.0</version>
+  <description>DooB-E 6-node bringup launch files + integration smoke tests. Boots wake_word_node + stt_node + vision_node + target_selector_node + web_bridge_node together with the Phase 1.6 robot_action_node / robot_sort_node scripts.</description>
+  <maintainer email="sunq0726@gmail.com">성선규</maintainer>
+  <license>TODO</license>
+
+  <exec_depend>wake_word_node</exec_depend>
+  <exec_depend>stt_node</exec_depend>
+  <exec_depend>vision_node</exec_depend>
+  <exec_depend>target_selector_node</exec_depend>
+  <exec_depend>web_bridge_node</exec_depend>
+  <exec_depend>common</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

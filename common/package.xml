@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>common</name>
+  <version>0.1.0</version>
+  <description>DooB-E common utilities and base classes for ROS2 nodes (DoobENode base, StatusEmitter, interface dataclasses, object selector, coordinate transforms)</description>
+  <maintainer email="sunq0726@gmail.com">sungyu</maintainer>
+  <license>TODO</license>
+
+  <depend>rclpy</depend>
+  <depend>std_msgs</depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

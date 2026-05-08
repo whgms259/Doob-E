@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+import json
+import os
+import time
+from pathlib import Path
+
+import rclpy
+from std_msgs.msg import String
+
+from common.coord_transform import coordinates_to_mm, transform_camera_to_base
+from common.doobe_node import DoobENode
+from common.object_selector import (
+    object_is_excluded,
+    object_matches_selector,
+    parse_exclude_entry,
+)
+
+
+ROBOT_ID = os.environ.get("ROBOT_ID", "dsr01")
+ROBOT_MODEL = os.environ.get("ROBOT_MODEL", "m0609")
+DRY_RUN = os.environ.get("ROBOT_SORT_DRY_RUN", "1").lower() not in {"0", "false", "no", "off"}
+EXECUTE_SORT = os.environ.get("ROBOT_EXECUTE_SORT", "0").lower() in {"1", "true", "yes", "on"}
+VELOCITY = float(os.environ.get("ROBOT_SORT_VEL", "30.0"))
+ACCEL = float(os.environ.get("ROBOT_SORT_ACC", "30.0"))
+PICK_VELOCITY = float(os.environ.get("ROBOT_SORT_PICK_VEL", "12.0"))
+PICK_ACCEL = float(os.environ.get("ROBOT_SORT_PICK_ACC", "12.0"))
+PICK_DESCEND_MM = float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM", "-20.0"))
+PICK_DESCEND_MM_BY_CATEGORY = {
+    "nut": float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM_NUT", str(PICK_DESCEND_MM))),
+    "bolt": float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM_BOLT", str(PICK_DESCEND_MM))),
+    "tool": float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM_TOOL", str(PICK_DESCEND_MM))),
+}
+PICK_LIFT_MM = float(os.environ.get("ROBOT_SORT_PICK_LIFT_MM", "20.0"))
+DROP_APPROACH_MM = float(os.environ.get("ROBOT_SORT_DROP_APPROACH_MM", "30.0"))
+ORIGIN_POS = [
+    float(value)
+    for value in os.environ.get("ROBOT_SORT_ORIGIN_POS", "459.99,-30.0,445.90,87.55,179.97,85.15").split(",")
+]
+BIN_POSITIONS_JSON = os.environ.get("ROBOT_BIN_POSITIONS_JSON", "")
+FIREBASE_KEY_PATH = os.environ.get(
+    "ROBOT_FIREBASE_KEY",
+    os.path.join(os.path.dirname(__file__), "serviceAccountKey.json"),
+)
+FIREBASE_DB_URL = os.environ.get(
+    "ROBOT_FIREBASE_DB_URL",
+    "https://bingsu-robot-8ee64-default-rtdb.asia-southeast1.firebasedatabase.app",
+)
+# Default: workspace-internal calibration (src/calibration/T_gripper2camera.npy).
+# Override with ROBOT_GRIPPER_TO_CAMERA env when using a different calibration.
+_DEFAULT_CALIB_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "calibration", "T_gripper2camera.npy")
+)
+GRIPPER_TO_CAMERA_PATH = os.environ.get("ROBOT_GRIPPER_TO_CAMERA", _DEFAULT_CALIB_PATH)
+
+
+COLOR_CODE = {"red": "R", "blue": "B", "green": "G"}
+SHAPE_CODE = {"square": "R", "hexagon": "H", "cross": "C"}
+TOOL_CODE = {
+    "hammer": "H",
+    "box_end": "B",
+    "box-end": "B",
+    "box_end_wrench": "B",
+    "wrench": "B",
+    "monkey": "M",
+    "monkey_wrench": "M",
+    "plier": "P",
+    "pliers": "P",
+    "driver": "D",
+    "screwdriver": "D",
+}
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def build_item_label(obj):
+    category = obj.get("category")
+    color = obj.get("color")
+    shape = obj.get("shape")
+    color_code = COLOR_CODE.get(color)
+    if category == "bolt" and color_code:
+        return f"{color_code}_Z_B"
+    if category == "nut" and color_code:
+        shape_code = SHAPE_CODE.get(shape)
+        if shape_code:
+            return f"{color_code}_{shape_code}_N"
+    if category == "tool":
+        return TOOL_CODE.get(str(obj.get("name") or "").lower())
+    return None
+
+
+def load_bin_positions_from_json(path):
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    if isinstance(payload, dict) and "bin_positions" in payload:
+        payload = payload["bin_positions"]
+    if isinstance(payload, list):
+        return {
+            str(item["item"]): [item["x"], item["y"], item["z"], item["a"], item["b"], item["c"]]
+            for item in payload
+            if item and item.get("item")
+        }
+    if isinstance(payload, dict):
+        return {
+            str(key): value
+            for key, value in payload.items()
+            if isinstance(value, list) and len(value) >= 6
+        }
+    raise ValueError(f"unsupported bin json format: {path}")
+
+
+def load_bin_positions_from_firebase():
+    import firebase_admin
+    from firebase_admin import credentials, db
+
+    if not Path(FIREBASE_KEY_PATH).exists():
+        raise FileNotFoundError(FIREBASE_KEY_PATH)
+    if not firebase_admin._apps:
+        firebase_admin.initialize_app(credentials.Certificate(FIREBASE_KEY_PATH), {"databaseURL": FIREBASE_DB_URL})
+
+    process = db.reference("factory_operations/prosess1").get()
+    if isinstance(process, list):
+        steps = [value for value in process if value is not None]
+    elif isinstance(process, dict):
+        steps = [value for key, value in sorted(process.items(), key=lambda item: int(item[0])) if value is not None]
+    else:
+        return {}
+
+    return {
+        step["item"]: [step["x"], step["y"], step["z"], step["a"], step["b"], step["c"]]
+        for step in steps
+        if step.get("item")
+    }
+
+
+def load_bin_positions():
+    if BIN_POSITIONS_JSON:
+        return load_bin_positions_from_json(BIN_POSITIONS_JSON), f"json:{BIN_POSITIONS_JSON}"
+    return load_bin_positions_from_firebase(), f"firebase:{FIREBASE_DB_URL}"
+
+
+def load_dsr_api(node):
+    try:
+        import DR_init
+        DR_init.__dsr__id = ROBOT_ID
+        DR_init.__dsr__model = ROBOT_MODEL
+        DR_init.__dsr__node = node
+        from DSR_ROBOT2 import DR_MV_MOD_REL, get_current_posx, movel, mwait
+        from DR_common2 import posx
+        return {
+            "DR_MV_MOD_REL": DR_MV_MOD_REL,
+            "get_current_posx": get_current_posx,
+            "movel": movel,
+            "mwait": mwait,
+            "posx": posx,
+        }, None
+    except Exception as exc:
+        return None, str(exc)
+
+
+def load_gripper():
+    try:
+        from robot_control.onrobot import RG
+        name = os.environ.get("ROBOT_GRIPPER_NAME", "rg2")
+        ip = os.environ.get("ROBOT_TOOLCHARGER_IP", "192.168.1.1")
+        port = os.environ.get("ROBOT_TOOLCHARGER_PORT", "502")
+        return RG(name, ip, port), None
+    except Exception as exc:
+        return None, str(exc)
+
+
+class RobotSortNode(DoobENode):
+    def __init__(self):
+        super().__init__("robot_sort_node", namespace=ROBOT_ID)
+        self.status_pub = self.create_publisher(String, "/robot/status", 10)
+        self.create_subscription(String, "/robot/sort_task", self.on_sort_task, 10)
+        self.pending_tasks = []
+        self.dsr_api, self.dsr_error = load_dsr_api(self)
+        self.gripper, self.gripper_error = load_gripper()
+        try:
+            self.bin_positions, source = load_bin_positions()
+            self.bin_error = None
+            self.get_logger().info(f"Loaded bin positions from {source}: {list(self.bin_positions.keys())}")
+        except Exception as exc:
+            self.bin_positions = {}
+            self.bin_error = str(exc)
+            self.get_logger().warn(f"Bin positions unavailable: {self.bin_error}")
+
+        self.get_logger().info(
+            f"Listening on /robot/sort_task. DRY_RUN={DRY_RUN} EXECUTE_SORT={EXECUTE_SORT} "
+            f"travel_vel={VELOCITY:.1f} travel_acc={ACCEL:.1f} pick_vel={PICK_VELOCITY:.1f} pick_acc={PICK_ACCEL:.1f}"
+        )
+        if self.dsr_error:
+            self.get_logger().warn(f"DSR API unavailable: {self.dsr_error}")
+        if self.gripper_error:
+            self.get_logger().warn(f"Gripper unavailable: {self.gripper_error}")
+        self.get_logger().info(f"Calibration: {GRIPPER_TO_CAMERA_PATH}")
+
+    def publish_status(self, **payload):
+        message = {
+            "topic": "/robot/status",
+            "timestamp": now_iso(),
+            **payload,
+        }
+        msg = String()
+        msg.data = json.dumps(message, ensure_ascii=False)
+        self.status_pub.publish(msg)
+
+    def on_sort_task(self, msg):
+        try:
+            task = json.loads(msg.data)
+            command = task.get("command") or {}
+            self.pending_tasks.append(task)
+            self.get_logger().info(f"Received sort task: {command.get('command_id')} queue={len(self.pending_tasks)}")
+        except Exception as exc:
+            self.get_logger().error(f"Invalid sort task: {exc}")
+
+    def filter_objects(self, vision, command):
+        raw_targets = command.get("targets") or ["nut", "bolt", "tool"]
+        targets = [parse_exclude_entry(t) for t in raw_targets]
+        targets = [t for t in targets if t]
+        exclude = command.get("exclude") or []
+        all_objects = vision.get("objects") or []
+        filtered = [
+            obj for obj in all_objects
+            if any(object_matches_selector(obj, sel) for sel in targets)
+            and not object_is_excluded(obj, exclude)
+        ]
+        self.get_logger().info(
+            f"[filter_objects] raw_targets={raw_targets} "
+            f"selectors={targets} "
+            f"vision_count={len(all_objects)} "
+            f"vision_summary={[(o.get('id'), o.get('category'), o.get('name')) for o in all_objects]} "
+            f"filtered_count={len(filtered)}"
+        )
+        return filtered
+
+    def get_current_pose(self):
+        if not self.dsr_api:
+            raise RuntimeError(self.dsr_error or "DSR API unavailable")
+        return list(self.dsr_api["get_current_posx"]()[0])
+
+    def get_robot_base_coordinates(self, obj):
+        base_coords = obj.get("robot_base_coordinates")
+        base_unit = obj.get("robot_base_unit") or "mm"
+        if not base_coords:
+            preview = obj.get("target_pose_preview") or {}
+            base_coords = preview.get("robot_base_coordinates")
+            base_unit = preview.get("robot_base_unit") or base_unit
+        if base_coords:
+            return coordinates_to_mm(base_coords, base_unit), "robot_base_coordinates"
+
+        camera_coords = obj.get("camera_coordinates") or obj.get("coordinates")
+        camera_unit = obj.get("camera_unit") or obj.get("coordinate_unit") or "mm"
+        if not camera_coords:
+            raise ValueError("missing camera_coordinates")
+        if not Path(GRIPPER_TO_CAMERA_PATH).exists():
+            raise FileNotFoundError(GRIPPER_TO_CAMERA_PATH)
+        robot_pose = self.get_current_pose()
+        return transform_camera_to_base(camera_coords, robot_pose, GRIPPER_TO_CAMERA_PATH, camera_unit), "camera_to_base"
+
+    def resolve_plan(self, task):
+        command = task.get("command") or {}
+        vision = task.get("vision") or {}
+        objects = self.filter_objects(vision, command)
+        self.get_logger().info(f"[resolve_plan] command={command.get('command_id')} targets={command.get('targets')} -> {len(objects)} objs to process")
+        plan = []
+        errors = []
+        for obj in objects:
+            self.get_logger().info(f"[resolve] {obj.get('id')} cat={obj.get('category')} name={obj.get('name')} color={obj.get('color')} shape={obj.get('shape')}")
+            item_label = build_item_label(obj)
+            self.get_logger().info(f"[resolve] {obj.get('id')} item_label={item_label}")
+            drop_pose = self.bin_positions.get(item_label) if item_label else None
+            self.get_logger().info(f"[resolve] {obj.get('id')} drop_pose={'present' if drop_pose else 'MISSING'}")
+            if not item_label:
+                errors.append((obj, "label_mapping_failed"))
+                continue
+            if not drop_pose:
+                errors.append((obj, f"bin_not_found:{item_label}"))
+                continue
+            try:
+                coords_mm, coordinate_source = self.get_robot_base_coordinates(obj)
+                self.get_logger().info(f"[resolve] {obj.get('id')} base_coords={coords_mm} via {coordinate_source}")
+            except Exception as exc:
+                self.get_logger().info(f"[resolve] {obj.get('id')} base_transform FAILED: {exc}")
+                errors.append((obj, f"base_transform_failed:{exc}"))
+                continue
+            yaw_offset = obj.get("grasp_yaw_offset_deg")
+            try:
+                yaw_offset_val = float(yaw_offset) if yaw_offset is not None else 0.0
+            except (TypeError, ValueError):
+                yaw_offset_val = 0.0
+            pick_rz = ORIGIN_POS[5] + yaw_offset_val
+            pick_pose = [
+                coords_mm["x"],
+                coords_mm["y"],
+                coords_mm["z"],
+                ORIGIN_POS[3],
+                ORIGIN_POS[4],
+                pick_rz,
+            ]
+            if yaw_offset_val:
+                self.get_logger().info(
+                    f"OBB yaw applied: {obj.get('id')} offset={yaw_offset_val:+.1f}° "
+                    f"rz={ORIGIN_POS[5]:.2f}→{pick_rz:.2f}"
+                )
+            plan.append({
+                "object": obj,
+                "item_label": item_label,
+                "coordinate_source": coordinate_source,
+                "pick_pose": pick_pose,
+                "drop_pose": [float(value) for value in drop_pose[:6]],
+                "grasp_yaw_offset_deg": yaw_offset_val,
+            })
+        return plan, errors
+
+    def move_linear(self, pose, relative=False, vel=None, acc=None):
+        if not self.dsr_api:
+            raise RuntimeError(self.dsr_error or "DSR API unavailable")
+        posx = self.dsr_api["posx"]
+        move_vel = VELOCITY if vel is None else vel
+        move_acc = ACCEL if acc is None else acc
+        if relative:
+            self.dsr_api["movel"](posx(pose), vel=move_vel, acc=move_acc, mod=self.dsr_api["DR_MV_MOD_REL"])
+        else:
+            self.dsr_api["movel"](posx(pose), vel=move_vel, acc=move_acc)
+        self.dsr_api["mwait"]()
+
+    def close_gripper(self):
+        if not self.gripper:
+            raise RuntimeError(self.gripper_error or "gripper unavailable")
+        self.gripper.close_gripper()
+        time.sleep(0.8)
+
+    def open_gripper(self):
+        if not self.gripper:
+            raise RuntimeError(self.gripper_error or "gripper unavailable")
+        self.gripper.open_gripper()
+        time.sleep(0.8)
+
+    def execute_plan_item(self, item, index, total, raw_text):
+        obj = item["object"]
+        object_id = obj.get("id")
+        item_label = item["item_label"]
+        pick_pose = item["pick_pose"]
+        drop_pose = item["drop_pose"]
+        drop_high = drop_pose[:2] + [drop_pose[2] + DROP_APPROACH_MM] + drop_pose[3:]
+        completed = index - 1
+        category = obj.get("category")
+        descend_mm = PICK_DESCEND_MM_BY_CATEGORY.get(category, PICK_DESCEND_MM)
+
+        preview = {
+            "item_label": item_label,
+            "coordinate_source": item.get("coordinate_source"),
+            "pick_pose": pick_pose,
+            "drop_pose": drop_pose,
+            "drop_approach_pose": drop_high,
+            "pick_descend_mm": descend_mm,
+            "pick_lift_mm": PICK_LIFT_MM,
+            "travel_vel": VELOCITY,
+            "travel_acc": ACCEL,
+            "pick_vel": PICK_VELOCITY,
+            "pick_acc": PICK_ACCEL,
+            "dry_run": DRY_RUN,
+            "execute_sort": EXECUTE_SORT,
+        }
+        self.publish_status(
+            state="sort_item_ready",
+            current_target_id=object_id,
+            message=f"{item_label} 정리 pose 준비 완료",
+            raw_text=raw_text,
+            target=obj,
+            target_pose_preview=preview,
+            task_progress={"current": completed, "total": total},
+        )
+        self.get_logger().info(f"Plan {index}/{total}: {object_id} {item_label} (category={category} descend={descend_mm}mm)")
+        self.get_logger().info(f"Pick pose: {pick_pose}")
+        self.get_logger().info(f"Drop pose: {drop_pose}")
+
+        if DRY_RUN or not EXECUTE_SORT:
+            self.get_logger().info("Sort dry-run: robot movement skipped.")
+            return
+
+        self.publish_status(state="moving", current_target_id=object_id, message=f"{item_label} 픽업 위치로 이동", raw_text=raw_text, target=obj, target_pose_preview=preview, task_progress={"current": completed, "total": total})
+        self.move_linear(pick_pose)
+        self.publish_status(state="picking", current_target_id=object_id, message=f"{item_label} 집는 중", raw_text=raw_text, target=obj, target_pose_preview=preview, task_progress={"current": completed, "total": total})
+        self.move_linear([0, 0, descend_mm, 0, 0, 0], relative=True, vel=PICK_VELOCITY, acc=PICK_ACCEL)
+        self.close_gripper()
+        self.move_linear([0, 0, PICK_LIFT_MM, 0, 0, 0], relative=True, vel=PICK_VELOCITY, acc=PICK_ACCEL)
+        self.publish_status(state="moving", current_target_id=object_id, message=f"{item_label} 드롭 위치로 이동", raw_text=raw_text, target=obj, target_pose_preview=preview, task_progress={"current": completed, "total": total})
+        self.move_linear(drop_high)
+        self.move_linear(drop_pose)
+        self.publish_status(state="placing", current_target_id=object_id, message=f"{item_label} 슬롯에 놓는 중", raw_text=raw_text, target=obj, target_pose_preview=preview, task_progress={"current": completed, "total": total})
+        self.open_gripper()
+        self.publish_status(state="sort_item_done", current_target_id=object_id, message=f"{item_label} 정리 완료", raw_text=raw_text, target=obj, target_pose_preview=preview, task_progress={"current": index, "total": total})
+
+    def process_next_task(self):
+        if not self.pending_tasks:
+            return
+        task = self.pending_tasks.pop(0)
+        command = task.get("command") or {}
+        raw_text = command.get("raw_text", "")
+        command_id = command.get("command_id")
+        try:
+            if command.get("action") == "stop":
+                self.publish_status(state="idle", current_target_id=None, message="정지 명령을 받았습니다.", raw_text=raw_text, task_progress={"current": 0, "total": 0})
+                return
+            if self.bin_error:
+                raise RuntimeError(f"bin positions unavailable: {self.bin_error}")
+
+            plan, errors = self.resolve_plan(task)
+            for obj, reason in errors:
+                self.get_logger().warn(f"Skipping {obj.get('id')}: {reason}")
+            total = len(plan)
+            self.publish_status(
+                state="sorting",
+                current_target_id=None,
+                message=f"정리 작업 시작: 대상 {total}개",
+                raw_text=raw_text,
+                task_progress={"current": 0, "total": total},
+            )
+            if not plan:
+                self.publish_status(state="idle", current_target_id=None, message="정리할 대상이 없습니다.", raw_text=raw_text, task_progress={"current": 0, "total": 0})
+                return
+
+            if not DRY_RUN and EXECUTE_SORT:
+                self.move_linear(ORIGIN_POS)
+                self.open_gripper()
+
+            for index, item in enumerate(plan, start=1):
+                self.execute_plan_item(item, index, total, raw_text)
+
+            if not DRY_RUN and EXECUTE_SORT:
+                self.publish_status(state="moving", current_target_id=None, message="원점으로 복귀", raw_text=raw_text, task_progress={"current": total, "total": total})
+                self.move_linear(ORIGIN_POS)
+            self.publish_status(state="idle", current_target_id=None, message="정리 작업 완료", raw_text=raw_text, task_progress={"current": total, "total": total})
+            self.get_logger().info(f"Sort task complete: {command_id}")
+        except Exception as exc:
+            self.get_logger().error(f"Sort task failed: {exc}")
+            self.publish_status(
+                state="error",
+                current_target_id=None,
+                message=f"정리 작업 실패: {exc}",
+                raw_text=raw_text,
+                task_progress={"current": 0, "total": 0},
+            )
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = RobotSortNode()
+    try:
+        while rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.1)
+            node.process_next_task()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()
