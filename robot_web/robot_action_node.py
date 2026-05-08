@@ -86,7 +86,14 @@ def load_dsr_api(node):
 
 class RobotActionNode(DoobENode):
     def __init__(self):
-        super().__init__("robot_action_node", namespace=ROBOT_ID)
+        # SIM_MODE: namespace 안에서도 글로벌 /tf, /tf_static을 listen하도록 remap.
+        # 그래야 get_gripper_to_camera()의 TF lookup이 Gazebo가 발행하는
+        # 전역 토픽과 매칭됨. cli_args=None이면 기존 동작 그대로.
+        sim_cli_args = (
+            ["--ros-args", "-r", "tf:=/tf", "-r", "tf_static:=/tf_static"]
+            if SIM_MODE else None
+        )
+        super().__init__("robot_action_node", namespace=ROBOT_ID, cli_args=sim_cli_args)
         if SIM_MODE:
             self._tf_buffer = tf2_ros.Buffer()
             self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
