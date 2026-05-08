@@ -94,6 +94,17 @@ def now_iso():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def summarize_plan_items(items):
+    summary = {"bolt": 0, "nut": 0, "tool": 0, "total": 0}
+    for item in items or []:
+        category = (item.get("object") or {}).get("category") or "unknown"
+        if category not in summary:
+            summary[category] = 0
+        summary[category] += 1
+        summary["total"] += 1
+    return summary
+
+
 def build_item_label(obj):
     category = obj.get("category")
     color = obj.get("color")
@@ -516,7 +527,7 @@ class RobotSortNode(DoobENode):
         self.gripper.open_gripper()
         time.sleep(0.8)
 
-    def execute_plan_item(self, item, index, total, raw_text):
+    def execute_plan_item(self, item, index, total, raw_text, plan):
         obj = item["object"]
         object_id = obj.get("id")
         item_label = item["item_label"]
@@ -526,6 +537,14 @@ class RobotSortNode(DoobENode):
         completed = index - 1
         category = obj.get("category")
         descend_mm = PICK_DESCEND_MM_BY_CATEGORY.get(category, PICK_DESCEND_MM)
+
+        # remaining_summary: live remaining counts for the UI. While item N is
+        # in-flight (ready/moving/picking/placing) we count it as still-pending;
+        # after sort_item_done it drops out. Without this the UI relied on the
+        # transient sort_item_done state which gets coalesced when the next
+        # item's "moving" arrives immediately — counts never decrement.
+        remaining_during = summarize_plan_items(plan[index - 1:])
+        remaining_after = summarize_plan_items(plan[index:])
 
         preview = {
             "item_label": item_label,
@@ -541,7 +560,9 @@ class RobotSortNode(DoobENode):
             "pick_acc": PICK_ACCEL,
             "dry_run": DRY_RUN,
             "execute_sort": EXECUTE_SORT,
+            "remaining_summary": remaining_during,
         }
+        preview_done = {**preview, "remaining_summary": remaining_after}
         self.publish_status(
             state="sort_item_ready",
             current_target_id=object_id,
@@ -570,7 +591,7 @@ class RobotSortNode(DoobENode):
         self.move_linear(drop_pose)
         self.publish_status(state="placing", current_target_id=object_id, message=f"{item_label} 슬롯에 놓는 중", raw_text=raw_text, target=obj, target_pose_preview=preview, task_progress={"current": completed, "total": total})
         self.open_gripper()
-        self.publish_status(state="sort_item_done", current_target_id=object_id, message=f"{item_label} 정리 완료", raw_text=raw_text, target=obj, target_pose_preview=preview, task_progress={"current": index, "total": total})
+        self.publish_status(state="sort_item_done", current_target_id=object_id, message=f"{item_label} 정리 완료", raw_text=raw_text, target=obj, target_pose_preview=preview_done, task_progress={"current": index, "total": total})
 
     def process_next_task(self):
         if not self.pending_tasks:
@@ -604,11 +625,13 @@ class RobotSortNode(DoobENode):
             for obj, reason in errors:
                 self.get_logger().warn(f"Skipping {obj.get('id')}: {reason}")
             total = len(plan)
+            initial_summary = summarize_plan_items(plan)
             self.publish_status(
                 state="sorting",
                 current_target_id=None,
                 message=f"정리 작업 시작: 대상 {total}개",
                 raw_text=raw_text,
+                target_pose_preview={"remaining_summary": initial_summary},
                 task_progress={"current": 0, "total": total},
             )
             if not plan:
@@ -624,7 +647,7 @@ class RobotSortNode(DoobENode):
                     self._abort_cleanup(raw_text=raw_text)
                     return
                 try:
-                    self.execute_plan_item(item, index, total, raw_text)
+                    self.execute_plan_item(item, index, total, raw_text, plan)
                 except Exception as item_exc:
                     is_cancel = self._abort_requested
                     if SIM_MODE and not is_cancel:
@@ -639,10 +662,11 @@ class RobotSortNode(DoobENode):
                         return
                     raise
 
+            zero_summary = {"bolt": 0, "nut": 0, "tool": 0, "total": 0}
             if not DRY_RUN and EXECUTE_SORT:
-                self.publish_status(state="moving", current_target_id=None, message="원점으로 복귀", raw_text=raw_text, task_progress={"current": total, "total": total})
+                self.publish_status(state="moving", current_target_id=None, message="원점으로 복귀", raw_text=raw_text, target_pose_preview={"remaining_summary": zero_summary}, task_progress={"current": total, "total": total})
                 self.move_linear(ORIGIN_POS)
-            self.publish_status(state="idle", current_target_id=None, message="정리 작업 완료", raw_text=raw_text, task_progress={"current": total, "total": total})
+            self.publish_status(state="idle", current_target_id=None, message="정리 작업 완료", raw_text=raw_text, target_pose_preview={"remaining_summary": zero_summary}, task_progress={"current": total, "total": total})
             self.get_logger().info(f"Sort task complete: {command_id}")
         except Exception as exc:
             self.get_logger().error(f"Sort task failed: {exc}")

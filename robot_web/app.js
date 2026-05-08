@@ -835,7 +835,6 @@ function makeRemainingSnapshot(state) {
 
 function syncRemainingSnapshot(state) {
     const robot = state.robot;
-    const progress = robot.task_progress || {};
     const commandId = state.command.command_id;
 
     if (!isSortFlowState(robot.state)) {
@@ -844,6 +843,18 @@ function syncRemainingSnapshot(state) {
 
     if (!remainingSnapshot || remainingSnapshot.commandId !== commandId) {
         remainingSnapshot = makeRemainingSnapshot(state);
+    }
+
+    // Prefer authoritative server-provided summary when available — robot_sort_node
+    // emits remaining_summary on every status (in-flight + done). Falls back to
+    // local decrement if server didn't include it (older sort flows).
+    const serverSummary = robot.target_pose_preview?.remaining_summary;
+    if (serverSummary) {
+        remainingSnapshot.remaining = { bolt: 0, nut: 0, tool: 0, total: 0, ...serverSummary };
+        if (robot.current_target_id && robot.state === "sort_item_done") {
+            remainingSnapshot.completedIds.add(robot.current_target_id);
+        }
+        return;
     }
 
     const target = robot.target || state.vision.objects.find((object) => object.id === robot.current_target_id);
