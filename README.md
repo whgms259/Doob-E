@@ -110,6 +110,92 @@ python3 ~/doobE/src/robot_web/server.py
 
 > SIM 모드는 `robot_motion_node`가 `ROBOT_SIM_MODE=gazebo` env로 자동 분기 — `sim_dsr_shim` (KDL IK + smooth joint trajectory) + `sim_gripper` (Gazebo DetachableJoint) 사용. TF 기반 gripper→camera 변환 + Firebase home/transit z bypass(SIM env 직접 사용)도 자동.
 
+#### 4-B-1. 팀원 머신에서 Gazebo 모드 셋업 절차
+
+처음부터 SIM 흐름을 띄우려면 **이 다섯 가지**를 순서대로 준비:
+
+**(1) 두 워크스페이스 디렉토리**
+```bash
+~/cobot_ws/        # Doosan ROS2 stack (dsr_gazebo2, dsr_bringup2 등)
+~/doobE/           # 본 저장소 (DooB-E 노드들)
+```
+
+**(2) 시스템 패키지 (Ubuntu 22.04 + ROS2 Humble)**
+```bash
+# Gazebo Harmonic + ROS↔GZ 브리지
+sudo apt install ros-humble-ros-gz-bridge ros-humble-ros-gz-image \
+                 ros-humble-ros-gz-sim ros-humble-tf2-ros
+
+# Gazebo SIM IK (sim_dsr_shim의 KDL 의존)
+sudo apt install python3-pykdl
+pip install scipy numpy
+```
+
+**(3) Doosan 워크스페이스 (`~/cobot_ws`)**
+```bash
+mkdir -p ~/cobot_ws/src && cd ~/cobot_ws/src
+git clone https://github.com/DoosanRobotics/doosan-robot2.git
+git clone https://github.com/DoosanRobotics/onrobot-ros2.git
+cd ~/cobot_ws
+colcon build --symlink-install
+```
+주의: `dsr_gazebo2`가 `doosan-robot2` 안에 포함됨.
+
+**(4) DooB-E 워크스페이스 (`~/doobE`)**
+```bash
+mkdir -p ~/doobE/src && cd ~/doobE/src
+git clone git@github.com:yevettee/Doob-E.git .   # 본 저장소를 src 디렉토리로
+git checkout yun                                  # SIM 검증 브랜치
+```
+
+git에 안 올라가는 4개 파일 직접 배치 ([§2](#2-클론-후-셋업-gitignored-파일-직접-배치) 표 참고):
+- OpenAI `.env` → `src/stt_node/stt_node/.env`
+- YOLO 가중치 → `src/vision_node/vision_node/models/best.pt` **및** `src/robot_web/medium_best.pt` (server.py가 후자 우선 lookup)
+- Firebase 키 → `~/doobE/serviceAccountKey.json` (워크스페이스 루트, src 밖)
+
+빌드:
+```bash
+cd ~/doobE
+colcon build --symlink-install
+```
+> `--symlink-install`이 핵심. launch 파일 수정 시 rebuild 없이 자동 반영. 안 하면 src/launch 변경이 install/launch에 안 도달해 "env가 안 먹는 것처럼 보이는" 회귀 발생.
+
+**(5) bashrc 활성화 셸 함수 + alias**
+
+`~/.bashrc`에 추가:
+```bash
+# ROS 기본
+source /opt/ros/humble/setup.bash
+
+# 워크스페이스 활성화 함수
+use_doobe() {
+    source ~/cobot_ws/install/setup.bash
+    source ~/doobE/install/setup.bash
+    export PYTHONPATH=~/cobot_ws/install/dsr_common2/lib/dsr_common2/imp:$PYTHONPATH
+    echo "[ROS] doobE overlay active"
+}
+
+# DooB-E 시뮬 alias
+alias gazebo='use_doobe && ros2 launch doobe_gazebo doobe_gazebo.launch.py'
+alias server='use_doobe && cd ~/doobE/src/robot_web && python3 server.py'
+alias spawn='ros2 launch dsr_gazebo2 spawn_objects.launch.py'  # 기동 후 추가 객체 생성용
+```
+
+새 셸 열고 `gazebo` + 다른 셸에서 `server` 실행. 브라우저 `http://localhost:8000`.
+
+#### 4-B-2. 자주 겪는 문제 / 해결
+
+| 증상 | 원인 / 해결 |
+|---|---|
+| 첫 동작에 Z=425로 점프 후 IK 실패 | launch 환경변수 미반영. `colcon build --symlink-install --packages-select doobe_gazebo` 다시 실행 |
+| Robot pill `Disconnected` (Gazebo 켰는데도) | `/gz/joint_states` 미수신. `ros2 topic hz /gz/joint_states` 확인 — 0Hz면 dsr_gazebo2 model spawn 실패 |
+| bbox 안 보임 | `medium_best.pt` 또는 `best.pt`가 `~/doobE/src/robot_web/`에 없음. server.py YOLO 모델 lookup 실패 → 비활성. 터미널 로그에 `YOLO model load failed` 확인 |
+| `serviceAccountKey.json not found` | Firebase bin_positions 로드 실패. 키 파일 위치 `~/doobE/serviceAccountKey.json` (workspace root, src 밖) 확인 |
+| 마이크 인덱스 오류 | `python3 -m sounddevice`로 인덱스 확인 후 `export ROBOT_WAKE_WORD_DEVICE=N` |
+| `KDL` import 실패 | `sudo apt install python3-pykdl` |
+| sim 객체 잡고 안 떨어짐 | `gz_gripper` DetachableJoint 등록 실패. `ros2 topic info /gz/attach/nut_0` publisher 1 확인 |
+| `dsr_gazebo2` 패키지 못 찾음 | `~/cobot_ws/install/setup.bash` 미소스. `use_doobe` alias 호출 확인 |
+
 ---
 
 ## 5. 음성 명령 시나리오
