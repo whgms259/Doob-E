@@ -998,8 +998,13 @@ function renderDetectionMap() {
     const emptyOverlay = detectionMap.querySelector(".camera-empty-overlay");
     const snapshotOverlay = detectionMap.querySelector(".snapshot-overlay");
     bboxLayer.setAttribute("viewBox", `0 0 ${imageWidth} ${imageHeight}`);
-    bboxLayer.innerHTML = bboxOverlays;
-    markerLayer.innerHTML = objectMarkers;
+    // 모션 중(robot이 home idle 아님)엔 bbox/marker 렌더 skip — server는 YOLO paused지만
+    // appState.vision은 마지막 detection 캐시를 유지해 UI가 stale bbox를 그릴 위험. home/관측
+    // 상태에서만 표시. (사용자 요청: "움직이면서 bbox 떠있으니까 정신없음")
+    const observing = robotState === "moving" && appState.robot.phase === "observing";
+    const renderBboxes = !isSortActive || observing;
+    bboxLayer.innerHTML = renderBboxes ? bboxOverlays : "";
+    markerLayer.innerHTML = renderBboxes ? objectMarkers : "";
     if (emptyOverlay) emptyOverlay.hidden = appState.vision.objects.length > 0;
     if (snapshotOverlay) {
         if (isSortActive) {

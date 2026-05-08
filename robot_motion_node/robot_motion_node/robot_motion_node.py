@@ -392,7 +392,14 @@ def row_to_posj(row: Dict[str, Any]) -> Optional[List[float]]:
 
 
 def load_transit_z() -> Tuple[float, str]:
-    """복귀좌표.z 또는 fallback. (값, 출처)."""
+    """복귀좌표.z 또는 fallback. (값, 출처).
+
+    SIM_MODE에서는 Firebase 복귀좌표(real-flange 좌표계)를 무시하고
+    ROBOT_MOTION_TRANSIT_Z_MM env를 그대로 사용. Firebase z는 ~425mm로
+    SIM attach_link 좌표계에선 도달 불가능 — IK 실패 회귀.
+    """
+    if SIM_MODE:
+        return TRANSIT_Z_FALLBACK_MM, f"sim env:{TRANSIT_Z_FALLBACK_MM}mm"
     row = lookup_process2_row("복귀좌표")
     posx = row_to_posx(row) if row else None
     if posx:
@@ -402,7 +409,12 @@ def load_transit_z() -> Tuple[float, str]:
 
 def load_home_posx() -> Tuple[List[float], str]:
     """기준좌표 row → POSX [x,y,z,a,b,c]. 작업 종료 후 복귀 위치.
-    Firebase 미가용·row 없음 시 하드코딩 fallback."""
+    Firebase 미가용·row 없음 시 하드코딩 fallback.
+
+    SIM_MODE: Firebase 무시, ORIGIN_POS env 사용 (sim attach_link 좌표계).
+    """
+    if SIM_MODE:
+        return list(ORIGIN_POS), "sim env:ROBOT_SORT_ORIGIN_POS"
     row = lookup_process2_row("기준좌표")
     posx = row_to_posx(row) if row else None
     if posx:
