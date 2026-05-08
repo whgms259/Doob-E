@@ -1,26 +1,28 @@
-"""Voice test launch — wake_word + stt + target_selector + web_bridge.
+"""Voice test launch — wake_word + stt + vision + target_selector + web_bridge.
 
 Robot motion nodes (robot_action_node / robot_sort_node) are NOT included —
 this is meant to layer on top of an existing doobe_gazebo.launch.py session
-(or real-robot launch) so voice → command pipeline can be exercised against
-already-running robot nodes.
+(or real-robot launch) so the full voice → vision → command → motion pipeline
+can be exercised against already-running robot nodes.
 
-Use case: STOP via voice ("두비야 멈춰") while doobe_gazebo is running.
-
-Vision is also excluded — voice STOP doesn't need vision. If you need
-target matching against camera, add vision_node separately or use all.launch.py.
+Use cases:
+  - End-to-end voice command: "두비야 빨간 볼트 잡아줘" → vision matches → pick
+  - STOP via voice: "두비야 멈춰" while motion is running
 
 Required env (set by user before launch):
   ROBOT_WAKE_WORD_DEVICE  — mic ALSA index (e.g., 6 for C270)
 
 Auto-injected here (resolved from this launch file's location, same realpath
-trick doobe_bringup/launch/all.launch.py uses for robot_web_dir):
+trick doobe_bringup/launch/all.launch.py uses for robot_web_dir, with a
+workspace-root fallback for cases where colcon installs launch files as
+plain copies instead of symlinks):
   ROBOT_STT_ENV_FILE      — absolute path to stt_node/stt_node/.env (secret,
                             not packaged in install/)
   ROBOT_WAKE_WORD_MODEL   — absolute path to wake_word_node/wake_word_node/
-                            models/doobE.pkl. ament_python's package_data
-                            handling is unreliable for this kind of bundled
-                            artifact, so we point at src/ explicitly.
+                            models/doobE.pkl
+  ROBOT_YOLO_MODEL        — absolute path to vision_node/vision_node/
+                            models/best.pt (53MB, *.pt gitignored, not packaged
+                            in install/ — same packaging quirk as doobE.pkl)
 """
 import os
 
@@ -58,6 +60,10 @@ def generate_launch_description():
         "ROBOT_WAKE_WORD_MODEL",
         _src_neighbor("wake_word_node", "wake_word_node", "models", "doobE.pkl"),
     )
+    yolo_model = os.environ.get(
+        "ROBOT_YOLO_MODEL",
+        _src_neighbor("vision_node", "vision_node", "models", "best.pt"),
+    )
 
     return LaunchDescription([
         Node(
@@ -73,6 +79,13 @@ def generate_launch_description():
             name="stt_node",
             output="screen",
             additional_env={"ROBOT_STT_ENV_FILE": stt_env_file},
+        ),
+        Node(
+            package="vision_node",
+            executable="vision_node",
+            name="vision_node",
+            output="screen",
+            additional_env={"ROBOT_YOLO_MODEL": yolo_model},
         ),
         Node(
             package="target_selector_node",
