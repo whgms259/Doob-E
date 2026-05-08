@@ -1,0 +1,30 @@
+.env
+*.env
+**/.env
+**/*.env
+serviceAccountKey.json
+**/serviceAccountKey.json
+firebase*.json
+**/firebase*.json
+
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+.vscode/
+.idea/
+.claude/
+.codex
+
+.DS_Store
+
+# Large local model artifacts
+mobileclip2_b.ts
+*.pt
+*.pt.bak.*
+*.onnx
+*.engine
+
+# Sort debug snapshots
+robot_web/snapshots/

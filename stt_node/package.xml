@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>stt_node</name>
+  <version>0.1.0</version>
+  <description>DooB-E STT + LLM command parser node — consumes /voice/wake_word (with audio_path), transcribes via OpenAI gpt-4o-transcribe, parses the transcript through command_parser (GPT-4o), and publishes /system/command.</description>
+  <maintainer email="sunq0726@gmail.com">성선규</maintainer>
+  <license>TODO</license>
+
+  <depend>rclpy</depend>
+  <depend>std_msgs</depend>
+  <depend>common</depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
