@@ -31,14 +31,22 @@ from launch_ros.actions import Node
 def _src_neighbor(*parts: str) -> str:
     """Build an absolute path inside the workspace src/ tree.
 
-    With colcon's --symlink-install, this file at
-    install/.../launch/voice_test.launch.py is a symlink into
-    src/doobe_bringup/launch/voice_test.launch.py. realpath follows the
-    symlink to src/doobe_bringup/launch/, then ../../<parts> reaches
-    sibling packages under src/.
+    Two cases handled:
+    1. ``install/.../launch/voice_test.launch.py`` is a symlink into ``src/``
+       (typical first --symlink-install). realpath follows the chain to src,
+       then ../../<parts> reaches sibling packages under src/.
+    2. setuptools sometimes installs launch files as plain copies (observed
+       after a partial rebuild). realpath stays inside install/, so the
+       chain breaks. Fallback: walk up from install/<pkg>/share/<pkg>/launch
+       four levels to the workspace root, then descend into src/.
     """
     here = os.path.dirname(os.path.realpath(__file__))
-    return os.path.abspath(os.path.join(here, "..", "..", *parts))
+    primary = os.path.abspath(os.path.join(here, "..", "..", *parts))
+    if os.path.exists(primary):
+        return primary
+    # Fallback: install/<pkg>/share/<pkg>/launch → workspace root → src/<parts>
+    ws_root = os.path.abspath(os.path.join(here, "..", "..", "..", ".."))
+    return os.path.abspath(os.path.join(ws_root, "src", *parts))
 
 
 def generate_launch_description():
