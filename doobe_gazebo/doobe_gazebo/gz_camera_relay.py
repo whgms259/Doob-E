@@ -42,6 +42,11 @@ class GzCameraRelay(Node):
             arr = np.frombuffer(bytes(msg.data), dtype=np.float32).reshape(
                 msg.height, msg.width
             )
+            # Gazebo는 측정 불가 영역(out-of-range, 카메라 frustum 밖)을 NaN/Inf로
+            # 보냄. .clip()은 NaN을 그대로 두고 .astype(uint16)이 0으로 변환 →
+            # server.py의 get_depth_at 필터(patch > 0)에서 제외 → "no depth, dropping".
+            # 명시적으로 NaN/Inf를 0으로 변환해 뒤 단계가 일관되게 "값 없음"으로 처리.
+            arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
             arr_mm = (arr * 1000.0).clip(0, 65535).astype(np.uint16)
 
             out = Image()
