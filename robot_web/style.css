@@ -486,6 +486,11 @@ body.admin-mode #hoverZone {
     .admin-hover-pill { min-width: 144px; }
 }
 
+/* admin-only-pill: 진단용 pill (Active Hand 등) — 일반 사용자 화면에선 숨기고
+ * admin mode 진입 시에만 표시. hand-tracking 진단 정보는 운영 흐름과 무관. */
+.admin-only-pill { display: none !important; }
+body.admin-mode .admin-only-pill { display: inline-flex !important; }
+
 body.admin-mode {
     background: #0b1014;
 }
