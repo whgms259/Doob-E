@@ -109,6 +109,15 @@ def generate_launch_description():
         output="screen",
     )
 
+    # 5b. telemetry_node — passive recorder of /system/command + /robot/status
+    #     to PostgreSQL. Always runs (no hardware dep). Tolerates DB outages.
+    telemetry_node = Node(
+        package="telemetry_node",
+        executable="telemetry_node",
+        name="telemetry_node",
+        output="screen",
+    )
+
     # 6. robot_action_node / robot_sort_node — robot_web/ 디렉토리 내 raw 스크립트로 실행.
     #    package.xml이 없어 ros2 run 불가, ExecuteProcess로 직접 호출.
     robot_action = ExecuteProcess(
@@ -145,6 +154,7 @@ def generate_launch_description():
         vision_node,
         target_selector_node,
         web_bridge_node,
+        telemetry_node,
         robot_action,
         robot_sort,
     ])

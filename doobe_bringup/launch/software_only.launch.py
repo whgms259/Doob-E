@@ -29,4 +29,10 @@ def generate_launch_description():
             name="web_bridge_node",
             output="screen",
         ),
+        Node(
+            package="telemetry_node",
+            executable="telemetry_node",
+            name="telemetry_node",
+            output="screen",
+        ),
     ])

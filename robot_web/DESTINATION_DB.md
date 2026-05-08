@@ -5,37 +5,37 @@ This document summarizes how `robot_sort_node.py` maps detected objects to drop 
 ## Purpose
 
 The robot does not hard-code box positions in the motion code.
-Instead, it builds an `item_label` from the detected object and looks up the matching drop pose from Firebase Realtime Database.
+Instead, it builds an `item_label` from the detected object and looks up the matching drop pose from a PostgreSQL telemetry database.
 
 ```text
 /robot/sort_task
 -> object category/color/shape/name
 -> item_label
--> Firebase destination pose
+-> PostgreSQL bin_positions row
 -> robot drop_pose
 ```
 
-## Firebase Source
+## SQL Source
 
-Default database URL:
-
-```text
-https://bingsu-robot-8ee64-default-rtdb.asia-southeast1.firebasedatabase.app
-```
-
-Default credential file:
+**Database**: PostgreSQL 16 (Docker, `127.0.0.1:5432`)
+**Table**: `bin_positions`
+**Connection URL** (env `DOOBE_DB_URL`, default):
 
 ```text
-robot_web/serviceAccountKey.json
+postgresql://doobe:doobe_dev@127.0.0.1:5432/doobe
 ```
 
-Database path used by code:
+**Schema** (see `db/init/003_bin_positions.sql`):
 
-```text
-factory_operations/prosess1
+```sql
+CREATE TABLE bin_positions (
+    item_label  text PRIMARY KEY,
+    x, y, z, a, b, c  real NOT NULL,
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
 ```
 
-The credential file is local only and must not be committed to GitHub.
+The table is seeded from `db/init/003_bin_positions.sql` on first `docker compose up`. To change a drop pose, update the row via adminer (http://localhost:8081) or `psql`.
 
 ## Runtime Code
 
@@ -51,10 +51,15 @@ Destination loading:
 self.bin_positions, source = load_bin_positions()
 ```
 
-Firebase read:
+SQL read:
 
 ```python
-process = db.reference("factory_operations/prosess1").get()
+with psycopg.connect(DOOBE_DB_URL, connect_timeout=5) as conn:
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT item_label, x, y, z, a, b, c FROM bin_positions ORDER BY item_label"
+        )
+        rows = cur.fetchall()
 ```
 
 Drop pose lookup:
@@ -97,7 +102,7 @@ For bolts, the middle code is fixed as `Z`.
 
 ## Supported Nut Labels
 
-| Object | Firebase item label |
+| Object | item_label |
 |---|---|
 | red square nut | R_R_N |
 | red hexagon nut | R_H_N |
@@ -111,7 +116,7 @@ For bolts, the middle code is fixed as `Z`.
 
 ## Supported Bolt Labels
 
-| Object | Firebase item label |
+| Object | item_label |
 |---|---|
 | red bolt | R_Z_B |
 | blue bolt | B_Z_B |
@@ -121,7 +126,7 @@ Bolt shape is ignored by the current mapping.
 
 ## Supported Tool Labels
 
-| Tool name from vision | Firebase item label |
+| Tool name from vision | item_label |
 |---|---|
 | hammer | H |
 | box_end | B |
@@ -135,23 +140,9 @@ Bolt shape is ignored by the current mapping.
 | driver | D |
 | screwdriver | D |
 
-## Expected Firebase Pose Format
+## Expected Pose Format
 
-Each item label should resolve to a 6-value robot pose:
-
-```json
-{
-  "item": "R_R_N",
-  "x": 313.76,
-  "y": -435.84,
-  "z": 323.79,
-  "a": 128.51,
-  "b": 175.20,
-  "c": 132.70
-}
-```
-
-The code converts it to:
+Each row in `bin_positions` resolves to a 6-value robot pose:
 
 ```python
 [x, y, z, a, b, c]
@@ -161,7 +152,7 @@ This becomes `drop_pose`.
 
 ## Local JSON Alternative
 
-Firebase can be bypassed with `ROBOT_BIN_POSITIONS_JSON`.
+PostgreSQL can be bypassed for offline / debugging use with `ROBOT_BIN_POSITIONS_JSON`.
 
 ```bash
 ROBOT_BIN_POSITIONS_JSON=/path/to/bin_positions.json python3 robot_sort_node.py
@@ -194,10 +185,10 @@ Accepted JSON list format:
 
 ## Success Log
 
-When Firebase is connected, `robot_sort_node.py` prints:
+When SQL is reachable, `robot_sort_node.py` prints:
 
 ```text
-Loaded bin positions from firebase:https://bingsu-robot-8ee64-default-rtdb.asia-southeast1.firebasedatabase.app: ['R_Z_B', 'R_R_N', ...]
+Loaded bin positions from sql:postgresql://doobe:doobe_dev@127.0.0.1:5432/doobe: ['B', 'B_C_N', 'B_H_N', 'B_R_N', 'B_Z_B', 'D', 'G_C_N', ...]
 ```
 
 During execution:
@@ -211,28 +202,42 @@ Drop pose: [225.53, -434.34, 323.74, 128.51, 175.19, 132.7]
 
 ## Common Failure Cases
 
-### Missing Firebase library
+### Database unreachable
 
 ```text
-Bin positions unavailable: No module named 'firebase_admin'
+Bin positions unavailable: OperationalError: connection to server at "127.0.0.1" ... refused
+```
+
+Fix: ensure the Docker stack is running.
+
+```bash
+cd ~/doobE && docker compose up -d
+```
+
+### Empty table
+
+```text
+Bin positions unavailable: bin_positions table is empty
+```
+
+Fix: re-seed the table.
+
+```bash
+docker compose down -v && docker compose up -d
+```
+
+(Or insert rows manually via adminer / `psql`.)
+
+### Missing psycopg
+
+```text
+Bin positions unavailable: No module named 'psycopg'
 ```
 
 Fix:
 
 ```bash
-pip3 install firebase-admin
-```
-
-### Missing credential file
-
-```text
-Bin positions unavailable: /home/rokey/doobE/src/robot_web/serviceAccountKey.json
-```
-
-Fix:
-
-```text
-Place serviceAccountKey.json in robot_web/
+pip3 install --user 'psycopg[binary]'
 ```
 
 ### Object label cannot be built
@@ -241,11 +246,7 @@ Place serviceAccountKey.json in robot_web/
 Skipping <object_id>: label_mapping_failed
 ```
 
-Meaning:
-
-```text
-The detected object does not have a supported color/shape/category/name combination.
-```
+Meaning: the detected object does not have a supported color/shape/category/name combination. See "Item Label Rules" above.
 
 ### Destination not found
 
@@ -253,9 +254,8 @@ The detected object does not have a supported color/shape/category/name combinat
 Skipping <object_id>: bin_not_found:<item_label>
 ```
 
-Meaning:
+Meaning: the object was recognized, but the `bin_positions` table has no row for that label. Add the row via adminer.
 
-```text
-The object was recognized, but Firebase does not have a matching destination pose for that item label.
-```
+## Migration Note (Phase 1.5b, 2026-05-08)
 
+This table was migrated from Firebase Realtime Database (`factory_operations/prosess1` path on `bingsu-robot-8ee64`). Firebase support was removed entirely from `robot_sort_node.py`; the seed in `db/init/003_bin_positions.sql` carries the 17 production labels (12 nut/bolt + 5 tool). The 20 unlabeled (`_`) placeholder rows from the original Firebase payload were intentionally excluded.

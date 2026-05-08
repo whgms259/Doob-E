@@ -37,14 +37,6 @@ ORIGIN_POS = [
     for value in os.environ.get("ROBOT_SORT_ORIGIN_POS", "459.99,-30.0,445.90,87.55,179.97,85.15").split(",")
 ]
 BIN_POSITIONS_JSON = os.environ.get("ROBOT_BIN_POSITIONS_JSON", "")
-FIREBASE_KEY_PATH = os.environ.get(
-    "ROBOT_FIREBASE_KEY",
-    os.path.join(os.path.dirname(__file__), "serviceAccountKey.json"),
-)
-FIREBASE_DB_URL = os.environ.get(
-    "ROBOT_FIREBASE_DB_URL",
-    "https://bingsu-robot-8ee64-default-rtdb.asia-southeast1.firebasedatabase.app",
-)
 # Default: workspace-internal calibration (src/calibration/T_gripper2camera.npy).
 # Override with ROBOT_GRIPPER_TO_CAMERA env when using a different calibration.
 _DEFAULT_CALIB_PATH = os.path.abspath(
@@ -107,34 +99,44 @@ def load_bin_positions_from_json(path):
     raise ValueError(f"unsupported bin json format: {path}")
 
 
-def load_bin_positions_from_firebase():
-    import firebase_admin
-    from firebase_admin import credentials, db
+def load_bin_positions_from_sql():
+    """Load drop poses from PostgreSQL bin_positions table.
 
-    if not Path(FIREBASE_KEY_PATH).exists():
-        raise FileNotFoundError(FIREBASE_KEY_PATH)
-    if not firebase_admin._apps:
-        firebase_admin.initialize_app(credentials.Certificate(FIREBASE_KEY_PATH), {"databaseURL": FIREBASE_DB_URL})
+    Returns dict mapping item_label -> [x, y, z, a, b, c]. Raises on failure
+    (empty table, DB unreachable, etc.) — caller surfaces the error.
+    psycopg is imported lazily so this file keeps loading on machines without
+    it installed.
+    """
+    import psycopg
 
-    process = db.reference("factory_operations/prosess1").get()
-    if isinstance(process, list):
-        steps = [value for value in process if value is not None]
-    elif isinstance(process, dict):
-        steps = [value for key, value in sorted(process.items(), key=lambda item: int(item[0])) if value is not None]
-    else:
-        return {}
-
-    return {
-        step["item"]: [step["x"], step["y"], step["z"], step["a"], step["b"], step["c"]]
-        for step in steps
-        if step.get("item")
-    }
+    dsn = os.environ.get(
+        "DOOBE_DB_URL", "postgresql://doobe:doobe_dev@127.0.0.1:5432/doobe"
+    )
+    with psycopg.connect(dsn, connect_timeout=5) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT item_label, x, y, z, a, b, c FROM bin_positions ORDER BY item_label"
+            )
+            rows = cur.fetchall()
+    if not rows:
+        raise RuntimeError("bin_positions table is empty")
+    return {row[0]: [float(v) for v in row[1:]] for row in rows}
 
 
 def load_bin_positions():
+    """Resolve bin positions: JSON env override (manual), else PostgreSQL.
+
+    Firebase support was removed in Phase 1.5b — PostgreSQL is the single
+    source of truth (seed lives in db/init/003_bin_positions.sql).
+    """
     if BIN_POSITIONS_JSON:
         return load_bin_positions_from_json(BIN_POSITIONS_JSON), f"json:{BIN_POSITIONS_JSON}"
-    return load_bin_positions_from_firebase(), f"firebase:{FIREBASE_DB_URL}"
+
+    positions = load_bin_positions_from_sql()
+    dsn = os.environ.get(
+        "DOOBE_DB_URL", "postgresql://doobe:doobe_dev@127.0.0.1:5432/doobe"
+    )
+    return positions, f"sql:{dsn}"
 
 
 def load_dsr_api(node):
