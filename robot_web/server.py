@@ -1005,12 +1005,12 @@ def sync_yolo_pause_from_robot(robot):
     is_observing = state == "moving" and phase == "observing"
     should_pause = state is not None and state != "idle" and not is_observing
     # 모션 중 wake word 자동 잠금 — 로봇 모터 소음으로 wake word 오감지 →
-    # 같은 명령 자동 재실행 회귀 방지. idle/observing 복귀 시 자동 해제.
-    # 사용자 매뉴얼 토글은 그 후 다시 설정 가능.
-    new_mic_muted = should_pause
-    if new_mic_muted != MIC_MUTED:
-        MIC_MUTED = new_mic_muted
-        print(f"[robot_web] Mic auto-{'locked' if MIC_MUTED else 'unlocked'} (robot state={state}, phase={phase})")
+    # 같은 명령 자동 재실행 회귀 방지 (사용자 보고: "이미 정리한 너트를 빈 곳 잡으려 함").
+    # auto-LOCK만 — UNLOCK은 안 함. sort 완료 후에도 모터 잔여 소음 가능성으로 mic
+    # 잠금 유지. 사용자가 voice pill 클릭해 명시적으로 풀어야 다음 명령 가능.
+    if should_pause and not MIC_MUTED:
+        MIC_MUTED = True
+        print(f"[robot_web] Mic auto-locked (robot state={state}, phase={phase})")
     if should_pause != YOLO_PAUSED_FOR_SORT:
         YOLO_PAUSED_FOR_SORT = should_pause
         print(f"[robot_web] YOLO {'paused (robot moving: ' + str(state) + ')' if should_pause else 'resumed (robot idle)'}")
