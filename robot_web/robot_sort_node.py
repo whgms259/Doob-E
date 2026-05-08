@@ -64,6 +64,7 @@ _DEFAULT_CALIB_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "calibration", "T_gripper2camera.npy")
 )
 GRIPPER_TO_CAMERA_PATH = os.environ.get("ROBOT_GRIPPER_TO_CAMERA", _DEFAULT_CALIB_PATH)
+SIM_DROP_Z_OFFSET_MM = float(os.environ.get("ROBOT_SORT_SIM_DROP_Z_OFFSET_MM", "-185.0"))
 
 
 COLOR_CODE = {"red": "R", "blue": "B", "green": "G"}
@@ -210,6 +211,14 @@ class RobotSortNode(DoobENode):
         self.status_pub = self.create_publisher(String, "/robot/status", 10)
         self.create_subscription(String, "/robot/sort_task", self.on_sort_task, 10)
         self.pending_tasks = []
+        self._abort_requested = False
+        self.create_json_subscription("/system/command", self.on_system_command)
+        if SIM_MODE:
+            try:
+                import sim_dsr_shim as _shim
+                _shim.clear_cancel()
+            except Exception:
+                pass
         self.dsr_api, self.dsr_error = load_dsr_api(self)
         self.gripper, self.gripper_error = load_gripper()
         try:
@@ -253,6 +262,55 @@ class RobotSortNode(DoobENode):
         msg = String()
         msg.data = json.dumps(message, ensure_ascii=False)
         self.status_pub.publish(msg)
+
+    def on_system_command(self, payload: dict):
+        """/system/command JSON already decoded by create_json_subscription.
+
+        action=='stop': set abort flag and (SIM_MODE) call cancel_motion().
+        Other actions are ignored here.
+        """
+        if payload.get("action") == "stop":
+            self.get_logger().info("STOP 명령 수신 — 진행 중인 정리 작업 중단 요청")
+            self._abort_requested = True
+            if SIM_MODE:
+                try:
+                    import sim_dsr_shim
+                    sim_dsr_shim.cancel_motion()
+                    self.get_logger().info("sim_dsr_shim.cancel_motion() called")
+                except Exception as exc:
+                    self.get_logger().warn(f"sim cancel 호출 실패: {exc}")
+
+    def _abort_cleanup(self, raw_text: str = ""):
+        """Post-abort: open gripper + return to ORIGIN_POS + clear batch queue + publish idle, reset flag.
+
+        Calls sim_dsr_shim.clear_cancel() so next sort is not blocked.
+        ORIGIN_POS (static global) is used as HOME for sort node.
+        pending_tasks.clear() ensures the entire batch is cancelled, not just current item.
+        """
+        self.get_logger().info("Abort cleanup: open gripper + return to ORIGIN_POS + clear batch queue")
+        if SIM_MODE:
+            try:
+                import sim_dsr_shim
+                sim_dsr_shim.clear_cancel()
+            except Exception:
+                pass
+        if self.gripper:
+            try:
+                self.open_gripper()
+            except Exception as exc:
+                self.get_logger().warn(f"abort cleanup open_gripper 실패: {exc}")
+        try:
+            self.move_linear(ORIGIN_POS)
+        except Exception as exc:
+            self.get_logger().error(f"abort ORIGIN_POS 복귀 실패: {exc}")
+        self.pending_tasks.clear()
+        self._abort_requested = False
+        self.publish_status(
+            state="idle",
+            message="STOP — sort 중단, ORIGIN_POS 복귀 완료",
+            raw_text=raw_text,
+            task_progress={"current": 0, "total": 1},
+        )
 
     def on_sort_task(self, msg):
         try:
@@ -404,12 +462,16 @@ class RobotSortNode(DoobENode):
                     f"OBB yaw applied: {obj.get('id')} offset={yaw_offset_val:+.1f}° "
                     f"rz={ORIGIN_POS[5]:.2f}→{pick_rz:.2f}"
                 )
+            drop_pose_adjusted = [float(value) for value in drop_pose[:6]]
+            if SIM_MODE:
+                # Firebase z is real-flange reference; sim attach_link needs offset
+                drop_pose_adjusted[2] += SIM_DROP_Z_OFFSET_MM
             plan.append({
                 "object": obj,
                 "item_label": item_label,
                 "coordinate_source": coordinate_source,
                 "pick_pose": pick_pose,
-                "drop_pose": [float(value) for value in drop_pose[:6]],
+                "drop_pose": drop_pose_adjusted,
                 "grasp_yaw_offset_deg": yaw_offset_val,
             })
         return plan, errors
@@ -498,6 +560,9 @@ class RobotSortNode(DoobENode):
         if not self.pending_tasks:
             return
         task = self.pending_tasks.pop(0)
+        if self._abort_requested:
+            self._abort_cleanup(raw_text=task.get("raw_text", ""))
+            return
         command = task.get("command") or {}
         raw_text = command.get("raw_text", "")
         command_id = command.get("command_id")
@@ -528,7 +593,24 @@ class RobotSortNode(DoobENode):
                 self.open_gripper()
 
             for index, item in enumerate(plan, start=1):
-                self.execute_plan_item(item, index, total, raw_text)
+                if self._abort_requested:
+                    self._abort_cleanup(raw_text=raw_text)
+                    return
+                try:
+                    self.execute_plan_item(item, index, total, raw_text)
+                except Exception as item_exc:
+                    is_cancel = self._abort_requested
+                    if SIM_MODE and not is_cancel:
+                        try:
+                            import sim_dsr_shim
+                            if isinstance(item_exc, sim_dsr_shim.CancelledError):
+                                is_cancel = True
+                        except Exception:
+                            pass
+                    if is_cancel:
+                        self._abort_cleanup(raw_text=raw_text)
+                        return
+                    raise
 
             if not DRY_RUN and EXECUTE_SORT:
                 self.publish_status(state="moving", current_target_id=None, message="원점으로 복귀", raw_text=raw_text, task_progress={"current": total, "total": total})
