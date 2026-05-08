@@ -33,6 +33,13 @@ DEFAULT_YOLO_MODEL_PATH = LOCAL_YOLO_MODEL_PATH if os.path.exists(LOCAL_YOLO_MOD
 YOLO_MODEL_PATH = os.environ.get("ROBOT_YOLO_MODEL", DEFAULT_YOLO_MODEL_PATH)
 YOLO_FPS = float(os.environ.get("ROBOT_YOLO_FPS", "5"))
 YOLO_SET_CLASSES = os.environ.get("ROBOT_YOLO_SET_CLASSES", "auto").lower()
+# NMS tuning — ultralytics defaults (iou=0.7, no agnostic_nms) leave duplicate
+# boxes on the same physical object when classes overlap (e.g. red bolt vs
+# blue bolt on the same pixel cluster). Tighten iou and enable agnostic_nms
+# to suppress cross-class overlaps. Configurable via env for real-robot tuning.
+YOLO_IOU = float(os.environ.get("ROBOT_YOLO_IOU", "0.5"))
+YOLO_CONF = float(os.environ.get("ROBOT_YOLO_CONF", "0.25"))
+YOLO_AGNOSTIC_NMS = os.environ.get("ROBOT_YOLO_AGNOSTIC_NMS", "1").lower() not in {"0", "false", "no", "off"}
 # medium_best.pt도 best.pt와 동일한 sungyu_nut compound label schema를 사용.
 DEFAULT_YOLO_LABEL_SCHEMA = "sungyu_nut" if os.path.basename(YOLO_MODEL_PATH) in {"best.pt", "medium_best.pt"} else "auto"
 YOLO_LABEL_SCHEMA = os.environ.get("ROBOT_YOLO_LABEL_SCHEMA", DEFAULT_YOLO_LABEL_SCHEMA).lower()
@@ -1896,8 +1903,13 @@ def start_ros_bridge():
 
         def extract_yolo_detections(self, result):
             detections = []
+            # OBB models populate BOTH result.obb (oriented) AND result.boxes
+            # (axis-aligned shadow of the same OBB). Iterating both produces
+            # duplicate bboxes per object. Prefer obb when present.
+            obb = getattr(result, "obb", None)
+            obb_has_entries = obb is not None and len(obb) > 0
             boxes = getattr(result, "boxes", None)
-            if boxes is not None:
+            if boxes is not None and not obb_has_entries:
                 for box in boxes:
                     cls_index = int(self.scalar(box.cls[0] if hasattr(box.cls, "__len__") else box.cls))
                     conf = float(self.scalar(box.conf[0] if hasattr(box.conf, "__len__") else box.conf))
@@ -1912,8 +1924,7 @@ def start_ros_bridge():
                         "bbox_mode": "xyxy",
                     })
 
-            obb = getattr(result, "obb", None)
-            if obb is not None:
+            if obb_has_entries:
                 for box in obb:
                     cls_index = int(self.scalar(box.cls[0] if hasattr(box.cls, "__len__") else box.cls))
                     conf = float(self.scalar(box.conf[0] if hasattr(box.conf, "__len__") else box.conf))
@@ -1961,7 +1972,13 @@ def start_ros_bridge():
             try:
                 image = self.color_frame.copy()
                 height, width = image.shape[:2]
-                results = self.yolo_model(image, verbose=False)
+                results = self.yolo_model(
+                    image,
+                    verbose=False,
+                    iou=YOLO_IOU,
+                    conf=YOLO_CONF,
+                    agnostic_nms=YOLO_AGNOSTIC_NMS,
+                )
                 objects = []
                 detections = []
                 for result in results:
