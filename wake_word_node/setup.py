@@ -6,6 +6,11 @@ setup(
     name=package_name,
     version='0.1.0',
     packages=find_packages(exclude=['test']),
+    # Bundle the wake-word classifier .pkl alongside the Python package so
+    # WakeWordNode's _PACKAGE_DIR/models/doobE.pkl lookup resolves at install.
+    # Without this the .pkl never reaches install/ and the node dies on startup.
+    package_data={'wake_word_node': ['models/*.pkl']},
+    include_package_data=True,
     data_files=[
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
