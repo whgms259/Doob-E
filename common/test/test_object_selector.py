@@ -89,7 +89,7 @@ class TestObjectMatchesSelector:
         assert object_matches_selector(self.hammer, sel) is True
 
     def test_tool_with_wrong_name(self):
-        sel = {"category": "tool", "name": "wrench"}
+        sel = {"category": "tool", "name": "monkey"}
         assert object_matches_selector(self.hammer, sel) is False
 
     def test_shape_none_skips_constraint(self):
@@ -146,8 +146,8 @@ class TestObjectIsExcluded:
     def test_tool_specific(self):
         excl = ["tool_hammer"]
         assert object_is_excluded(self.hammer, excl) is True
-        wrench = {"id": "w", "category": "tool", "name": "wrench"}
-        assert object_is_excluded(wrench, excl) is False
+        monkey = {"id": "w", "category": "tool", "name": "monkey"}
+        assert object_is_excluded(monkey, excl) is False
 
     def test_multiple_exclude_entries_or(self):
         excl = ["red", "blue_square_nut"]

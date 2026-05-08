@@ -26,6 +26,7 @@ setup(
     entry_points={
         'console_scripts': [
             'smoke_test = doobe_bringup.smoke_test:main',
+            'robot_home = doobe_bringup.robot_home:main',
         ],
     },
 )
