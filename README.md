@@ -1,5 +1,26 @@
 # Doob-E Web + Robot Pick 실행 방법
 
+> ## ⚠️ 시작 전 필수: YOLO 모델 가중치 다운로드
+>
+> 이 저장소에는 모델 파일(`*.pt`)이 포함되어 있지 않습니다 (`.gitignore` 정책).
+> 클론 후 아래 두 파일을 직접 받아 [`vision_node/vision_node/models/`](vision_node/vision_node/models/) 폴더에 넣어주세요.
+>
+> | 파일 | 용도 | 위치 |
+> |---|---|---|
+> | `obb_best.pt` | 객체 탐지 (Doob-E6-Object, OBB) | `vision_node/vision_node/models/obb_best.pt` |
+> | `pose_best.pt` | 도구 keypoint 탐지 (Doob-E6-Keypoint, Pose) | `vision_node/vision_node/models/pose_best.pt` |
+>
+> **다운로드 링크 (Notion):**
+> https://www.notion.so/A-3-2-35013951b0bf80498f3bfb62b5bfab12?p=35013951b0bf815d82c1d9fe0d9bbe76&pm=c
+>
+> 두 파일이 모두 위 경로에 있어야 `vision_node`가 정상 기동됩니다. 위치가 다르면 환경변수로 override:
+> ```bash
+> export ROBOT_YOLO_MODEL=/path/to/obb_best.pt
+> export ROBOT_POSE_MODEL=/path/to/pose_best.pt
+> ```
+
+---
+
 Doob-E는 두산로보틱스 M0609, RealSense depth camera, YOLO, wake word, STT/LLM, TTS, ROS2를 연결한 정비소 도우미 로봇 웹 시스템입니다.
 
 현재 구현 범위는 다음과 같습니다.
