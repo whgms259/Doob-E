@@ -1008,3 +1008,30 @@ body.admin-mode #status {
 
 /* Hidden Camera for processing */
 video { display: none; }
+
+/* Mic toggle button — sits next to Hover:Standby pill in header.
+   Inherits .status-pill base style (size, padding, font); overrides for
+   interactivity + muted state highlight. */
+button.btn-mic {
+    cursor: pointer;
+    font-family: inherit;
+    font-weight: 600;
+    color: #cfe9f4;
+    background: linear-gradient(180deg, #1a3a4a 0%, #0c1e28 100%);
+    border: 1px solid #3a6f87;
+    transition: background 120ms, box-shadow 120ms;
+}
+button.btn-mic:hover:not(:disabled) {
+    background: linear-gradient(180deg, #234a5e 0%, #112a38 100%);
+    box-shadow: 0 0 6px rgba(80, 160, 200, 0.45);
+}
+button.btn-mic:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+button.btn-mic.mic-muted {
+    color: #fff;
+    background: linear-gradient(180deg, #b27a00 0%, #7a4d00 100%);
+    border-color: #ffb733;
+    box-shadow: 0 0 8px rgba(255, 170, 40, 0.45);
+}

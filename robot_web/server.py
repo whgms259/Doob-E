@@ -165,6 +165,9 @@ YOLO_PAUSED_FOR_SORT = False
 PENDING_SORT = None  # {"command_id", "command", "kept_ids", "shortages"}
 LAST_ROBOT_HEARTBEAT = 0.0
 LAST_DEPTH_FRAME = 0.0
+# UI mic toggle — 로봇 동작 중 wake word 오작동 방지. /api/mic POST로 토글.
+# True면 wake word 감지해도 무시. ROBOT_MIC_MUTED_ON_START=1로 startup 시 잠금 가능.
+MIC_MUTED = os.environ.get("ROBOT_MIC_MUTED_ON_START", "0").lower() in {"1", "true", "yes", "on"}
 FRAMES = {
     "color": None,
     "depth": None,
@@ -1534,6 +1537,9 @@ def start_wake_word_listener():
         try:
             while True:
                 detector.wait_for_wakeword()
+                if MIC_MUTED:
+                    print("[robot_web] Wake word detected but mic is muted — ignoring.")
+                    continue
                 publish_wake_word_event()
                 print(f"[robot_web] Wake word detected: {WAKE_WORD_LABEL}")
                 capture_and_parse_command()
@@ -1567,6 +1573,7 @@ class RobotWebHandler(SimpleHTTPRequestHandler):
         if self.path == "/api/status":
             payload = read_state()
             payload["connection"] = compute_connection_state()
+            payload["mic_muted"] = MIC_MUTED
             self.send_json(payload)
             return
         if self.path == "/api/camera/color.mjpg":
@@ -1586,6 +1593,23 @@ class RobotWebHandler(SimpleHTTPRequestHandler):
                 self.send_audio(audio)
             except Exception as exc:
                 self.send_json({"ok": False, "error": str(exc)}, status=500)
+            return
+
+        if self.path == "/api/mic":
+            # UI 마이크 잠금 — 로봇 동작 중 wake word 오작동 방지.
+            # body: {"toggle": true} 또는 {"muted": bool}.
+            global MIC_MUTED
+            length = int(self.headers.get("Content-Length", "0"))
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except json.JSONDecodeError:
+                body = {}
+            if body.get("toggle"):
+                MIC_MUTED = not MIC_MUTED
+            elif "muted" in body:
+                MIC_MUTED = bool(body.get("muted"))
+            print(f"[robot_web] Mic {'MUTED' if MIC_MUTED else 'UNMUTED'} (UI 요청)")
+            self.send_json({"ok": True, "mic_muted": MIC_MUTED})
             return
 
         if self.path != "/api/command":

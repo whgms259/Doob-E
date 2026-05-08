@@ -391,6 +391,7 @@ function applyAppState(nextState) {
     syncRemainingSnapshot(normalizedState);
     appState = normalizedState;
     updateSortProgress(normalizedState.robot);
+    if (typeof nextState?.mic_muted === "boolean") updateMicButton(nextState.mic_muted);
     if (shouldTriggerWake) onWakeWordDetected(normalizedState.voice);
     if (wasInitialized) maybeSpeakState(normalizedState);
     if (adminMode) renderAdminHud();
@@ -645,6 +646,34 @@ function playWakeDing() {
     } catch (error) {
         console.warn("Wake ding skipped:", error);
     }
+}
+
+function updateMicButton(muted) {
+    const btn = document.getElementById("btn-mic");
+    if (!btn) return;
+    btn.textContent = muted ? "🔇 Mic Locked" : "🎤 Mic Unlocked";
+    btn.classList.toggle("mic-muted", !!muted);
+}
+
+function onMicLockButton() {
+    const btn = document.getElementById("btn-mic");
+    if (btn) btn.disabled = true;
+    fetch("/api/mic", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ toggle: true }),
+    })
+        .then((res) => res.json())
+        .then((data) => {
+            console.log("[MIC LOCK] response:", data);
+            updateMicButton(data.mic_muted);
+        })
+        .catch((err) => {
+            console.error("[MIC LOCK] failed:", err);
+        })
+        .finally(() => {
+            if (btn) btn.disabled = false;
+        });
 }
 
 function onWakeWordDetected(voiceEvent = {}) {
