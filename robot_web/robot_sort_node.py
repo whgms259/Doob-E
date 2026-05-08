@@ -229,6 +229,16 @@ class RobotSortNode(DoobENode):
             self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
         self.status_pub = self.create_publisher(String, "/robot/status", 10)
         self.create_subscription(String, "/robot/sort_task", self.on_sort_task, 10)
+        # Mid-sort fresh-detection round-trip: sort_node sends a request once it
+        # is back at HOME between items, server responds with a one-shot YOLO
+        # frame on /vision/refresh_response. Coords for the remaining plan items
+        # get re-resolved from this fresh frame so any object that was bumped
+        # during the previous pick (or shifted due to gripper-ground contact)
+        # gets corrected before the robot dives for it.
+        self.refresh_request_pub = self.create_publisher(String, "/robot/refresh_vision_request", 10)
+        self.create_subscription(String, "/vision/refresh_response", self.on_refresh_response, 10)
+        self._latest_refresh_vision = None
+        self._refresh_lock = threading.Lock()
         self.pending_tasks = []
         self._abort_requested = False
         # ReentrantCallbackGroup: STOP callback runs concurrently with motion thread
@@ -527,6 +537,115 @@ class RobotSortNode(DoobENode):
         self.gripper.open_gripper()
         time.sleep(0.8)
 
+    def on_refresh_response(self, msg):
+        """server.py가 보낸 fresh YOLO frame 캐시. refresh_remaining_plan에서 timestamp로 freshness 판정."""
+        try:
+            payload = json.loads(msg.data)
+        except json.JSONDecodeError:
+            return
+        with self._refresh_lock:
+            self._latest_refresh_vision = payload
+
+    def _match_object(self, old_obj, old_pick_pose, new_objects, max_dist_mm=80.0):
+        """category+color+shape 일치 + base 좌표 거리 가장 가까운 detection 선택.
+
+        max_dist_mm: 80mm 안에서만 매칭 — 너무 멀면 다른 객체로 간주, 보수적
+        선택. 같은 종류 객체가 여러 개라도 거리로 명확히 구분 가능.
+        """
+        old_category = old_obj.get("category")
+        old_color = old_obj.get("color")
+        old_shape = old_obj.get("shape")
+        best = None
+        best_dist = max_dist_mm
+        for obj in new_objects:
+            if obj.get("category") != old_category:
+                continue
+            if old_color and obj.get("color") != old_color:
+                continue
+            if old_shape and obj.get("shape") != old_shape:
+                continue
+            try:
+                coords, _ = self.get_robot_base_coordinates(obj)
+            except Exception:
+                continue
+            dx = coords["x"] - old_pick_pose[0]
+            dy = coords["y"] - old_pick_pose[1]
+            dist = (dx * dx + dy * dy) ** 0.5
+            if dist < best_dist:
+                best = obj
+                best_dist = dist
+        return best
+
+    def refresh_remaining_plan(self, plan, current_index, raw_text):
+        """ORIGIN_POS 복귀 후 server에 fresh detection 요청 → 잔여 plan 좌표 갱신.
+
+        current_index: 직전에 완료한 item의 1-based index. plan[current_index:]가
+        아직 처리 안 한 잔여 — 이들의 pick_pose를 fresh frame 기준으로 update.
+
+        DRY_RUN 또는 EXECUTE_SORT 꺼짐: 실제 모션 안 하므로 refresh 의미 없음, skip.
+        """
+        remaining = plan[current_index:]
+        if not remaining:
+            return
+        if DRY_RUN or not EXECUTE_SORT:
+            return
+
+        # 1. 관측 자세로 복귀 (HOME — 카메라 시야 원복)
+        self.move_linear(ORIGIN_POS)
+
+        # 2. sort_observing 상태 발행 — UI에 재감지 시점 알림 (server YOLO는 pause-bypass라 별도 unpause 불필요)
+        self.publish_status(
+            state="sort_observing",
+            current_target_id=None,
+            message="잔여 객체 좌표 재감지 중",
+            raw_text=raw_text,
+            task_progress={"current": current_index, "total": len(plan)},
+        )
+
+        # 3. 직전 응답 timestamp 스냅샷 → 이후 들어오는 응답만 사용 (stale 캐시 무시)
+        with self._refresh_lock:
+            seen_before = self._latest_refresh_vision.get("timestamp") if self._latest_refresh_vision else None
+
+        # 4. server에 단발 detection 요청
+        req = String()
+        req.data = json.dumps({"command_id": f"refresh_{int(time.time() * 1000)}"})
+        self.refresh_request_pub.publish(req)
+
+        # 5. fresh frame 도착 대기 (최대 1.5초)
+        deadline = time.monotonic() + 1.5
+        fresh = None
+        while time.monotonic() < deadline:
+            with self._refresh_lock:
+                cur = self._latest_refresh_vision
+            if cur and cur.get("timestamp") != seen_before:
+                fresh = cur
+                break
+            time.sleep(0.05)
+
+        if not fresh:
+            self.get_logger().warn("Refresh: fresh vision 못 받음 — 기존 좌표 유지")
+            return
+
+        new_objects = fresh.get("objects") or []
+        updated = 0
+        for item in remaining:
+            old_obj = item["object"]
+            match = self._match_object(old_obj, item["pick_pose"], new_objects)
+            if not match:
+                continue
+            try:
+                new_coords, source = self.get_robot_base_coordinates(match)
+            except Exception as exc:
+                self.get_logger().warn(f"Refresh transform failed for {old_obj.get('id')}: {exc}")
+                continue
+            item["pick_pose"][0] = new_coords["x"]
+            item["pick_pose"][1] = new_coords["y"]
+            item["pick_pose"][2] = new_coords["z"] + PICK_Z_OFFSET_MM
+            item["object"] = match
+            item["coordinate_source"] = f"{source}+refresh"
+            updated += 1
+        self.get_logger().info(f"Refresh: {updated}/{len(remaining)} 좌표 갱신 (fresh objects={len(new_objects)})")
+
     def execute_plan_item(self, item, index, total, raw_text, plan):
         obj = item["object"]
         object_id = obj.get("id")
@@ -646,6 +765,16 @@ class RobotSortNode(DoobENode):
                 if self._abort_requested:
                     self._abort_cleanup(raw_text=raw_text)
                     return
+                # Re-detect coords for remaining items before each non-first pick.
+                # The first item uses the original frozen snapshot (sort kickoff).
+                # For subsequent items: gripper may have bumped neighboring objects
+                # during the previous pick, or ground contact shifted them. Refresh
+                # ensures plan[index-1:] coordinates reflect the *current* scene.
+                if index > 1:
+                    self.refresh_remaining_plan(plan, index - 1, raw_text)
+                    if self._abort_requested:
+                        self._abort_cleanup(raw_text=raw_text)
+                        return
                 try:
                     self.execute_plan_item(item, index, total, raw_text, plan)
                 except Exception as item_exc:

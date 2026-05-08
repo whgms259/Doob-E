@@ -167,6 +167,7 @@ ACTIVE_COMMAND_CONSUMED = False
 TARGET_CANDIDATE_PUBLISHER = None
 SORT_TASK_PUBLISHER = None
 SYSTEM_COMMAND_PUBLISHER = None
+VISION_REFRESH_PUBLISHER = None
 VISION_HISTORY = []
 YOLO_PAUSED_FOR_SORT = False
 PENDING_SORT = None  # {"command_id", "command", "kept_ids", "shortages"}
@@ -994,7 +995,9 @@ def sync_yolo_pause_from_robot(robot):
     # 사용자 요청: 로봇이 홈 위치(idle) 정지 시에만 bbox 표시.
     # 로봇이 움직이면 카메라가 딸려 움직여 bbox가 노이지함.
     # state=None(초기/미응답)은 unpause로 두어 첫 vision 표시 가능.
-    should_pause = state is not None and state != "idle"
+    # sort_observing: sort_node가 ORIGIN_POS 복귀 후 잔여 좌표 재감지 중인
+    # 단계 — 카메라 pose가 idle과 동일하므로 unpause해 fresh bbox 표시.
+    should_pause = state is not None and state not in {"idle", "sort_observing"}
     if should_pause != YOLO_PAUSED_FOR_SORT:
         YOLO_PAUSED_FOR_SORT = should_pause
         print(f"[robot_web] YOLO {'paused (robot moving: ' + str(state) + ')' if should_pause else 'resumed (robot idle)'}")
@@ -1729,16 +1732,18 @@ def start_ros_bridge():
 
     class RobotWebBridge(Node):
         def __init__(self):
-            global TARGET_CANDIDATE_PUBLISHER, SORT_TASK_PUBLISHER, SYSTEM_COMMAND_PUBLISHER
+            global TARGET_CANDIDATE_PUBLISHER, SORT_TASK_PUBLISHER, SYSTEM_COMMAND_PUBLISHER, VISION_REFRESH_PUBLISHER
             super().__init__("robot_web_bridge")
             self.create_subscription(String, "/vision/detected_objects", self.on_vision, 10)
             self.create_subscription(String, "/system/command", self.on_command, 10)
             self.create_subscription(String, "/robot/status", self.on_robot, 10)
             self.create_subscription(String, "/voice/wake_word", self.on_voice, 10)
             self.create_subscription(JointState, ROBOT_HEARTBEAT_TOPIC, self.on_robot_heartbeat, 10)
+            self.create_subscription(String, "/robot/refresh_vision_request", self.on_refresh_vision, 10)
             TARGET_CANDIDATE_PUBLISHER = self.create_publisher(String, "/robot/target_candidate", 10)
             SORT_TASK_PUBLISHER = self.create_publisher(String, "/robot/sort_task", 10)
             SYSTEM_COMMAND_PUBLISHER = self.create_publisher(String, "/system/command", 10)
+            VISION_REFRESH_PUBLISHER = self.create_publisher(String, "/vision/refresh_response", 10)
             self.bridge = CvBridge() if CvBridge else None
             self.color_frame = None
             self.depth_frame = None
@@ -1964,113 +1969,150 @@ def start_ros_bridge():
                     })
             return detections
 
-        def run_yolo_detection(self):
+        def _build_yolo_payload(self):
+            """현재 color/depth 프레임으로 YOLO 1회 실행 → vision payload dict.
+
+            pause flag와 무관하게 작동 — caller가 호출 여부 결정. sort 진행
+            중에도 sort_node가 refresh 요청을 보내면 즉시 fresh detection을
+            만들어 응답해야 하므로 분리 (yun branch 검증 패턴).
+            """
             if self.yolo_model is None or self.color_frame is None:
-                return
+                return None
+            image = self.color_frame.copy()
+            height, width = image.shape[:2]
+            results = self.yolo_model(
+                image,
+                verbose=False,
+                iou=YOLO_IOU,
+                conf=YOLO_CONF,
+                agnostic_nms=YOLO_AGNOSTIC_NMS,
+            )
+            objects = []
+            detections = []
+            for result in results:
+                detections.extend(self.extract_yolo_detections(result))
+
+            detections.sort(key=lambda item: (item["class_name"], item["x1"], item["y1"]))
+            class_counts = {}
+            for detection in detections:
+                cls_name = detection["class_name"]
+                parsed = parse_detection_label(cls_name)
+                if parsed.get("ignored"):
+                    continue
+
+                x1 = detection["x1"]
+                y1 = detection["y1"]
+                x2 = detection["x2"]
+                y2 = detection["y2"]
+                conf = detection["confidence"]
+                cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+                z_mm = self.get_depth_at(cx, cy)
+                if not z_mm:
+                    # SIM: Gazebo 카메라 frustum/range 밖의 픽셀은 NaN으로 옴 →
+                    # 같은 객체에 대해 frame마다 spam됨. throttle로 5초당 한 번만.
+                    self.get_logger().warn(
+                        f"YOLO {cls_name} at ({cx},{cy}): no depth, dropping",
+                        throttle_duration_sec=5.0,
+                    )
+                    continue
+                coords = self.pixel_to_3d(cx, cy, z_mm)
+                color_name = parsed.get("color")
+                shape = parsed.get("shape")
+                category = parsed.get("category")
+                class_counts[cls_name] = class_counts.get(cls_name, 0) + 1
+                object_id = make_detection_id(color_name, category, class_counts[cls_name], shape, parsed.get("name"))
+                coordinates = {
+                    "x": round(coords[0], 1) if coords else cx,
+                    "y": round(coords[1], 1) if coords else cy,
+                    "z": round(coords[2], 1) if coords else (round(z_mm, 1) if z_mm else 0),
+                }
+                bbox = {
+                    "x_min": x1,
+                    "y_min": y1,
+                    "x_max": x2,
+                    "y_max": y2,
+                    "width": x2 - x1,
+                    "height": y2 - y1,
+                    "cx": cx,
+                    "cy": cy,
+                    "mode": detection["bbox_mode"],
+                }
+                if detection.get("obb_points"):
+                    bbox["points"] = detection["obb_points"]
+                obb_angle_deg = detection.get("obb_angle_deg")
+                if obb_angle_deg is not None:
+                    bbox["angle_deg"] = round(float(obb_angle_deg), 2)
+                if detection.get("obb_w") is not None:
+                    bbox["obb_w"] = round(float(detection["obb_w"]), 1)
+                if detection.get("obb_h") is not None:
+                    bbox["obb_h"] = round(float(detection["obb_h"]), 1)
+                grasp_yaw_offset_deg = normalize_grasp_yaw_deg(obb_angle_deg, category, parsed.get("name") or cls_name)
+                obj_record = {
+                    "id": object_id,
+                    "category": category,
+                    "name": parsed.get("name") or cls_name,
+                    "class_name": cls_name,
+                    "color": color_name,
+                    "shape": shape,
+                    "confidence": round(conf, 4),
+                    "bbox": bbox,
+                    "pixel": {"x": cx, "y": cy},
+                    "depth_mm": z_mm,
+                    "coordinate_frame": VISION_COORDINATE_FRAME,
+                    "coordinate_unit": VISION_COORDINATE_UNIT,
+                    "coordinates": coordinates,
+                }
+                if grasp_yaw_offset_deg is not None:
+                    obj_record["grasp_yaw_offset_deg"] = grasp_yaw_offset_deg
+                objects.append(obj_record)
+
+            return {
+                "topic": "/vision/detected_objects",
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "frame_id": VISION_COORDINATE_FRAME,
+                "coordinate_frame": VISION_COORDINATE_FRAME,
+                "coordinate_unit": VISION_COORDINATE_UNIT,
+                "image_width": width,
+                "image_height": height,
+                "total_count": len(objects),
+                "objects": objects,
+            }
+
+        def run_yolo_detection(self):
             if YOLO_PAUSED_FOR_SORT:
                 return
             try:
-                image = self.color_frame.copy()
-                height, width = image.shape[:2]
-                results = self.yolo_model(
-                    image,
-                    verbose=False,
-                    iou=YOLO_IOU,
-                    conf=YOLO_CONF,
-                    agnostic_nms=YOLO_AGNOSTIC_NMS,
-                )
-                objects = []
-                detections = []
-                for result in results:
-                    detections.extend(self.extract_yolo_detections(result))
-
-                detections.sort(key=lambda item: (item["class_name"], item["x1"], item["y1"]))
-                class_counts = {}
-                for detection in detections:
-                    cls_name = detection["class_name"]
-                    parsed = parse_detection_label(cls_name)
-                    if parsed.get("ignored"):
-                        continue
-
-                    x1 = detection["x1"]
-                    y1 = detection["y1"]
-                    x2 = detection["x2"]
-                    y2 = detection["y2"]
-                    conf = detection["confidence"]
-                    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-                    z_mm = self.get_depth_at(cx, cy)
-                    if not z_mm:
-                        # SIM: Gazebo 카메라 frustum/range 밖의 픽셀은 NaN으로 옴 →
-                        # 같은 객체에 대해 frame마다 spam됨. throttle로 5초당 한 번만.
-                        self.get_logger().warn(
-                            f"YOLO {cls_name} at ({cx},{cy}): no depth, dropping",
-                            throttle_duration_sec=5.0,
-                        )
-                        continue
-                    coords = self.pixel_to_3d(cx, cy, z_mm)
-                    color_name = parsed.get("color")
-                    shape = parsed.get("shape")
-                    category = parsed.get("category")
-                    class_counts[cls_name] = class_counts.get(cls_name, 0) + 1
-                    object_id = make_detection_id(color_name, category, class_counts[cls_name], shape, parsed.get("name"))
-                    coordinates = {
-                        "x": round(coords[0], 1) if coords else cx,
-                        "y": round(coords[1], 1) if coords else cy,
-                        "z": round(coords[2], 1) if coords else (round(z_mm, 1) if z_mm else 0),
-                    }
-                    bbox = {
-                        "x_min": x1,
-                        "y_min": y1,
-                        "x_max": x2,
-                        "y_max": y2,
-                        "width": x2 - x1,
-                        "height": y2 - y1,
-                        "cx": cx,
-                        "cy": cy,
-                        "mode": detection["bbox_mode"],
-                    }
-                    if detection.get("obb_points"):
-                        bbox["points"] = detection["obb_points"]
-                    obb_angle_deg = detection.get("obb_angle_deg")
-                    if obb_angle_deg is not None:
-                        bbox["angle_deg"] = round(float(obb_angle_deg), 2)
-                    if detection.get("obb_w") is not None:
-                        bbox["obb_w"] = round(float(detection["obb_w"]), 1)
-                    if detection.get("obb_h") is not None:
-                        bbox["obb_h"] = round(float(detection["obb_h"]), 1)
-                    grasp_yaw_offset_deg = normalize_grasp_yaw_deg(obb_angle_deg, category, parsed.get("name") or cls_name)
-                    obj_record = {
-                        "id": object_id,
-                        "category": category,
-                        "name": parsed.get("name") or cls_name,
-                        "class_name": cls_name,
-                        "color": color_name,
-                        "shape": shape,
-                        "confidence": round(conf, 4),
-                        "bbox": bbox,
-                        "pixel": {"x": cx, "y": cy},
-                        "depth_mm": z_mm,
-                        "coordinate_frame": VISION_COORDINATE_FRAME,
-                        "coordinate_unit": VISION_COORDINATE_UNIT,
-                        "coordinates": coordinates,
-                    }
-                    if grasp_yaw_offset_deg is not None:
-                        obj_record["grasp_yaw_offset_deg"] = grasp_yaw_offset_deg
-                    objects.append(obj_record)
-
-                update_state_and_target("vision", {
-                    "topic": "/vision/detected_objects",
-                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    "frame_id": VISION_COORDINATE_FRAME,
-                    "coordinate_frame": VISION_COORDINATE_FRAME,
-                    "coordinate_unit": VISION_COORDINATE_UNIT,
-                    "image_width": width,
-                    "image_height": height,
-                    "total_count": len(objects),
-                    "objects": objects,
-                })
+                payload = self._build_yolo_payload()
+                if payload is not None:
+                    update_state_and_target("vision", payload)
             except Exception as exc:
                 self.get_logger().warn(f"YOLO detection failed: {exc}")
+
+        def on_refresh_vision(self, msg):
+            """sort_node fresh-detection request handler — pause 무관 1회 실행 후 응답.
+
+            robot_sort_node가 매 item 사이 ORIGIN_POS 복귀 후 호출 — 가장
+            최근 color/depth 프레임으로 fresh YOLO detection을 한 번 돌려
+            /vision/refresh_response로 publish. APP_STATE도 함께 갱신해
+            UI / vision_history snapshot에도 반영.
+            """
+            try:
+                payload = self._build_yolo_payload()
+                if payload is None:
+                    self.get_logger().warn("Refresh vision: YOLO model/frame not ready")
+                    return
+                payload["topic"] = "/vision/refresh_response"
+                update_state_and_target("vision", payload)
+                publisher = VISION_REFRESH_PUBLISHER
+                if publisher is None:
+                    self.get_logger().warn("Refresh vision: publisher not ready")
+                    return
+                out = String()
+                out.data = json.dumps(payload, ensure_ascii=False)
+                publisher.publish(out)
+                self.get_logger().info(f"Refresh vision frame published: {payload['total_count']} objects")
+            except Exception as exc:
+                self.get_logger().warn(f"Refresh vision failed: {exc}")
 
         def draw_detections(self, image):
             if YOLO_PAUSED_FOR_SORT:
