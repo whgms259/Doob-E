@@ -87,6 +87,10 @@ PICK_DESCEND_MM = float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM", "-20.0"))
 # 그리퍼가 ground 안으로 박히는 회귀 발생 (이전 robot_sort_node + integration_yun
 # 검증). default 0 (real-robot 영향 없음). doobe_gazebo.launch.py가 SIM에서 25로 override.
 SORT_PICK_Z_OFFSET_MM = float(os.environ.get("ROBOT_SORT_PICK_Z_OFFSET_MM", "0.0"))
+# SIM drop z offset — Firebase bin_positions[*].z는 real-robot flange 기준. SIM의
+# attach_link 좌표계로 변환하려면 -185mm 보정 (이전 robot_sort_node 검증값).
+# real-robot에선 default 0 (영향 없음). SIM_MODE=True일 때만 _resolve_sort_plan이 적용.
+SIM_DROP_Z_OFFSET_MM = float(os.environ.get("ROBOT_SORT_SIM_DROP_Z_OFFSET_MM", "-185.0"))
 
 
 # ===========================================================================
@@ -1093,12 +1097,17 @@ class RobotMotionNode(DoobENode):
                 base_coords["x"], base_coords["y"], base_coords["z"] + SORT_PICK_Z_OFFSET_MM,
                 ORIGIN_POS[3], ORIGIN_POS[4], pick_rz,
             ]
+            drop_pose_adjusted = [float(v) for v in drop_pose[:6]]
+            if SIM_MODE:
+                # Firebase bin_positions[*].z는 real-flange 기준 — sim attach_link
+                # 좌표계로 변환 (-185mm). robot_sort_node 검증 패턴.
+                drop_pose_adjusted[2] += SIM_DROP_Z_OFFSET_MM
             plan.append({
                 "object": obj,
                 "item_label": item_label,
                 "coordinate_source": source,
                 "pick_pose": pick_pose,
-                "drop_pose": [float(v) for v in drop_pose[:6]],
+                "drop_pose": drop_pose_adjusted,
                 "grasp_yaw_offset_deg": yaw_offset_val,
             })
         return plan, errors

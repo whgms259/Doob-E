@@ -98,16 +98,24 @@ def generate_launch_description():
             # 곧장 obj.z로 강하해 attach_link가 fingertip 15mm 위 → fingertip = obj.z-15+descend
             # 으로 ground 침범. 25로 올리면 fingertip이 ground 위 8mm (너트 중간) 위치.
             'ROBOT_SORT_PICK_Z_OFFSET_MM':   '25.0',
-            # 강하 거리 — SIM calibrate -15mm (baseline -20보다 5mm 짧음). DEFAULT_DESCEND_OVERRIDES
-            # (red_bolt -20, bolt -30, nut -17, tool -15)는 real-robot 기준. SIM은 글로벌 fallback 사용.
-            'ROBOT_SORT_PICK_DESCEND_MM':    '-15.0',
+            # 강하 거리 — SIM calibrate -15mm (baseline -20보다 5mm 짧음). 글로벌 fallback.
+            # robot_motion_node DEFAULT_DESCEND_OVERRIDES (red_bolt -20, bolt -30, nut -17, tool -15)는
+            # real-robot 캘리브라 SIM에 맞지 않음 → 아래 selector별 env로 -15 통일 override.
+            'ROBOT_SORT_PICK_DESCEND_MM':                 '-15.0',
+            'ROBOT_SORT_PICK_DESCEND_MM_red_bolt':        '-15.0',
+            'ROBOT_SORT_PICK_DESCEND_MM_bolt':            '-15.0',
+            'ROBOT_SORT_PICK_DESCEND_MM_nut':             '-15.0',
+            'ROBOT_SORT_PICK_DESCEND_MM_tool':            '-15.0',
             # SIM 기준 home pose — sim_dsr_shim에서 검증된 attach_link HOME 좌표.
             # robot_motion_node default는 real-robot용이라 SIM에선 충돌. ORIGIN_POS 값이
             # _resolve_sort_plan의 pick_rz와 refresh_remaining_plan의 home 복귀 둘 다 사용.
             'ROBOT_SORT_ORIGIN_POS':         '367.93,6.11,234.42,-117.40,179.97,-27.39',
-            # SIM transit Z — 위 ORIGIN_POS의 z(234.42)보다 낮으면 transit이 작동 안 함.
-            # 객체 lift 충분한 안전 고도로 280mm 설정 (객체 13mm + lift 마진 + transit gap).
-            'ROBOT_MOTION_TRANSIT_Z_MM':     '280.0',
+            # SIM transit Z — ORIGIN_POS.z(234.42)와 동일하게 설정. real-robot default 425는
+            # SIM에서 IK 풀이 실패하는 영역. 234로 가면 home과 같은 z이라 reachability 보장.
+            'ROBOT_MOTION_TRANSIT_Z_MM':     '234.42',
+            # SIM drop z offset — Firebase bin_positions의 real-flange z를 SIM attach_link로
+            # 변환 (-185mm). 이전 robot_sort_node에서 검증된 값. real-robot은 default 0.
+            'ROBOT_SORT_SIM_DROP_Z_OFFSET_MM': '-185.0',
             # SIM에선 자동 home 복귀 비활성 (Firebase process2 미가용).
             # 대신 refresh_remaining_plan이 매 item 사이 ORIGIN_POS 복귀 처리.
             'ROBOT_MOTION_RETURN_HOME':      '0',
