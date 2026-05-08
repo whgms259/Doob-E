@@ -96,6 +96,11 @@ class VisionNode(DoobENode):
         self.yolo_enabled = os.environ.get("ROBOT_YOLO_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
         self.yolo_model_path = os.environ.get("ROBOT_YOLO_MODEL", DEFAULT_YOLO_MODEL_PATH)
         self.yolo_fps = float(os.environ.get("ROBOT_YOLO_FPS", "5"))
+        # Inference thresholds — ultralytics defaults: conf=0.25, iou=0.7.
+        # 인식률 낮은 클래스(예: 빨간 볼트)에 대응하려면 conf를 0.15~0.20으로 낮춰 시도.
+        # 단, 일괄 적용이라 다른 클래스 false positive도 같이 늘어남에 유의.
+        self.yolo_conf = float(os.environ.get("ROBOT_YOLO_CONF", "0.25"))
+        self.yolo_iou = float(os.environ.get("ROBOT_YOLO_IOU", "0.7"))
         self.yolo_set_classes_env = os.environ.get("ROBOT_YOLO_SET_CLASSES", "auto")
         self.yolo_label_schema = os.environ.get(
             "ROBOT_YOLO_LABEL_SCHEMA",
@@ -138,6 +143,7 @@ class VisionNode(DoobENode):
         self.get_logger().info(
             f"vision_node ready — yolo={'on' if self.yolo_enabled else 'off'} "
             f"model={self.yolo_model_path} fps={self.yolo_fps} "
+            f"conf={self.yolo_conf} iou={self.yolo_iou} "
             f"schema={self.yolo_label_schema} frame={self.coordinate_frame}"
         )
 
@@ -229,7 +235,7 @@ class VisionNode(DoobENode):
         try:
             image = self.color_frame.copy()
             height, width = image.shape[:2]
-            results = self.yolo_model(image, verbose=False)
+            results = self.yolo_model(image, verbose=False, conf=self.yolo_conf, iou=self.yolo_iou)
         except Exception as exc:                       # noqa: BLE001
             self.get_logger().warning(f"YOLO inference failed: {exc}")
             return

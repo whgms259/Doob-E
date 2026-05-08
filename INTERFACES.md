@@ -29,7 +29,7 @@
     {
       "id": "obj_002",
       "category": "tool",
-      "name": "wrench",
+      "name": "monkey",
       "color": null,
       "shape": null,
       "coordinates": { "x": 400.1, "y": 120.5, "z": 20.0 }
@@ -42,7 +42,7 @@
 - `category`: `"bolt"` | `"nut"` | `"tool"`
 - `color`: `"red"` | `"yellow"` | `"green"` | `"blue"` | `null` (도구는 null)
 - `shape`: `"square"` | `"triangle"` | `"hexagon"` | `"cross"` | `null` (도구는 null)
-- `name`: 도구 이름 (`"hammer"` | `"wrench"` | `"plier"` | `"driver"` | `"box_end"` | `"monkey"`). 도구가 아니면 null 또는 omit
+- `name`: 도구 이름 (`"hammer"` | `"driver"` | `"plier"` | `"box_end"` | `"monkey"`). 도구가 아니면 null 또는 omit
 - `coordinates`: 카메라 optical frame 기준, 단위 mm
 
 ---
@@ -234,9 +234,10 @@
 | `stt_node` | `/system/command` | `/voice/wake_word` |
 | `vision_node` | `/vision/detected_objects` | `/camera/*` (외부) |
 | `target_selector_node` | `/robot/target_candidate`, `/robot/sort_task` | `/system/command`, `/vision/detected_objects`, `/robot/status` |
-| `robot_action_node` | `/robot/status` | `/robot/target_candidate` |
-| `robot_sort_node` | `/robot/status` | `/robot/sort_task` |
+| `robot_motion_node` | `/robot/status` | `/robot/target_candidate`, `/robot/sort_task` |
 | `web_bridge_node` | `/system/command` (manual injection) | 위 모든 토픽 + `/camera/*` + HTTP `:8000` |
+
+> `robot_motion_node`는 단일 motion 노드 — pick(들어줘) + sort(정리해줘)를 mutual-exclusion으로 처리. 한 로봇 = 한 motion 노드 원칙. 단발 pick은 `_execute_pick`(approach→close→transit lift)에서 종료, sort는 `_execute_pick`+`_deliver_to`(drop_high→drop→open) 루프로 N개 처리.
 
 ---
 

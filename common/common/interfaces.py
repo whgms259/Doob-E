@@ -44,7 +44,7 @@ class PrimaryCriteria(str, Enum):
 KNOWN_CATEGORIES = {"bolt", "nut", "tool"}
 KNOWN_COLORS = {"red", "yellow", "green", "blue"}
 KNOWN_SHAPES = {"square", "triangle", "hexagon", "cross"}
-KNOWN_TOOL_NAMES = {"hammer", "wrench", "plier", "driver", "box_end", "monkey"}
+KNOWN_TOOL_NAMES = {"hammer", "driver", "plier", "box_end", "monkey"}
 
 
 def now_iso() -> str:

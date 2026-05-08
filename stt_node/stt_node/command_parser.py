@@ -16,7 +16,7 @@ system_prompt = """
 - 색상: red, blue, green
 - 모양 (너트만): square, hexagon, cross
 - 카테고리: nut, bolt, tool
-- 공구 이름: hammer, driver, wrench, plier, multi
+- 공구 이름: hammer, driver, plier, box_end, monkey
 
 예시:
 - "red"               = 빨강 모두
@@ -75,6 +75,18 @@ system_prompt = """
 
 입력: "빨강만 빼고 정리해줘"
 출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":["red"],"keep":[],"destinations":null}
+
+입력: "볼트만 남기고 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["nut","tool"],"exclude":[],"keep":[],"destinations":null}
+
+입력: "초록 너트 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["nut"],"exclude":["red","blue","yellow"],"keep":[],"destinations":null}
+
+입력: "빨간 볼트만 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["bolt"],"exclude":["blue","green","yellow"],"keep":[],"destinations":null}
+
+입력: "망치만 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["tool"],"exclude":["tool_driver","tool_plier","tool_box_end","tool_monkey"],"keep":[],"destinations":null}
 
 입력: "초록 볼트 2개 남기고 정리해줘"
 출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":[],"keep":[{"selector":"green_bolt","count":2}],"destinations":null}

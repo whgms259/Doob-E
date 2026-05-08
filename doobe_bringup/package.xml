@@ -3,7 +3,7 @@
 <package format="3">
   <name>doobe_bringup</name>
   <version>0.1.0</version>
-  <description>DooB-E 6-node bringup launch files + integration smoke tests. Boots wake_word_node + stt_node + vision_node + target_selector_node + web_bridge_node together with the Phase 1.6 robot_action_node / robot_sort_node scripts.</description>
+  <description>DooB-E 6-node bringup launch files + integration smoke tests + ops utilities (robot_home recovery). Boots wake_word_node + stt_node + vision_node + target_selector_node + web_bridge_node + robot_motion_node (단일 motion 노드 — pick + sort 통합).</description>
   <maintainer email="sunq0726@gmail.com">성선규</maintainer>
   <license>TODO</license>
 
@@ -12,6 +12,7 @@
   <exec_depend>vision_node</exec_depend>
   <exec_depend>target_selector_node</exec_depend>
   <exec_depend>web_bridge_node</exec_depend>
+  <exec_depend>robot_motion_node</exec_depend>
   <exec_depend>common</exec_depend>
 
   <test_depend>python3-pytest</test_depend>

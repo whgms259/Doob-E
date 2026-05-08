@@ -1,377 +1,239 @@
-# Doob-E Web + Robot Pick 실행 방법
+# DooB-E — 정비소 도우미 로봇 시스템
 
-Doob-E는 두산로보틱스 M0609, RealSense depth camera, YOLO, wake word, STT/LLM, TTS, ROS2를 연결한 정비소 도우미 로봇 웹 시스템입니다.
+Doob-E는 두산로보틱스 M0609 + RealSense + YOLO + wake word + STT/LLM + TTS + ROS2를 연결한 정비소 도우미 로봇 시스템입니다.
 
-현재 구현 범위는 다음과 같습니다.
+핵심 기능:
 
-- 웹 UI에서 RealSense 화면, YOLO 감지 결과, 현재 타겟, 로봇 상태 확인
-- "두비야" wake word 이후 음성 명령 녹음
-- STT/LLM으로 command JSON 생성
-- YOLO 결과와 command를 매칭해서 target 선택
-- "잡아줘/집어줘" 의도가 있을 때만 로봇 액션 노드로 target publish
-- 로봇이 대상 위로 이동하고, 설정에 따라 pick 동작 수행
-- "정리해줘" 명령은 sort task로 분리하여 정리 노드에서 dry-run/실행 가능
-- TTS 응답과 메인 화면 자막 표시
+- 웹 UI (포트 8000): RealSense 실시간 화면, YOLO 감지 결과, 명령·로봇 상태 모니터
+- "두비야" wake word → 5초 녹음 → STT → LLM command JSON
+- YOLO 감지 결과와 command 매칭 → 단일 pick("들어줘"/"잡아줘") 또는 배치 정리("정리해줘") 분기
+- Doosan M0609 모터 제어 (Firebase 정리통 좌표 사용)
+- TTS 응답 + 화면 자막
 
-place/sort는 별도 `robot_sort_node.py`로 분리되어 있으며, 기본은 dry-run입니다.
+---
 
-## 1. 브랜치 준비
+## 1. 시스템 구조 — 6개 ROS2 노드 + 1개 통합 launch
 
-```bash
-cd ~/doobE/src
-git fetch origin
-git switch sh_integration_catch
+```
+wake_word_node      마이크 단독 점유, 5초 녹음 → /voice/wake_word
+stt_node            /voice/wake_word → STT(gpt-4o-transcribe) → LLM(gpt-4o) → /system/command
+vision_node         RealSense + YOLO → /vision/detected_objects
+target_selector_node  /system/command + /vision/* 매칭 → /robot/target_candidate or /robot/sort_task
+web_bridge_node     모든 토픽 sub + HTTP UI :8000
+robot_motion_node   /robot/target_candidate + /robot/sort_task → DSR M0609 모션 → /robot/status
 ```
 
-빌드가 필요한 경우:
+자세한 노드 책임 / 토픽 스키마 / 상태 어휘는 [INTERFACES.md](INTERFACES.md) (Single Source of Truth) 참고. 노드화 작업 계획은 [NODIFICATION_PLAN.md](NODIFICATION_PLAN.md), Stage별 검증 절차는 [doobe_bringup/RUNBOOK.md](doobe_bringup/RUNBOOK.md).
+
+---
+
+## 2. 클론 후 셋업 (gitignored 파일 직접 배치)
+
+보안·용량 사유로 git에 안 올라가는 파일 4개를 본인 머신에 직접 배치해야 합니다. 절차는 워크스페이스 루트의 [`클론_후_배치파일.md`](../클론_후_배치파일.md) 참고:
+
+| # | 파일 | 위치 | 출처 |
+|---|---|---|---|
+| 1 | OpenAI API 키 (`.env`) | `src/stt_node/stt_node/.env` | 팀 슬랙·노션 |
+| 2 | YOLO 가중치 (`best.pt`, ~53MB) | `src/vision_node/vision_node/models/best.pt` | 팀 드라이브 (vision팀) |
+| 3 | wake word 분류기 (`doobE.pkl`) | `src/wake_word_node/wake_word_node/models/doobE.pkl` | 팀 드라이브 |
+| 4 | Firebase 서비스 키 | `src/robot_motion_node/robot_motion_node/serviceAccountKey.json` | 팀 슬랙·노션 (`bingsu-robot-8ee64`) |
+
+---
+
+## 3. 빌드 + 환경 셋업
 
 ```bash
 cd ~/doobE
 colcon build --symlink-install
+source install/setup.bash      # bashrc에 자동소싱 등록돼 있으면 새 셸 열기
 ```
 
-## 2. 공통 환경 설정
-
-새 터미널을 열 때마다 먼저 실행합니다.
-
+bashrc에 다음이 있으면 새 셸 자동 활성:
 ```bash
 source /opt/ros/humble/setup.bash
-cd ~/doobE
-source install/setup.bash
+source ~/cobot_ws/install/setup.bash      # roboton bringup
+source ~/doobE/install/setup.bash         # 본 워크스페이스
 ```
 
-팀원마다 `ROS_DOMAIN_ID`가 다를 수 있으므로 본인 환경에 맞게 설정합니다.
+---
 
+## 4. 실행 — 3개 터미널
+
+### 터미널 1 — Doosan M0609 bringup
 ```bash
-export ROS_DOMAIN_ID=본인_DOMAIN_ID
+roboton           # 실기 (192.168.1.100:12345)
+# 또는: virtualon  # 가상 (127.0.0.1:12345)
 ```
 
-예시:
-
+### 터미널 2 — RealSense
 ```bash
-export ROS_DOMAIN_ID=74
+ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true
 ```
 
-## 3. YOLO 모델 파일
+### 터미널 3 — DooB-E 6 노드 통합 launch
 
-현재 웹 서버는 `robot_web/best.pt`가 있으면 이 모델을 기본으로 사용합니다.
-
-```text
-~/doobE/src/robot_web/best.pt
-```
-
-이 파일은 GitHub에 올리지 않습니다. `.gitignore`에 `*.pt`가 포함되어 있습니다.
-
-다른 위치의 모델을 직접 지정하려면:
-
+기본 (DRY_RUN, 모터 안 움직임 — 첫 셋업·골든패스 검증용):
 ```bash
-cd ~/doobE/src/robot_web
-ROBOT_YOLO_MODEL=/path/to/best.pt \
-ROBOT_YOLO_SET_CLASSES=0 \
-ROBOT_YOLO_LABEL_SCHEMA=sungyu_nut \
-python3 server.py
+ros2 launch doobe_bringup all.launch.py
 ```
 
-`sungyu_nut` 라벨 예시:
-
-```text
-R_T_N -> red triangle nut
-B_H_N -> blue hexagon nut
-Y_R_N -> yellow square nut
-HAND  -> ignored
-```
-
-## 4. 실행 순서
-
-### 터미널 1: 로봇 bringup
-
-팀에서 사용하는 M0609 bringup을 실행합니다.
-
+실모션 (pick + sort 모두 실행):
 ```bash
-# 팀 bringup 명령 사용
+ros2 launch doobe_bringup all.launch.py \
+  dry_run:=false execute_pick:=true execute_sort:=true
 ```
 
-### 터미널 2: RealSense 노드
+브라우저 접속: `http://localhost:8000` (다른 PC: `http://서버_IP:8000`)
 
-팀에서 사용하는 RealSense 실행 명령을 사용합니다.
-
+머신마다 마이크 인덱스가 다른 경우:
 ```bash
-realsense
+export ROBOT_WAKE_WORD_DEVICE=10   # python3 -m sounddevice로 인덱스 확인 후
 ```
 
-웹 서버는 기본적으로 아래 토픽을 구독합니다.
+---
 
-```text
-/camera/camera/color/image_raw
-/camera/camera/aligned_depth_to_color/image_raw
-/camera/camera/color/camera_info
-```
-
-토픽명이 다르면 실행할 때 환경변수로 바꿀 수 있습니다.
-
-```bash
-ROBOT_COLOR_TOPIC=/actual/color/topic \
-ROBOT_DEPTH_TOPIC=/actual/depth/topic \
-ROBOT_CAMERA_INFO_TOPIC=/actual/camera_info/topic \
-python3 server.py
-```
-
-### 터미널 3: 웹 서버
-
-```bash
-source /opt/ros/humble/setup.bash
-cd ~/doobE
-source install/setup.bash
-export ROS_DOMAIN_ID=본인_DOMAIN_ID
-
-cd ~/doobE/src/robot_web
-python3 server.py
-```
-
-브라우저 접속:
-
-```text
-http://127.0.0.1:8000
-```
-
-다른 노트북에서 접속하려면 같은 네트워크에서 서버 PC IP를 사용합니다.
-
-```text
-http://서버_PC_IP:8000
-```
-
-### 터미널 4: 로봇 액션 노드
-
-단일 물체를 "잡아줘"로 집는 노드입니다.
-
-안전 확인용 dry-run:
-
-```bash
-source /opt/ros/humble/setup.bash
-cd ~/doobE
-source install/setup.bash
-export ROS_DOMAIN_ID=본인_DOMAIN_ID
-
-cd ~/doobE/src/robot_web
-python3 robot_action_node.py
-```
-
-이 모드는 `DRY_RUN=True`라서 로봇이 움직이지 않고 좌표/pose 계산 로그만 확인합니다.
-
-대상 위 approach 위치까지만 이동:
-
-```bash
-cd ~/doobE/src/robot_web
-ROBOT_ACTION_DRY_RUN=0 ROBOT_ENABLE_PICK=0 python3 robot_action_node.py
-```
-
-실제 pick 실행:
-
-```bash
-cd ~/doobE/src/robot_web
-ROBOT_ACTION_DRY_RUN=0 ROBOT_ENABLE_PICK=1 python3 robot_action_node.py
-```
-
-### 터미널 5: 정리/상자 이동 노드
-
-여러 물체를 "정리해줘"로 상자/슬롯에 옮기는 노드입니다.
-
-기본 dry-run:
-
-```bash
-source /opt/ros/humble/setup.bash
-cd ~/doobE
-source install/setup.bash
-export ROS_DOMAIN_ID=본인_DOMAIN_ID
-
-cd ~/doobE/src/robot_web
-python3 robot_sort_node.py
-```
-
-Firebase 대신 팀원이 준 슬롯 좌표 JSON을 직접 쓰려면:
-
-```bash
-cd ~/doobE/src/robot_web
-ROBOT_BIN_POSITIONS_JSON=/path/to/bin_positions.json python3 robot_sort_node.py
-```
-
-실제 sort/place 실행:
-
-```bash
-cd ~/doobE/src/robot_web
-ROBOT_SORT_DRY_RUN=0 ROBOT_EXECUTE_SORT=1 ROBOT_BIN_POSITIONS_JSON=/path/to/bin_positions.json python3 robot_sort_node.py
-```
-
-속도를 낮춰 테스트하려면:
-
-```bash
-ROBOT_SORT_DRY_RUN=0 ROBOT_EXECUTE_SORT=1 \
-ROBOT_SORT_VEL=10 ROBOT_SORT_ACC=10 \
-ROBOT_BIN_POSITIONS_JSON=/path/to/bin_positions.json \
-python3 robot_sort_node.py
-```
-
-## 5. 음성 명령 예시
-
-웹 서버가 켜진 상태에서 말합니다.
+## 5. 음성 명령 시나리오
 
 ```text
 두비야
-빨간 너트 잡아줘
+작업대 정리해줘                    → 모든 객체를 카테고리별 정리통으로
+빨간 너트 정리해줘                 → 빨간 너트만 (다른 색 너트는 제외)
+초록 볼트 2개 남기고 정리해줘      → 초록 볼트 2개 보존, 나머지 정리
+망치만 정리해줘                    → 망치만 (다른 도구는 제외)
+빨간 볼트 잡아줘                   → 단발 pick: 빨간 볼트 1개 들고 home 복귀
+정지                              → 즉시 중단
 ```
 
-모양까지 지정할 수 있습니다.
+---
 
-```text
-두비야
-빨간 삼각 너트 잡아줘
+## 6. 동작 튜닝 — 환경변수
+
+env로 prefix해서 launch 시 동적 조정 가능. 적정값 발견 시 [`robot_motion_node/robot_motion_node.py`](robot_motion_node/robot_motion_node/robot_motion_node.py)의 default 직접 수정.
+
+### 모션 속도 (현재 default: 90/40 — 시연 임팩트 우선)
+| 변수 | default | 의미 |
+|---|---|---|
+| `ROBOT_SORT_VEL` / `ROBOT_SORT_ACC` | 90 | sort transit 속도/가속도 |
+| `ROBOT_SORT_PICK_VEL` / `ROBOT_SORT_PICK_ACC` | 40 | sort pick descend/lift 속도 |
+| `ROBOT_APPROACH_VEL` / `ROBOT_APPROACH_ACC` | 20 | 단발 pick approach 속도 |
+| `ROBOT_PICK_VEL` / `ROBOT_PICK_ACC` | 10 | 단발 pick descend 속도 |
+
+### Pick descend 깊이 (selector 기반 매칭 — 더 구체적인 selector 우선)
+하드코딩 default ([robot_motion_node.py](robot_motion_node/robot_motion_node/robot_motion_node.py)의 `DEFAULT_DESCEND_OVERRIDES`):
+```
+red_bolt: -20 mm    # 빨간 볼트만
+bolt:     -30 mm    # 빨강 외 모든 볼트
+nut:      -17 mm    # 모든 너트
+tool:     -15 mm    # 모든 도구
+```
+env 패턴: `ROBOT_SORT_PICK_DESCEND_MM_<selector>` 형식 (selector는 `parse_selector` 문법 — `red_bolt`, `yellow_square_nut`, `tool_hammer` 등):
+```bash
+ROBOT_SORT_PICK_DESCEND_MM_RED_BOLT=-25 \
+ROBOT_SORT_PICK_DESCEND_MM_BLUE_BOLT=-32 \
+ros2 launch doobe_bringup all.launch.py dry_run:=false execute_pick:=true execute_sort:=true
 ```
 
-정리 명령:
+### YOLO 인식 임계값
+| 변수 | default | 의미 |
+|---|---|---|
+| `ROBOT_YOLO_CONF` | 0.25 | 인식률 낮을 때 0.20 또는 0.15 시도 |
+| `ROBOT_YOLO_IOU` | 0.7 | NMS IoU. 인접 객체 흡수 줄이려면 0.5 |
 
-```text
-두비야
-작업대 위 너트 전부 정리해줘
-```
+### 기타
+| 변수 | default | 의미 |
+|---|---|---|
+| `ROBOT_MOTION_RETURN_HOME` | 1 | 작업 종료 후 기준좌표 자동 복귀 (0=비활성화) |
+| `ROBOT_MOTION_TRANSIT_Z_MM` | 425.07 | pick 후 lift 절대 Z (Firebase 복귀좌표 fallback) |
+| `ROBOT_BIN_POSITIONS_JSON` | (없음) | Firebase 대신 로컬 JSON에서 정리통 좌표 사용 |
 
-제외 조건도 command JSON에 들어오면 반영됩니다.
+---
 
-```text
-두비야
-빨간 사각 너트 빼고 정리해줘
-```
+## 7. 운영 유틸 — 강제종료 후 홈 복귀
 
-대상만 말하면 로봇은 움직이지 않고 웹/TTS가 되묻습니다.
-
-```text
-두비야
-빨간 너트
-```
-
-응답:
-
-```text
-어떻게 해드릴까요?
-```
-
-## 6. Pick 높이 보정
-
-물체마다 잡기 좋은 높이가 다릅니다. 현재 기본 pick z offset은 `-30mm`입니다.
-
-너트가 너무 깊게 잡히면 덜 내려가게 설정합니다.
+작업 도중 강제종료(Ctrl+C)했거나 임의 자세에서 시작할 때 안전하게 홈 자세로 복귀:
 
 ```bash
-cd ~/doobE/src/robot_web
-ROBOT_ACTION_DRY_RUN=0 ROBOT_ENABLE_PICK=1 ROBOT_PICK_Z_OFFSET_MM=-10 python3 robot_action_node.py
+ros2 run doobe_bringup robot_home
 ```
 
-추천 시작값:
+bashrc alias 권장: `alias dhome='ros2 run doobe_bringup robot_home'`
+
+내부 동작: Firebase `process2['기준좌표']`의 j1~j6로 movej (없으면 하드코딩 fallback) → 도달 후 그리퍼 자동 open. 자세한 옵션은 [robot_home.py docstring](doobe_bringup/doobe_bringup/robot_home.py).
+
+> ⚠ launch가 떠 있는 상태에서 `dhome` 호출하면 DSR API 단일 lock 충돌로 hang 가능. launch 종료 후 호출 권장 (사전 감지 WARN 메시지 표시됨).
+
+---
+
+## 8. 주요 토픽 — 책임 매트릭스
+
+| 노드 | 발행 | 구독 |
+|---|---|---|
+| `wake_word_node` | `/voice/wake_word` | — |
+| `stt_node` | `/system/command` | `/voice/wake_word` |
+| `vision_node` | `/vision/detected_objects` | `/camera/*` |
+| `target_selector_node` | `/robot/target_candidate`, `/robot/sort_task` | `/system/command`, `/vision/detected_objects`, `/robot/status` |
+| `robot_motion_node` | `/robot/status` | `/robot/target_candidate`, `/robot/sort_task` |
+| `web_bridge_node` | `/system/command` (manual injection) | 위 모든 토픽 + `/camera/*` + HTTP `:8000` |
+
+JSON 페이로드 스키마는 [INTERFACES.md](INTERFACES.md) 참고.
+
+---
+
+## 9. 데이터 흐름
 
 ```text
-너트: -10mm ~ -15mm
-볼트: -30mm 근처
+"두비야 빨간 볼트 잡아줘"
+ → wake_word_node: 5초 녹음 → /voice/wake_word
+ → stt_node: STT → command JSON → /system/command (action=sort, raw_text 포함)
+ → target_selector_node: raw_text의 "잡" 키워드 감지 → pick 분기
+ → /robot/target_candidate publish
+ → robot_motion_node: approach → pick_pose → close gripper → transit Z lift
+ → 기준좌표 자동 복귀
+ → /robot/status publish (state=idle, phase=picked)
+ → web_bridge_node: UI 갱신 + TTS "집기 완료했습니다"
 ```
-
-값의 의미:
 
 ```text
--5   -> 덜 내려감
--10  -> 너트 추천 시작값
--30  -> 기존 기본값
--40  -> 더 깊게 내려감
+"두비야 작업대 정리해줘"
+ → ... → /system/command (action=sort)
+ → target_selector_node: "정리" 키워드 → sort 분기, vision N프레임 안정화
+ → /robot/sort_task publish (객체 리스트)
+ → robot_motion_node: 객체별 pick → drop_pose (Firebase) 루프
+ → 마지막 객체 후 기준좌표 자동 복귀
+ → /robot/status publish (state=idle, task_progress=N/N)
 ```
 
-## 7. 주요 ROS2 토픽
+---
 
-Vision 감지 결과:
+## 10. 주의사항
 
-```text
-/vision/detected_objects
+- `.env`, `*.pt`, `serviceAccountKey.json` 등 gitignored 파일은 본인 머신에 직접 배치 ([클론_후_배치파일.md](../클론_후_배치파일.md))
+- 처음 실제 로봇 테스트는 반드시 `dry_run:=true` (default)로 좌표/시퀀스 검증
+- 그 다음 `dry_run:=false execute_pick:=true execute_sort:=false`로 단일 pick 검증
+- 마지막 `execute_sort:=true`까지 모두 켜고 정리 시나리오 실행
+- 실모션 시 주변을 비우고 첫 사이클은 *대기 상태*에서 관찰 권장
+- `ROS_DOMAIN_ID`는 팀원마다 다를 수 있음 — 본인 환경에 맞게 설정
+
+---
+
+## 11. 협동 2 과정 시연 명령 (참고)
+
+```bash
+# 터미널 1
+roboton
+
+# 터미널 2
+ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true
+
+# 터미널 3 — 시연 캘리브 검증된 default 그대로 사용
+ros2 launch doobe_bringup all.launch.py \
+  dry_run:=false execute_pick:=true execute_sort:=true
 ```
 
-웹 서버가 내부 상태로 정규화해서 화면에 표시합니다.
-
-로봇 타겟 후보:
-
-```text
-/robot/target_candidate
+env override가 필요한 캘리브레이션 미세조정 시:
+```bash
+ROBOT_SORT_PICK_DESCEND_MM_RED_BOLT=-22 \
+ROBOT_YOLO_CONF=0.18 \
+ros2 launch doobe_bringup all.launch.py \
+  dry_run:=false execute_pick:=true execute_sort:=true
 ```
-
-웹 서버가 음성 명령과 YOLO 결과를 매칭한 뒤 `robot_action_node.py`로 보내는 토픽입니다.
-
-정리 작업:
-
-```text
-/robot/sort_task
-```
-
-웹 서버가 `sort` 명령과 현재 vision 데이터를 묶어서 `robot_sort_node.py`로 보내는 토픽입니다.
-
-로봇 상태:
-
-```text
-/robot/status
-```
-
-로봇 액션 노드가 현재 상태를 웹 화면으로 보내는 토픽입니다.
-
-## 8. 데이터 흐름
-
-```text
-Wake word
--> 5초 음성 녹음
--> STT
--> LLM command JSON
--> YOLO 감지 결과와 조건 매칭
--> "잡아/집어/가져" 의도 확인
--> /robot/target_candidate publish
--> robot_action_node.py
--> camera 좌표 또는 robot base 좌표 해석
--> approach / pick
--> /robot/status publish
--> 웹 UI + TTS + 자막 출력
-```
-
-정리 명령일 때:
-
-```text
-Wake word
--> STT
--> LLM command JSON(action=sort)
--> 현재 YOLO 감지 결과와 command를 /robot/sort_task로 publish
--> robot_sort_node.py
--> Firebase 또는 JSON에서 목적지 슬롯 좌표 조회
--> pick
--> place
--> /robot/status publish
--> 웹 UI + TTS + 자막 출력
-```
-
-자세한 통합 구조는 아래 문서를 참고합니다.
-
-```text
-robot_web/INTEGRATION_FLOW.md
-```
-
-## 9. 주의사항
-
-- `.env` 파일은 GitHub에 올리지 않습니다.
-- OpenAI API Key는 브라우저 `app.js`에 넣지 않습니다.
-- `best.pt` 같은 모델 파일은 GitHub에 올리지 않습니다.
-- 처음 실제 로봇 테스트는 반드시 `DRY_RUN=True`로 좌표를 먼저 확인합니다.
-- 그 다음 `ROBOT_ENABLE_PICK=0`으로 approach 위치만 확인합니다.
-- 마지막에 `ROBOT_ENABLE_PICK=1`로 실제 pick을 실행합니다.
-- 정리 노드는 `ROBOT_SORT_DRY_RUN=0 ROBOT_EXECUTE_SORT=1`을 둘 다 켜야 실제로 움직입니다.
-- 실제 로봇을 움직일 때는 주변을 비우고 낮은 속도로 먼저 테스트합니다.
-- `ROS_DOMAIN_ID`는 팀원마다 다를 수 있으므로 본인 환경값을 사용합니다.
-
-## 10. 실행 방법(협동 2 과정 기준) 
-
--roboton (alias)
--realsense (alias)
--python3 server.py
--ROBOT_SORT_DRY_RUN=0 ROBOT_EXECUTE_SORT=1 ROBOT_SORT_VEL=50 ROBOT_SORT_ACC=50 ROBOT_SORT_PICK_VEL=20 ROBOT_SORT_PICK_ACC=20 ROBOT_SORT_PICK_DESCEND_MM_NUT=-17  ROBOT_SORT_PICK_DESCEND_MM_BOLT=-30 ROBOT_SORT_PICK_DESCEND_MM_TOOL=-15 python3 robot_sort_node.py 
-# 내부 값들은 보정을 위한 값들로 확정지은 후, 코드에 반영
-
-
-

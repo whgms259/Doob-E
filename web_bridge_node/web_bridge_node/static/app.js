@@ -54,9 +54,13 @@ let sortCompletedIds = new Set();
 let prevSortCurrentId = null;
 let prevSortActive = false;
 
+// INTERFACES.md §3 5-enum + dialog states. motion 노드는 idle/moving/picking/placing/error만 emit하고
+// task 진행은 phase + task_progress로 표현. dialog (web_bridge_node 내부)는 sort_requested 유지.
 const SORT_ACTIVE_STATES = new Set([
-    "sort_requested", "sorting", "sort_item_ready",
-    "moving", "picking", "placing", "sort_item_done",
+    "sort_requested",   // dialog: sort task will execute
+    "moving",           // motion: between picks / to drop
+    "picking",          // motion: gripper closing
+    "placing",          // motion: gripper opening at slot
 ]);
 
 function isSortInProgressState(state) {
@@ -126,6 +130,40 @@ let appState = normalizeAppState({
     robot: initialRobotState
 });
 let remainingSnapshot = null;
+
+// Task-active snapshot — 작업 시작 시 raw_text + vision objects 동결.
+// Operator Command, Work Queue, Remaining Objects 모두 작업 진행 중 깜빡거림 방지.
+// 상태 전환: 활성(target_locked/sort_requested/moving/picking/placing) 진입 시 캡처,
+// 비활성(idle/error/target_preview/waiting_target) 진입 시 release.
+let taskSnapshot = null;
+
+function isTaskActive(robotState) {
+    return [
+        "target_locked",     // dialog: pick 직전
+        "sort_requested",    // dialog: sort 직전
+        "moving", "picking", "placing",  // motion: 실행 중
+    ].includes(robotState);
+}
+
+function syncTaskSnapshot(state) {
+    const robot = state.robot || {};
+    const command = state.command || {};
+    if (!isTaskActive(robot.state)) {
+        // 비활성 상태 — release하여 라이브 데이터로 fallback
+        taskSnapshot = null;
+        return;
+    }
+    const commandId = command.command_id || null;
+    if (!taskSnapshot || taskSnapshot.commandId !== commandId) {
+        taskSnapshot = {
+            commandId,
+            rawText: command.raw_text || "",
+            frozenObjects: Array.isArray(state.vision?.objects)
+                ? state.vision.objects.map((obj) => ({ ...obj }))
+                : [],
+        };
+    }
+}
 
 function normalizeVisionData(rawVision) {
     const objects = Array.isArray(rawVision?.objects) ? rawVision.objects : [];
@@ -351,8 +389,9 @@ function getRobotReply(robot) {
     if (robot.state === "target_preview") return robot.message || "어떻게 해드릴까요?";
     if (robot.state === "target_locked") return "대상을 잡겠습니다.";
     if (robot.state === "waiting_target") return robot.message || "조건에 맞는 대상을 찾는 중입니다.";
-    if (robot.state === "picked") return "집기 완료했습니다.";
-    if (robot.state === "target_pose_error" || robot.state === "error") return robot.message || "로봇 동작 중 오류가 발생했습니다.";
+    // 5-enum: pick 완료는 state=idle + phase=picked
+    if (robot.state === "idle" && robot.phase === "picked") return "집기 완료했습니다.";
+    if (robot.state === "error") return robot.message || "로봇 동작 중 오류가 발생했습니다.";
     return null;
 }
 
@@ -389,6 +428,7 @@ function applyAppState(nextState) {
     lastWakeEventId = wakeEventId || 0;
     hasReceivedInitialStatus = true;
     syncRemainingSnapshot(normalizedState);
+    syncTaskSnapshot(normalizedState);
     appState = normalizedState;
     updateSortProgress(normalizedState.robot);
     if (shouldTriggerWake) onWakeWordDetected(normalizedState.voice);
@@ -738,7 +778,11 @@ function getProgressPercent() {
 }
 
 function summarizeRemainingObjects() {
+    // 우선순위: remainingSnapshot (sort: 항목 완료 시 자동 decrement)
+    //         > taskSnapshot.frozenObjects (pick mode: sort 진입 안 했지만 작업 활성)
+    //         > 라이브 vision (작업 비활성 상태)
     if (remainingSnapshot) return { ...remainingSnapshot.remaining };
+    if (taskSnapshot) return summarizeObjects(taskSnapshot.frozenObjects);
     return summarizeObjects(appState.vision.objects);
 }
 
@@ -754,13 +798,8 @@ function summarizeObjects(objects) {
 
 function isSortFlowState(state) {
     return [
-        "sort_requested",
-        "sorting",
-        "sort_item_ready",
-        "sort_item_done",
-        "moving",
-        "picking",
-        "placing"
+        "sort_requested",  // dialog state
+        "moving", "picking", "placing",  // motion 5-enum
     ].includes(state);
 }
 
@@ -791,10 +830,11 @@ function syncRemainingSnapshot(state) {
     }
 
     const target = robot.target || state.vision.objects.find((object) => object.id === robot.current_target_id);
+    // motion 노드는 항목 완료를 phase=item_done으로 표현 (state는 moving 유지, task_progress.current 증가)
     const shouldDecrement =
         target &&
         robot.current_target_id &&
-        robot.state === "sort_item_done" &&
+        robot.phase === "item_done" &&
         !remainingSnapshot.completedIds.has(robot.current_target_id);
 
     if (shouldDecrement) {
@@ -934,7 +974,9 @@ function renderDetectionMap() {
 }
 
 function renderObjectQueue() {
-    document.getElementById("objectQueue").innerHTML = appState.vision.objects.map((object) => {
+    // 작업 진행 중에는 시작 시점 객체 목록을 그대로 보여줌 (라이브 vision 변경 무시)
+    const sourceObjects = taskSnapshot ? taskSnapshot.frozenObjects : appState.vision.objects;
+    document.getElementById("objectQueue").innerHTML = sourceObjects.map((object) => {
         const destination = getDestination(object, appState.command) || "-";
         const currentClass = object.id === appState.robot.current_target_id ? " class=\"current-row\"" : "";
         return `
@@ -958,17 +1000,18 @@ function renderAdminHud() {
     const remaining = summarizeRemainingObjects();
     const state = appState.robot.state;
     const stateColors = {
+        // motion 노드 5-enum
         idle: "#8affb6",
+        moving: "#00ffff",
+        picking: "#ffcc66",
+        placing: "#66a3ff",
+        error: "#ff4d4d",
+        // dialog 상태 (web_bridge_node 내부 합성)
         target_preview: "#66a3ff",
         target_locked: "#00ffff",
         waiting_target: "#ffcc66",
-        moving: "#00ffff",
-        moving_approach: "#00ffff",
-        approach_reached: "#8affb6",
-        picking: "#ffcc66",
-        picked: "#8affb6",
-        placing: "#66a3ff",
-        error: "#ff4d4d"
+        sort_requested: "#00ffff",
+        sort_pending_items: "#ffcc66",
     };
     const stateColor = stateColors[state] || "#ffffff";
 
@@ -1022,7 +1065,9 @@ function renderAdminHud() {
     ].map(([label, value]) => `<div class="summary-card"><span>${label}</span><strong>${value}</strong></div>`).join("");
 
     document.getElementById("robotMessage").textContent = appState.robot.message;
-    document.getElementById("commandText").textContent = appState.command.raw_text;
+    // Operator Command — 작업 진행 중에는 trigger raw_text 동결, 그 외엔 라이브
+    document.getElementById("commandText").textContent =
+        taskSnapshot ? taskSnapshot.rawText : (appState.command.raw_text || "");
     renderDetectionMap();
     renderObjectQueue();
 }
