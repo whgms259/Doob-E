@@ -1197,7 +1197,7 @@ def update_state_and_target(section, payload, broadcast=True):
     inbound external messages already came over the wire and must not be
     rebroadcast).
     """
-    global ACTIVE_COMMAND_ID, ACTIVE_COMMAND_CONSUMED
+    global ACTIVE_COMMAND_ID, ACTIVE_COMMAND_CONSUMED, YOLO_PAUSED_FOR_SORT
     update_state(section, payload)
     if section == "command":
         ACTIVE_COMMAND_ID = payload.get("command_id") or f"manual_{int(time.time() * 1000)}"
@@ -1207,6 +1207,17 @@ def update_state_and_target(section, payload, broadcast=True):
         ACTIVE_COMMAND_CONSUMED = False
     if section == "command" and payload.get("action") == "stop":
         clear_pending_sort()
+        # STOP cleanup — robot가 abort+HOME 복귀할 동안 server 측 잔재 state도
+        # 모두 reset해서 다음 명령이 fresh vision/command로 처리되도록.
+        # 이전엔 YOLO_PAUSED_FOR_SORT가 robot status idle 도착 전까지 True 유지 →
+        # bbox 사라짐 / vision 갱신 안 됨. ACTIVE_COMMAND_* 잔재로 다음 sort
+        # 명령에 이전 명령의 vision frame을 사용하던 회귀.
+        YOLO_PAUSED_FOR_SORT = False
+        ACTIVE_COMMAND_ID = None
+        ACTIVE_COMMAND_CONSUMED = True
+        with VISION_HISTORY_LOCK:
+            VISION_HISTORY.clear()
+        print("[robot_web] STOP cleanup: YOLO resumed, vision history cleared, command flags reset")
         if broadcast:
             # Forward STOP to robot_action_node / robot_sort_node so any
             # in-progress motion or batch can abort. Without this, local STT
