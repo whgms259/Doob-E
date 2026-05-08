@@ -649,15 +649,19 @@ function playWakeDing() {
 }
 
 function updateMicButton(muted) {
-    const btn = document.getElementById("btn-mic");
-    if (!btn) return;
-    btn.textContent = muted ? "🔇 Mic Locked" : "🎤 Mic Unlocked";
-    btn.classList.toggle("mic-muted", !!muted);
+    // Mic 잠금 표시는 Voice pill 자체 스타일로 통합 — 별도 토글 버튼 없음.
+    // .mic-locked 클래스로 빨간 테두리 + 🔇 prefix.
+    const pill = document.getElementById("voiceStatusPill");
+    if (!pill) return;
+    pill.classList.toggle("mic-locked", !!muted);
+    pill.title = muted
+        ? "🔇 마이크 잠금됨 — 클릭 시 해제"
+        : "🎤 마이크 활성 — 클릭 시 잠금 (로봇 동작 중 wake word 오작동 방지)";
 }
 
 function onMicLockButton() {
-    const btn = document.getElementById("btn-mic");
-    if (btn) btn.disabled = true;
+    const pill = document.getElementById("voiceStatusPill");
+    if (pill) pill.disabled = true;
     fetch("/api/mic", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -672,7 +676,7 @@ function onMicLockButton() {
             console.error("[MIC LOCK] failed:", err);
         })
         .finally(() => {
-            if (btn) btn.disabled = false;
+            if (pill) pill.disabled = false;
         });
 }
 
