@@ -78,10 +78,16 @@ class DoobENode(Node):
         topic: str,
         callback: JsonCallback,
         depth: int = 10,
+        callback_group: Optional[Any] = None,
     ) -> Subscription:
         """Subscribe to ``topic`` and auto-decode JSON before calling ``callback(dict)``.
 
         Bad JSON is logged at error level and dropped (callback not invoked).
+
+        ``callback_group`` (optional) attaches the subscription to a specific
+        rclpy CallbackGroup. Used for STOP/abort callbacks that must run
+        concurrently with long blocking motion calls (ReentrantCallbackGroup
+        + MultiThreadedExecutor pattern).
         """
         logger = self.get_logger()
 
@@ -96,7 +102,9 @@ class DoobENode(Node):
             except Exception as exc:  # noqa: BLE001 — node loop must stay alive
                 logger.error(f"[{topic}] callback raised: {exc}")
 
-        return self.create_subscription(String, topic, wrapped, depth)
+        return self.create_subscription(
+            String, topic, wrapped, depth, callback_group=callback_group
+        )
 
     # ---- /robot/status convenience ---------------------------------------
 
