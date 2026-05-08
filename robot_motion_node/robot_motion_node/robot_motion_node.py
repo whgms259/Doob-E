@@ -59,6 +59,9 @@ from common.object_selector import (
 
 ROBOT_ID = os.environ.get("ROBOT_ID", "dsr01")
 ROBOT_MODEL = os.environ.get("ROBOT_MODEL", "m0609")
+# SIM_MODE: gazebo로 설정되면 sim_dsr_shim + sim_gripper로 routing.
+# 이전 robot_action_node / robot_sort_node에 있던 검증 패턴을 motion_node로 이식.
+SIM_MODE = os.environ.get("ROBOT_SIM_MODE", "").lower() == "gazebo"
 
 DRY_RUN = os.environ.get("ROBOT_MOTION_DRY_RUN", "1").lower() not in {"0", "false", "no", "off"}
 ENABLE_PICK = os.environ.get("ROBOT_ENABLE_PICK", "0").lower() in {"1", "true", "yes", "on"}
@@ -214,11 +217,27 @@ TOOL_CODE = {
 # ---------------------------------------------------------------------------
 
 def load_dsr_api(node):
-    """DSR_ROBOT2 import. Combined surface for pick + sort modes.
+    """DSR_ROBOT2 (real) 또는 sim_dsr_shim (SIM) 통합 surface.
 
-    rcylpy node must be created BEFORE this is called — DR_init binds to it.
+    rclpy node must be created BEFORE this is called — DR_init binds to it.
+
+    SIM 분기: sim_dsr_shim은 movel/mwait/posx/get_current_posx만 제공.
+    movej/posj/get_current_posj는 _return_to_home 미사용 경로라 None stub OK
+    (RETURN_HOME_AFTER_TASK=0인 SIM에선 호출 안 됨).
     """
     try:
+        if SIM_MODE:
+            import sim_dsr_shim as api
+            return {
+                "DR_MV_MOD_REL": api.DR_MV_MOD_REL,
+                "get_current_posx": api.get_current_posx,
+                "get_current_posj": None,
+                "movel": api.movel,
+                "movej": None,
+                "mwait": api.mwait,
+                "posx": api.posx,
+                "posj": None,
+            }, None
         import DR_init
         DR_init.__dsr__id = ROBOT_ID
         DR_init.__dsr__model = ROBOT_MODEL
@@ -250,7 +269,10 @@ def load_gripper():
     if not GRIPPER_ENABLED:
         return None, "gripper disabled by ROBOT_GRIPPER_ENABLED"
     try:
-        from robot_control.onrobot import RG
+        if SIM_MODE:
+            from sim_gripper import RG
+        else:
+            from robot_control.onrobot import RG
         return RG(GRIPPER_NAME, TOOLCHARGER_IP, TOOLCHARGER_PORT), None
     except Exception as exc:
         return None, str(exc)
@@ -899,9 +921,10 @@ class RobotMotionNode(DoobENode):
         if DRY_RUN or not EXECUTE_SORT:
             return
 
-        # 1. 관측 자세로 복귀 (HOME — 카메라 시야 원복)
+        # 1. 관측 자세로 복귀 (ORIGIN_POS — 카메라 시야 원복).
+        # SIM에선 ROBOT_SORT_ORIGIN_POS env로 home pose override 필수 (HOME_POSX_FALLBACK은 real-robot).
         try:
-            self._move_linear(self.home_posx, vel=SORT_VELOCITY, acc=SORT_ACCEL)
+            self._move_linear(ORIGIN_POS, vel=SORT_VELOCITY, acc=SORT_ACCEL)
         except Exception as exc:
             self.get_logger().warn(f"Refresh: home 복귀 실패 — 기존 좌표 유지 ({exc})")
             return

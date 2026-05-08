@@ -101,8 +101,15 @@ def generate_launch_description():
             # 강하 거리 — SIM calibrate -15mm (baseline -20보다 5mm 짧음). DEFAULT_DESCEND_OVERRIDES
             # (red_bolt -20, bolt -30, nut -17, tool -15)는 real-robot 기준. SIM은 글로벌 fallback 사용.
             'ROBOT_SORT_PICK_DESCEND_MM':    '-15.0',
-            # SIM에선 자동 home 복귀 비활성 (move_linear에 home_posx 필요한데 SIM 기준 좌표 미캘).
-            # 대신 refresh_remaining_plan이 매 item 사이 home 복귀 처리.
+            # SIM 기준 home pose — sim_dsr_shim에서 검증된 attach_link HOME 좌표.
+            # robot_motion_node default는 real-robot용이라 SIM에선 충돌. ORIGIN_POS 값이
+            # _resolve_sort_plan의 pick_rz와 refresh_remaining_plan의 home 복귀 둘 다 사용.
+            'ROBOT_SORT_ORIGIN_POS':         '367.93,6.11,234.42,-117.40,179.97,-27.39',
+            # SIM transit Z — 위 ORIGIN_POS의 z(234.42)보다 낮으면 transit이 작동 안 함.
+            # 객체 lift 충분한 안전 고도로 280mm 설정 (객체 13mm + lift 마진 + transit gap).
+            'ROBOT_MOTION_TRANSIT_Z_MM':     '280.0',
+            # SIM에선 자동 home 복귀 비활성 (Firebase process2 미가용).
+            # 대신 refresh_remaining_plan이 매 item 사이 ORIGIN_POS 복귀 처리.
             'ROBOT_MOTION_RETURN_HOME':      '0',
         },
         output='screen',
