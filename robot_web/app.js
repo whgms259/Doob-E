@@ -1106,6 +1106,7 @@ function enterAdminMode() {
 function exitAdminMode() {
     adminMode = false;
     document.body.classList.remove("admin-mode");
+    document.body.classList.remove("ui-open");
     document.getElementById("adminHud").classList.remove("visible");
     document.getElementById("adminHud").setAttribute("aria-hidden", "true");
     particleSystem.visible = true;

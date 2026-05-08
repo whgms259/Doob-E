@@ -486,19 +486,15 @@ body.admin-mode #hoverZone {
     .admin-hover-pill { min-width: 144px; }
 }
 
-/* admin-only-pill: 진단용 pill (Active Hand 등) — 일반 사용자 화면에선 숨기고
- * admin mode 진입 시에만 표시. hand-tracking 진단 정보는 운영 흐름과 무관. */
-.admin-only-pill { display: none !important; }
-body.admin-mode .admin-only-pill { display: inline-flex !important; }
-
-/* Hamburger toggle — 좌상단 controls 패널을 평소 숨기고 ☰ 클릭으로 펼침.
- * admin mode에선 패널이 dim/hover-up 패턴(아래 body.admin-mode #ui 규칙)
- * 그대로 사용 → 햄버거 버튼 자체는 admin에선 숨김. */
+/* Hamburger toggle — admin mode 전용. 일반 사용자 화면(non-admin)에서는
+ * 햄버거 버튼 숨김 + #ui 패널 원본 동작 그대로. admin 진입 시 패널은 hide-by-default,
+ * ☰ 클릭으로 슬라이드 펼침/닫힘. */
 #btn-hamburger {
     position: absolute;
     top: 18px; left: 18px;
     width: 38px; height: 38px;
-    display: flex; align-items: center; justify-content: center;
+    display: none;
+    align-items: center; justify-content: center;
     background: rgba(8, 14, 22, 0.78);
     border: 1px solid rgba(93, 220, 255, 0.26);
     border-radius: 10px;
@@ -509,23 +505,12 @@ body.admin-mode .admin-only-pill { display: inline-flex !important; }
     backdrop-filter: blur(18px);
     transition: left 0.22s ease, background 0.22s ease;
 }
-body.ui-open #btn-hamburger {
+body.admin-mode #btn-hamburger {
+    display: flex;
+}
+body.admin-mode.ui-open #btn-hamburger {
     left: 268px;
     background: rgba(40, 55, 70, 0.85);
-}
-body.admin-mode #btn-hamburger {
-    display: none;
-}
-body:not(.admin-mode) #ui {
-    transform: translateX(-120%);
-    opacity: 0;
-    pointer-events: none;
-    transition: transform 0.22s ease, opacity 0.22s ease;
-}
-body:not(.admin-mode).ui-open #ui {
-    transform: translateX(0);
-    opacity: 1;
-    pointer-events: auto;
 }
 
 body.admin-mode {
@@ -555,16 +540,19 @@ body.voice-awake .voice-pill {
     color: #dce5ff;
 }
 
+/* Admin mode: panel hidden by default, ☰ 토글로 펼침/닫음.
+ * 이전엔 dim+hover-up 패턴이었으나 사용자가 가리는 게 거슬려 햄버거로 전환. */
 body.admin-mode #ui {
-    opacity: 0.16;
-    transform: translateX(-12px);
-    transition: opacity 0.25s ease, transform 0.25s ease;
+    transform: translateX(-120%);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.22s ease, opacity 0.22s ease;
 }
 
-body.admin-mode #ui:hover,
-body.admin-mode.hand-ui-hover #ui {
-    opacity: 1;
+body.admin-mode.ui-open #ui {
     transform: translateX(0);
+    opacity: 1;
+    pointer-events: auto;
 }
 
 body.admin-mode #status {
