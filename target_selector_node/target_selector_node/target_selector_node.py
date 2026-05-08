@@ -133,6 +133,10 @@ class TargetSelectorNode(DoobENode):
 
         if is_pick_command(command):
             self._dispatch_pick(command)
+        elif command.get("action") == "deliver":
+            # 도구 비치 — sort와 동일 토픽이지만 motion이 action 보고 분기.
+            # tool_names에 해당하는 도구만 vision에서 골라 sort_task 페이로드로 publish.
+            self._dispatch_sort(command)
         elif is_sort_command(command):
             self._dispatch_sort(command)
         else:

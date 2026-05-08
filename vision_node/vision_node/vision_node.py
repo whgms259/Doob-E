@@ -44,26 +44,47 @@ from sensor_msgs.msg import CameraInfo, Image
 
 from common.doobe_node import DoobENode
 
+from .keypoint_utils import derive_tool_grasp
 from .label_parser import (
     DEFAULT_LABEL_SCHEMA,
     make_detection_id,
     parse_detection_label,
 )
 from .obb_utils import normalize_grasp_yaw_deg
-from .yolo_detector import extract_yolo_detections
+from .yolo_detector import bbox_iou, extract_pose_detections, extract_yolo_detections
 
 
 # ---------------------------------------------------------------------------
 # Default config — same defaults as server.py for behavioural equivalence
 # ---------------------------------------------------------------------------
 
-LOCAL_YOLO_MODEL_PATH = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "models", "best.pt")
+_MODEL_DIR = os.path.join(os.path.dirname(__file__), "models")
+LOCAL_OBB_MODEL_PATH = os.path.abspath(os.path.join(_MODEL_DIR, "obb_best.pt"))
+LOCAL_POSE_MODEL_PATH = os.path.abspath(os.path.join(_MODEL_DIR, "pose_best.pt"))
+# Legacy fallback: prior name was just "best.pt"
+LOCAL_LEGACY_YOLO_MODEL_PATH = os.path.abspath(os.path.join(_MODEL_DIR, "best.pt"))
+
+if os.path.exists(LOCAL_OBB_MODEL_PATH):
+    DEFAULT_YOLO_MODEL_PATH = LOCAL_OBB_MODEL_PATH
+elif os.path.exists(LOCAL_LEGACY_YOLO_MODEL_PATH):
+    DEFAULT_YOLO_MODEL_PATH = LOCAL_LEGACY_YOLO_MODEL_PATH
+else:
+    DEFAULT_YOLO_MODEL_PATH = os.path.expanduser("~/.config/Ultralytics/yoloe-26l-seg.pt")
+
+DEFAULT_POSE_MODEL_PATH = LOCAL_POSE_MODEL_PATH
+
+# Pose keypoint visibility threshold — keypoints with confidence below this
+# are treated as "not detected" by keypoint_utils.derive_tool_grasp.
+POSE_KPT_VISIBILITY_THRESHOLD = float(
+    os.environ.get("ROBOT_POSE_KPT_VISIBILITY_THRESHOLD", "0.5")
 )
-DEFAULT_YOLO_MODEL_PATH = (
-    LOCAL_YOLO_MODEL_PATH
-    if os.path.exists(LOCAL_YOLO_MODEL_PATH)
-    else os.path.expanduser("~/.config/Ultralytics/yoloe-26l-seg.pt")
+
+# IoU threshold for matching an OBB tool detection to a Pose tool detection.
+# Above this value the two are treated as the same physical tool, and the
+# pose model's keypoints are attached to the OBB record (which keeps its
+# rotated bbox / angle).
+POSE_OBB_IOU_THRESHOLD = float(
+    os.environ.get("ROBOT_POSE_OBB_IOU_THRESHOLD", "0.3")
 )
 
 # YOLOE prompted classes — only used when set_classes is enabled (yoloe-26l-seg etc.)
@@ -95,16 +116,19 @@ class VisionNode(DoobENode):
         # ---- config ----
         self.yolo_enabled = os.environ.get("ROBOT_YOLO_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
         self.yolo_model_path = os.environ.get("ROBOT_YOLO_MODEL", DEFAULT_YOLO_MODEL_PATH)
+        self.pose_enabled = os.environ.get("ROBOT_POSE_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
+        self.pose_model_path = os.environ.get("ROBOT_POSE_MODEL", DEFAULT_POSE_MODEL_PATH)
         self.yolo_fps = float(os.environ.get("ROBOT_YOLO_FPS", "5"))
-        # Inference thresholds — ultralytics defaults: conf=0.25, iou=0.7.
-        # 인식률 낮은 클래스(예: 빨간 볼트)에 대응하려면 conf를 0.15~0.20으로 낮춰 시도.
-        # 단, 일괄 적용이라 다른 클래스 false positive도 같이 늘어남에 유의.
+        # Inference thresholds (ultralytics defaults: conf=0.25, iou=0.7).
+        # 인식률 낮은 클래스(예: 빨간 볼트)에 conf 0.15~0.20으로 낮춰 시도 가능.
+        # OBB·Pose 양쪽 모델에 같은 값 적용.
         self.yolo_conf = float(os.environ.get("ROBOT_YOLO_CONF", "0.25"))
         self.yolo_iou = float(os.environ.get("ROBOT_YOLO_IOU", "0.7"))
         self.yolo_set_classes_env = os.environ.get("ROBOT_YOLO_SET_CLASSES", "auto")
+        _model_basename = os.path.basename(self.yolo_model_path)
         self.yolo_label_schema = os.environ.get(
             "ROBOT_YOLO_LABEL_SCHEMA",
-            "sungyu_nut" if os.path.basename(self.yolo_model_path) == "best.pt" else DEFAULT_LABEL_SCHEMA,
+            "sungyu_nut" if _model_basename in {"best.pt", "obb_best.pt"} else DEFAULT_LABEL_SCHEMA,
         ).lower()
 
         self.color_topic = os.environ.get("ROBOT_COLOR_TOPIC", "/camera/camera/color/image_raw")
@@ -118,6 +142,7 @@ class VisionNode(DoobENode):
         self.depth_frame = None        # numpy depth (uint16 mm or float)
         self.intrinsics: Optional[Dict[str, float]] = None
         self.yolo_model = None
+        self.pose_model = None
 
         # ---- ROS I/O ----
         self.vision_pub = self.create_json_publisher("/vision/detected_objects")
@@ -139,12 +164,15 @@ class VisionNode(DoobENode):
             self.create_subscription(CameraInfo, self.camera_info_topic, self._on_camera_info, 10)
 
         self._setup_yolo()
+        self._setup_pose()
 
         self.get_logger().info(
             f"vision_node ready — yolo={'on' if self.yolo_enabled else 'off'} "
             f"model={self.yolo_model_path} fps={self.yolo_fps} "
             f"conf={self.yolo_conf} iou={self.yolo_iou} "
-            f"schema={self.yolo_label_schema} frame={self.coordinate_frame}"
+            f"schema={self.yolo_label_schema} frame={self.coordinate_frame} "
+            f"pose={'on' if self.pose_model is not None else 'off'} "
+            f"pose_model={self.pose_model_path}"
         )
 
     # ---- one-time setup --------------------------------------------------
@@ -175,6 +203,33 @@ class VisionNode(DoobENode):
         except Exception as exc:                       # noqa: BLE001
             self.yolo_model = None
             self.get_logger().warning(f"YOLO load failed: {exc}")
+
+    def _setup_pose(self) -> None:
+        """Load the pose (keypoint) model alongside the OBB detector.
+
+        Pose is the authoritative source for tools (Box-end, Driver, Hammer,
+        Monkey, Pliers) — it gives keypoints which we use to compute a
+        keypoint-derived grasp point and orientation. OBB tool detections are
+        suppressed in ``_run_yolo_detection`` when pose is active to avoid
+        duplicates.
+        """
+        if not self.pose_enabled:
+            self.get_logger().info("Pose disabled by ROBOT_POSE_ENABLED")
+            return
+        if not os.path.exists(self.pose_model_path):
+            self.get_logger().warning(f"Pose model not found: {self.pose_model_path}")
+            return
+        try:
+            from ultralytics import YOLO
+        except ImportError as exc:
+            self.get_logger().warning(f"ultralytics unavailable ({exc}); pose disabled")
+            return
+        try:
+            self.pose_model = YOLO(self.pose_model_path)
+            self.get_logger().info(f"Pose model loaded: {self.pose_model_path}")
+        except Exception as exc:                       # noqa: BLE001
+            self.pose_model = None
+            self.get_logger().warning(f"Pose load failed: {exc}")
 
     # ---- ROS callbacks ---------------------------------------------------
 
@@ -235,14 +290,36 @@ class VisionNode(DoobENode):
         try:
             image = self.color_frame.copy()
             height, width = image.shape[:2]
-            results = self.yolo_model(image, verbose=False, conf=self.yolo_conf, iou=self.yolo_iou)
+            obb_results = self.yolo_model(image, verbose=False, conf=self.yolo_conf, iou=self.yolo_iou)
+            pose_results = (
+                self.pose_model(image, verbose=False, conf=self.yolo_conf, iou=self.yolo_iou)
+                if self.pose_model is not None else []
+            )
         except Exception as exc:                       # noqa: BLE001
             self.get_logger().warning(f"YOLO inference failed: {exc}")
             return
 
-        detections: List[Dict[str, Any]] = []
-        for result in results:
-            detections.extend(extract_yolo_detections(result))
+        # OBB detections — kept for ALL classes (incl. tools). The OBB model
+        # is authoritative for classification + position + rotated bbox.
+        obb_detections: List[Dict[str, Any]] = []
+        for result in obb_results:
+            obb_detections.extend(extract_yolo_detections(result))
+
+        # Pose detections — tools only, with keypoints attached.
+        pose_detections: List[Dict[str, Any]] = []
+        for result in pose_results:
+            pose_detections.extend(extract_pose_detections(result))
+
+        # Merge: for each OBB tool, find the matching pose tool by class
+        # name + IoU. When matched, attach pose keypoints to the OBB record
+        # so it carries both rotated bbox (OBB) and direction (keypoints).
+        # Pose detections that don't match any OBB are kept as-is — pose
+        # found a tool the OBB missed; better to publish than lose it.
+        obb_detections, unmatched_pose = self._merge_pose_into_obb(
+            obb_detections, pose_detections
+        )
+
+        detections = obb_detections + unmatched_pose
         detections.sort(key=lambda item: (item["class_name"], item["x1"], item["y1"]))
 
         objects: List[Dict[str, Any]] = []
@@ -264,6 +341,90 @@ class VisionNode(DoobENode):
             "objects": objects,
         }
         self.publish_json(self.vision_pub, payload)
+
+    @staticmethod
+    def _is_tool_class(cls_name: Optional[str]) -> bool:
+        """True iff the OBB class label matches one of the 5 pose-model tools."""
+        parsed = parse_detection_label(cls_name)
+        return parsed.get("category") == "tool"
+
+    @staticmethod
+    def _normalize_tool_name(cls_name: Optional[str]) -> str:
+        """Normalize a class label to the canonical tool name used by both models.
+
+        Both OBB and pose datasets use names like ``Hammer``, ``Box-end``;
+        ``parse_detection_label`` already maps these to ``hammer`` / ``box_end``
+        etc. via ``SUNGYU_TOOL_NAMES``. Falling back to ``class_name`` (lowered)
+        keeps the matcher robust to spelling drift between models.
+        """
+        parsed = parse_detection_label(cls_name)
+        name = parsed.get("name") or cls_name or ""
+        return str(name).strip().lower()
+
+    def _merge_pose_into_obb(
+        self,
+        obb_detections: List[Dict[str, Any]],
+        pose_detections: List[Dict[str, Any]],
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Attach pose keypoints to matching OBB tool records.
+
+        Matching policy: same canonical tool name + IoU >= ``POSE_OBB_IOU_THRESHOLD``.
+        Each pose detection can be consumed at most once (greedy best-IoU
+        first). Returns ``(annotated_obb, unmatched_pose)`` so the caller
+        can publish unmatched pose detections separately (covers the case
+        where OBB missed a tool that pose caught).
+        """
+        if not pose_detections:
+            return obb_detections, []
+
+        # Track which pose detection indices are still available.
+        used = [False] * len(pose_detections)
+        annotated: List[Dict[str, Any]] = []
+
+        # Iterate OBB tool detections sorted by confidence (highest first)
+        # so the strongest detection gets first pick of pose matches.
+        obb_indexed = list(enumerate(obb_detections))
+        tool_obb = sorted(
+            (i for i, d in obb_indexed if self._is_tool_class(d.get("class_name"))),
+            key=lambda i: -float(obb_detections[i].get("confidence", 0.0)),
+        )
+        attached_for: Dict[int, Dict[str, Any]] = {}
+
+        for i in tool_obb:
+            od = obb_detections[i]
+            od_name = self._normalize_tool_name(od.get("class_name"))
+            best_iou = 0.0
+            best_j = -1
+            for j, pd in enumerate(pose_detections):
+                if used[j]:
+                    continue
+                if self._normalize_tool_name(pd.get("class_name")) != od_name:
+                    continue
+                iou = bbox_iou(od, pd)
+                if iou > best_iou:
+                    best_iou = iou
+                    best_j = j
+            if best_j >= 0 and best_iou >= POSE_OBB_IOU_THRESHOLD:
+                used[best_j] = True
+                attached_for[i] = {
+                    "keypoints": pose_detections[best_j].get("keypoints"),
+                    "pose_iou": round(best_iou, 3),
+                    "pose_confidence": round(
+                        float(pose_detections[best_j].get("confidence", 0.0)), 4
+                    ),
+                }
+
+        # Build the annotated OBB list in original order, attaching keypoints
+        # where matched. Non-tool detections pass through untouched.
+        for i, od in obb_indexed:
+            extra = attached_for.get(i)
+            if extra:
+                annotated.append({**od, **extra})
+            else:
+                annotated.append(od)
+
+        unmatched = [pd for j, pd in enumerate(pose_detections) if not used[j]]
+        return annotated, unmatched
 
     def _build_object_record(
         self,
@@ -339,7 +500,116 @@ class VisionNode(DoobENode):
         }
         if grasp_yaw_offset_deg is not None:
             record["grasp_yaw_offset_deg"] = grasp_yaw_offset_deg
+
+        # ---- Pose-only fields: keypoints + grasp_coordinates + direction ----
+        raw_kpts = detection.get("keypoints")
+        if raw_kpts:
+            record["keypoints"] = self._unproject_keypoints(raw_kpts, fallback_z=z_mm)
+            self._attach_keypoint_grasp(record, parsed.get("name"), raw_kpts, fallback_z=z_mm)
         return record
+
+    # ---- Keypoint helpers ------------------------------------------------
+
+    def _unproject_keypoints(
+        self,
+        raw_kpts: List[Dict[str, Any]],
+        fallback_z: float,
+    ) -> List[Dict[str, Any]]:
+        """Attach 3D camera-frame coordinates to each keypoint.
+
+        Per-keypoint depth lookup with fallback to the bbox-center depth so a
+        single missing depth pixel doesn't kill the whole detection.
+        """
+        out: List[Dict[str, Any]] = []
+        for i, k in enumerate(raw_kpts):
+            kx = float(k.get("x", 0.0))
+            ky = float(k.get("y", 0.0))
+            kv = float(k.get("v", 0.0))
+            entry: Dict[str, Any] = {
+                "index": i,
+                "pixel": {"x": round(kx, 1), "y": round(ky, 1)},
+                "v": round(kv, 4),
+            }
+            if kv >= POSE_KPT_VISIBILITY_THRESHOLD:
+                px, py = int(round(kx)), int(round(ky))
+                kz = self._depth_at(px, py) or fallback_z
+                kcoords = self._pixel_to_3d(px, py, kz)
+                if kcoords is not None:
+                    entry["coordinates"] = {
+                        "x": round(kcoords[0], 1),
+                        "y": round(kcoords[1], 1),
+                        "z": round(kcoords[2], 1),
+                    }
+                    entry["depth_mm"] = round(kz, 1)
+            out.append(entry)
+        return out
+
+    def _attach_keypoint_grasp(
+        self,
+        record: Dict[str, Any],
+        tool_name: Optional[str],
+        raw_kpts: List[Dict[str, Any]],
+        fallback_z: float,
+    ) -> None:
+        """Compute keypoint-derived grasp point + orientation; attach to record.
+
+        Keypoints below ``POSE_KPT_VISIBILITY_THRESHOLD`` are masked to v=0
+        so ``derive_tool_grasp`` treats them as missing (caller falls back
+        to bbox center automatically).
+        """
+        masked = [
+            {
+                "x": k.get("x", 0.0),
+                "y": k.get("y", 0.0),
+                "v": k.get("v", 0.0) if k.get("v", 0.0) >= POSE_KPT_VISIBILITY_THRESHOLD else 0,
+            }
+            for k in raw_kpts
+        ]
+        derived = derive_tool_grasp(tool_name, masked)
+        if derived is None:
+            return
+
+        gp = derived["grasp_pixel"]
+        sp = derived["direction_start_pixel"]
+        ep = derived["direction_end_pixel"]
+
+        # Unproject grasp point — fall back to bbox-center depth if needed.
+        grasp_z = self._depth_at(int(round(gp["x"])), int(round(gp["y"]))) or fallback_z
+        grasp_coords = self._pixel_to_3d(int(round(gp["x"])), int(round(gp["y"])), grasp_z)
+        if grasp_coords is not None:
+            record["grasp_coordinates"] = {
+                "x": round(grasp_coords[0], 1),
+                "y": round(grasp_coords[1], 1),
+                "z": round(grasp_coords[2], 1),
+            }
+            record["grasp_pixel"] = gp
+            record["grasp_depth_mm"] = round(grasp_z, 1)
+
+        # Direction endpoints — depth fallback to grasp z so the vector lies
+        # roughly in the workbench plane even if a single endpoint has no depth.
+        start_z = self._depth_at(int(round(sp["x"])), int(round(sp["y"]))) or grasp_z
+        end_z = self._depth_at(int(round(ep["x"])), int(round(ep["y"]))) or grasp_z
+        start_cam = self._pixel_to_3d(int(round(sp["x"])), int(round(sp["y"])), start_z)
+        end_cam = self._pixel_to_3d(int(round(ep["x"])), int(round(ep["y"])), end_z)
+
+        direction: Dict[str, Any] = {
+            "start_pixel": sp,
+            "end_pixel": ep,
+            "image_orientation_deg": derived["image_orientation_deg"],
+        }
+        if start_cam is not None:
+            direction["start_camera"] = {
+                "x": round(start_cam[0], 1),
+                "y": round(start_cam[1], 1),
+                "z": round(start_cam[2], 1),
+            }
+        if end_cam is not None:
+            direction["end_camera"] = {
+                "x": round(end_cam[0], 1),
+                "y": round(end_cam[1], 1),
+                "z": round(end_cam[2], 1),
+            }
+        record["keypoint_direction"] = direction
 
 
 # ---------------------------------------------------------------------------

@@ -201,6 +201,12 @@ def make_stable_sort_vision(
     target_selectors = [parse_selector(t) for t in raw_targets]
     target_selectors = [s for s in target_selectors if s]
 
+    def _has_keypoints(o: Dict[str, Any]) -> bool:
+        """도구 객체가 keypoint_direction을 가졌는지 (3D 여부 무관 — image_pixel·image_orientation만
+        있어도 image-fallback 경로에서 사용 가능하므로 우선순위 부여)."""
+        kp = o.get("keypoint_direction") or {}
+        return bool(kp.get("start_pixel") and kp.get("end_pixel"))
+
     merged: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
     for snapshot in snapshots:
         for obj in (snapshot.get("objects") or []):
@@ -219,7 +225,16 @@ def make_stable_sort_vision(
                 continue
             current["frames"].append(obj)
             confidence = object_confidence(obj)
-            if confidence >= current["best_confidence"]:
+            # best 선택 정책 (도구 정렬 시 keypoint 데이터 보존이 핵심):
+            #   1. 현재 best가 keypoint 없고 새 obj가 keypoint 있으면 → 무조건 갱신
+            #   2. 둘 다 keypoint 있거나 둘 다 없으면 → confidence 비교
+            #   3. 현재 best가 keypoint 있고 새 obj가 keypoint 없으면 → 갱신 안 함
+            new_has_kp = _has_keypoints(obj)
+            cur_has_kp = _has_keypoints(current["best"])
+            if new_has_kp and not cur_has_kp:
+                current["best"] = obj
+                current["best_confidence"] = confidence
+            elif new_has_kp == cur_has_kp and confidence >= current["best_confidence"]:
                 current["best"] = obj
                 current["best_confidence"] = confidence
 

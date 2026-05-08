@@ -200,7 +200,15 @@ function normalizeVisionObject(object, index, imageWidth, imageHeight) {
             x: object.coordinates?.x ?? object.x ?? object.center_x ?? pixel.x ?? bbox?.cx ?? 0,
             y: object.coordinates?.y ?? object.y ?? object.center_y ?? pixel.y ?? bbox?.cy ?? 0,
             z: object.coordinates?.z ?? object.z ?? object.depth ?? object.depth_mm ?? 0
-        }
+        },
+        // OBB rotation + Pose keypoint 필드 보존 (도구만 채워짐, nut/bolt는 undefined).
+        // UI 화살표·도트 렌더링과 디버그용. 없으면 undefined → renderDetectionMap에서 자동 skip.
+        grasp_yaw_offset_deg: object.grasp_yaw_offset_deg ?? null,
+        keypoints: Array.isArray(object.keypoints) ? object.keypoints : null,
+        keypoint_direction: object.keypoint_direction || null,
+        grasp_coordinates: object.grasp_coordinates || null,
+        grasp_pixel: object.grasp_pixel || null,
+        grasp_depth_mm: object.grasp_depth_mm ?? null,
     };
 }
 
@@ -874,6 +882,17 @@ function formatConfidence(confidence) {
     return Number.isFinite(Number(confidence)) ? Number(confidence).toFixed(2) : "-";
 }
 
+// SVG 5-pointed star points string. cx/cy=center, rOuter/rInner=radii.
+function starPoints(cx, cy, rOuter, rInner) {
+    const pts = [];
+    for (let i = 0; i < 10; i++) {
+        const r = (i % 2 === 0) ? rOuter : rInner;
+        const a = (Math.PI / 5) * i - Math.PI / 2;
+        pts.push(`${(cx + r * Math.cos(a)).toFixed(1)},${(cy + r * Math.sin(a)).toFixed(1)}`);
+    }
+    return pts.join(" ");
+}
+
 function escapeHtml(value) {
     return String(value ?? "")
         .replace(/&/g, "&amp;")
@@ -925,6 +944,33 @@ function renderDetectionMap() {
             </g>
         `;
     }).join("");
+
+    // Keypoint visualization (도구만): kpt0=red, kpt1=green, kpt2=blue, kpt3=yellow.
+    // 마젠타 화살표 = handle→tip 방향. 흰 별 = grasp point.
+    const KPT_COLORS = ["#ff3b3b", "#37e264", "#3a8bff", "#ffd93b"];
+    const sourceForKp = taskSnapshot ? taskSnapshot.frozenObjects : appState.vision.objects;
+    const keypointOverlays = sourceForKp.filter((o) => o.keypoint_direction || (Array.isArray(o.keypoints) && o.keypoints.length > 0)).map((object) => {
+        const dir = object.keypoint_direction || {};
+        const sp = dir.start_pixel;
+        const ep = dir.end_pixel;
+        const gp = object.grasp_pixel;
+        const kpts = Array.isArray(object.keypoints) ? object.keypoints : [];
+        const dots = kpts.map((k) => {
+            const px = k.pixel || {};
+            if (!Number.isFinite(px.x) || !Number.isFinite(px.y)) return "";
+            const color = KPT_COLORS[k.index % KPT_COLORS.length] || "#ffffff";
+            const opacity = (k.v >= 0.5) ? 1.0 : 0.35;
+            return `<circle cx="${px.x}" cy="${px.y}" r="5" fill="${color}" stroke="#000" stroke-width="1" opacity="${opacity}" />`;
+        }).join("");
+        const arrow = (sp && ep && Number.isFinite(sp.x) && Number.isFinite(ep.x))
+            ? `<line x1="${sp.x}" y1="${sp.y}" x2="${ep.x}" y2="${ep.y}" stroke="#ff00ff" stroke-width="3" marker-end="url(#kp-arrow-head)" />`
+            : "";
+        const star = (gp && Number.isFinite(gp.x))
+            ? `<polygon points="${starPoints(gp.x, gp.y, 9, 4)}" fill="#ffffff" stroke="#000" stroke-width="1" />`
+            : "";
+        return `<g class="camera-keypoint">${arrow}${dots}${star}</g>`;
+    }).join("");
+
     const objectMarkers = appState.vision.objects.filter((object) => !object.bbox).map((object) => {
         const left = Math.max(8, Math.min(92, (object.coordinates.x / 500) * 100));
         const top = Math.max(10, Math.min(90, (object.coordinates.y / 420) * 100));
@@ -945,7 +991,13 @@ function renderDetectionMap() {
             `<img class="camera-stream" src="/api/camera/color.mjpg" alt="RealSense color stream with YOLO detections">
              <div class="camera-grid"></div>
              <div class="camera-crosshair"></div>
-             <svg class="camera-bbox-layer" preserveAspectRatio="xMidYMid meet" aria-hidden="true"></svg>
+             <svg class="camera-bbox-layer" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+                <defs>
+                    <marker id="kp-arrow-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                        <path d="M 0 0 L 10 5 L 0 10 z" fill="#ff00ff" />
+                    </marker>
+                </defs>
+             </svg>
              <div class="camera-marker-layer"></div>
              <div class="camera-empty-overlay" hidden>Waiting for vision...</div>
              <div class="snapshot-overlay" hidden></div>`;
@@ -956,7 +1008,14 @@ function renderDetectionMap() {
     const emptyOverlay = detectionMap.querySelector(".camera-empty-overlay");
     const snapshotOverlay = detectionMap.querySelector(".snapshot-overlay");
     bboxLayer.setAttribute("viewBox", `0 0 ${imageWidth} ${imageHeight}`);
-    bboxLayer.innerHTML = bboxOverlays;
+    // 마커 정의(<defs>) 보존하면서 dynamic content만 갱신
+    const arrowMarkerDefs = `
+        <defs>
+            <marker id="kp-arrow-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#ff00ff" />
+            </marker>
+        </defs>`;
+    bboxLayer.innerHTML = arrowMarkerDefs + bboxOverlays + keypointOverlays;
     markerLayer.innerHTML = objectMarkers;
     if (emptyOverlay) emptyOverlay.hidden = appState.vision.objects.length > 0;
     if (snapshotOverlay) {

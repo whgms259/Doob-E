@@ -103,7 +103,7 @@ DEFAULT_DESCEND_OVERRIDES: List[Tuple[str, float]] = [
     ("red_bolt", -20.0),      # 빨간 볼트 (다른 볼트보다 얕게 — 헤드 두께 차이)
     ("bolt",     -30.0),      # 빨강 외 모든 볼트
     ("nut",      -17.0),      # 모든 너트
-    ("tool",     -15.0),      # 모든 도구
+    ("tool",     -30.0),      # 모든 도구 (2026-05-08 -15→-30 보정, 그리퍼 더 깊게)
 ]
 
 
@@ -166,6 +166,13 @@ TRANSIT_Z_FALLBACK_MM = float(os.environ.get("ROBOT_MOTION_TRANSIT_Z_MM", "425.0
 HOME_POSX_FALLBACK = [367.64, 7.38, 425.07, 90.06, 179.97, 89.9]
 # auto-return 비활성 토글 (디버깅·시연 옵션용).
 RETURN_HOME_AFTER_TASK = os.environ.get("ROBOT_MOTION_RETURN_HOME", "1").lower() not in {"0", "false", "no", "off"}
+
+# Deliver(공구 비치) 위치 산식 — 사용자 spec (2026-05-08):
+#   y는 home.y로 고정, x가 점점 증가 (home.x + start_offset + i*spacing), z는 책상 위(=0).
+#   기준좌표(home_posx)에서 +X 방향으로 일렬 정렬.
+DELIVER_X_START_OFFSET_MM = float(os.environ.get("ROBOT_DELIVER_X_START_OFFSET_MM", "100.0"))
+DELIVER_X_SPACING_MM = float(os.environ.get("ROBOT_DELIVER_X_SPACING_MM", "100.0"))
+DELIVER_Z_MM = float(os.environ.get("ROBOT_DELIVER_Z_MM", "0.0"))
 
 # Firebase config
 BIN_POSITIONS_JSON = os.environ.get("ROBOT_BIN_POSITIONS_JSON", "")
@@ -827,7 +834,10 @@ class RobotMotionNode(DoobENode):
             )
             return
 
-        if self.bin_error:
+        is_deliver = command.get("action") == "deliver"
+
+        # sort 모드는 Firebase 정리통 좌표 필수. deliver는 사용 안 함.
+        if not is_deliver and self.bin_error:
             self.get_logger().error(f"sort: bin positions unavailable: {self.bin_error}")
             self.publish_status(
                 state="error",
@@ -838,15 +848,19 @@ class RobotMotionNode(DoobENode):
             )
             return
 
-        plan, errors = self._resolve_sort_plan(task)
+        plan, errors = (
+            self._resolve_deliver_plan(task) if is_deliver
+            else self._resolve_sort_plan(task)
+        )
         for obj, reason in errors:
             self.get_logger().warn(f"Skipping {obj.get('id')}: {reason}")
         total = len(plan)
 
         # 시작 — phase=sorting_loop (구 sorting)
+        action_label = "비치 작업" if is_deliver else "정리 작업"
         self.publish_status(
             state="moving", phase="sorting_loop",
-            message=f"정리 작업 시작: 대상 {total}개",
+            message=f"{action_label} 시작: 대상 {total}개",
             raw_text=raw_text,
             task_progress={"current": 0, "total": total},
         )
@@ -876,7 +890,7 @@ class RobotMotionNode(DoobENode):
         # 최종 idle + task_progress.current=total (기준좌표 도착)
         self.publish_status(
             state="idle",
-            message=f"정리 작업 완료: {total}개. 기준좌표에서 대기 중입니다.",
+            message=f"{action_label} 완료: {total}개. 기준좌표에서 대기 중입니다.",
             raw_text=raw_text,
             task_progress={"current": total, "total": total},
         )
@@ -927,6 +941,57 @@ class RobotMotionNode(DoobENode):
             })
         return plan, errors
 
+    def _resolve_deliver_plan(self, task) -> Tuple[List[Dict[str, Any]], List[Tuple[Dict[str, Any], str]]]:
+        """공구 비치 plan — Firebase bin lookup 대신 home_posx 기반 동적 좌표 계산.
+
+        N개 도구를 home.x + start_offset + i*spacing 위치에 X축 일렬 정렬.
+        y는 home.y 고정, z는 책상 위(=0).
+        """
+        command = task.get("command") or {}
+        vision = task.get("vision") or {}
+        # sort_payload가 이미 tool_names로 필터링했으므로 vision.objects는 비치 대상만 포함
+        objects = list(vision.get("objects") or [])
+        self.get_logger().info(
+            f"[deliver] command={command.get('command_id')} "
+            f"tool_names={command.get('tool_names')} -> {len(objects)} objects"
+        )
+        plan: List[Dict[str, Any]] = []
+        errors: List[Tuple[Dict[str, Any], str]] = []
+        home_x, home_y = self.home_posx[0], self.home_posx[1]
+        for i, obj in enumerate(objects):
+            try:
+                base_coords, source = self._resolve_base_coords_from_obj(obj)
+            except Exception as exc:
+                errors.append((obj, f"base_transform_failed:{exc}"))
+                continue
+            yaw_offset_val = 0.0
+            try:
+                yaw = obj.get("grasp_yaw_offset_deg")
+                if yaw is not None:
+                    yaw_offset_val = float(yaw)
+            except (TypeError, ValueError):
+                pass
+            pick_rz = ORIGIN_POS[5] + yaw_offset_val
+            pick_pose = [
+                base_coords["x"], base_coords["y"], base_coords["z"],
+                ORIGIN_POS[3], ORIGIN_POS[4], pick_rz,
+            ]
+            # Deliver 위치: i번째 = home.x + start_offset + i*spacing, y=home.y, z=DELIVER_Z
+            deliver_x = home_x + DELIVER_X_START_OFFSET_MM + i * DELIVER_X_SPACING_MM
+            drop_pose = [
+                deliver_x, home_y, DELIVER_Z_MM,
+                ORIGIN_POS[3], ORIGIN_POS[4], ORIGIN_POS[5],
+            ]
+            plan.append({
+                "object": obj,
+                "item_label": f"deliver_{i+1}",
+                "coordinate_source": source,
+                "pick_pose": pick_pose,
+                "drop_pose": drop_pose,
+                "grasp_yaw_offset_deg": yaw_offset_val,
+            })
+        return plan, errors
+
     def _filter_sort_objects(self, vision, command):
         """targets / exclude 적용. (verbatim from sort_node behaviour)"""
         objs = vision.get("objects") or []
@@ -957,16 +1022,85 @@ class RobotMotionNode(DoobENode):
         robot_pose = self._get_current_pose()
         return transform_camera_to_base(cam, robot_pose, GRIPPER_TO_CAMERA_PATH, cam_unit), "camera_coordinates"
 
+    @staticmethod
+    def _resolve_drop_rz(obj: Dict[str, Any], original_drop_rz: float) -> Tuple[float, str]:
+        """도구 drop 시 사용할 wrist yaw 결정 — 사용자 spec.
+
+        spec: 도구 머리(tip)의 base frame Y 방향으로 결정.
+          머리 +Y → flip 0   (슬롯 c값 그대로)
+          머리 -Y → flip 180 (슬롯 c값 + 180°)
+
+        우선순위:
+          1. base-frame flip (target_selector가 dy 부호로 산출)
+          2. image-frame fallback (3D 실패 시 image_orientation_deg vs grasp_yaw 비교)
+          3. 슬롯 c값 그대로 (keypoint 자체가 없을 때)
+
+        Pick은 OBB grasp_yaw_offset 그대로 (변경 없음).
+        """
+        if obj.get("category") != "tool":
+            return float(original_drop_rz), "slot"
+
+        # 1순위 — base-frame binary flip
+        flip = obj.get("drop_rz_flip_deg")
+        if flip is not None:
+            try:
+                preview = obj.get("target_pose_preview") or {}
+                kp_base = preview.get("keypoint_base_direction") or {}
+                dy = kp_base.get("dy_base")
+                dy_str = f" dy_base={dy:+.1f}mm" if isinstance(dy, (int, float)) else ""
+                return (
+                    (float(original_drop_rz) + float(flip)) % 360.0,
+                    f"keypoint-base flip={float(flip):.0f}°{dy_str}",
+                )
+            except (TypeError, ValueError):
+                pass
+
+        # 2순위 — 픽셀 직접 비교 (단순 & 안정).
+        # UI 화살표 그대로: end_pixel.y - start_pixel.y 부호. 3D 변환·각도 산수 모두 우회.
+        # 폴라리티 (image y vs base y mapping)는 카메라 마운트마다 다를 수 있어
+        # ROBOT_KEYPOINT_PIXEL_FLIP_INVERT=1 로 인버트 가능.
+        kp_dir = obj.get("keypoint_direction") or {}
+        sp = kp_dir.get("start_pixel") or {}
+        ep = kp_dir.get("end_pixel") or {}
+        sy, ey = sp.get("y"), ep.get("y")
+        if sy is not None and ey is not None:
+            try:
+                dy_pixel = float(ey) - float(sy)   # +면 image에서 tip이 아래쪽
+                flip_img = 180.0 if dy_pixel > 0 else 0.0
+                if os.environ.get("ROBOT_KEYPOINT_PIXEL_FLIP_INVERT", "0").lower() in {"1", "true", "yes", "on"}:
+                    flip_img = 180.0 - flip_img   # 0↔180
+                preview = obj.get("target_pose_preview") or {}
+                base_err = preview.get("keypoint_base_error") or "no start/end_camera"
+                return (
+                    (float(original_drop_rz) + flip_img) % 360.0,
+                    f"pixel flip={flip_img:.0f}° dy_pixel={dy_pixel:+.1f}px (base 실패: {base_err})",
+                )
+            except (TypeError, ValueError):
+                pass
+
+        # 3순위 — slot c값 그대로
+        preview = obj.get("target_pose_preview") or {}
+        base_err = preview.get("keypoint_base_error")
+        if base_err:
+            return float(original_drop_rz), f"slot (base 실패 + image fallback도 불가: {base_err})"
+        return float(original_drop_rz), "slot (keypoint 정보 없음)"
+
     def _execute_sort_item(self, item, index, total, raw_text):
         obj = item["object"]
         object_id = obj.get("id")
         item_label = item["item_label"]
         pick_pose = item["pick_pose"]
-        drop_pose = item["drop_pose"]
-        drop_high = make_drop_high(drop_pose)
+        drop_pose = list(item["drop_pose"])  # copy — drop rz 보정 시 변경 가능
         completed = index - 1
         category = obj.get("category")
         descend_mm, descend_source = descend_mm_for(obj)
+        grasp_source = "keypoint" if obj.get("grasp_coordinates") else "bbox_center"
+
+        # 도구 머리·꼬리 정렬: keypoint base-frame target_rz_deg로 drop rz override.
+        # nut/bolt는 슬롯 rz 그대로.
+        new_drop_rz, drop_rz_source = self._resolve_drop_rz(obj, drop_pose[5])
+        drop_pose[5] = new_drop_rz
+        drop_high = make_drop_high(drop_pose)
 
         preview = {
             "item_label": item_label,
@@ -974,6 +1108,7 @@ class RobotMotionNode(DoobENode):
             "pick_pose": pick_pose,
             "drop_pose": drop_pose,
             "drop_approach_pose": drop_high,
+            "drop_rz_source": drop_rz_source,
             "pick_descend_mm": descend_mm,
             "transit_z_mm": self.transit_z,
             "travel_vel": SORT_VELOCITY,
@@ -993,7 +1128,9 @@ class RobotMotionNode(DoobENode):
             task_progress={"current": completed, "total": total},
         )
         self.get_logger().info(
-            f"sort {index}/{total}: {object_id} {item_label} cat={category} descend={descend_mm}mm ({descend_source})"
+            f"sort {index}/{total}: {object_id} {item_label} cat={category} "
+            f"grasp={grasp_source} "
+            f"descend={descend_mm}mm ({descend_source}) drop_rz={drop_pose[5]:.2f}° ({drop_rz_source})"
         )
 
         if DRY_RUN or not EXECUTE_SORT:

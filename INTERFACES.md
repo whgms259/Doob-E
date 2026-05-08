@@ -44,6 +44,52 @@
 - `shape`: `"square"` | `"triangle"` | `"hexagon"` | `"cross"` | `null` (도구는 null)
 - `name`: 도구 이름 (`"hammer"` | `"driver"` | `"plier"` | `"box_end"` | `"monkey"`). 도구가 아니면 null 또는 omit
 - `coordinates`: 카메라 optical frame 기준, 단위 mm
+- `grasp_yaw_offset_deg` (선택, OBB만): 객체의 회전 각도. pick 시 그리퍼 yaw 보정에 사용
+- `confidence`, `bbox`, `pixel`, `depth_mm` (선택): YOLO/OBB 추론 메타데이터
+
+### 도구(tool) 전용 추가 필드 — 키포인트 모델 결과
+
+OBB 분류가 `tool`일 때만 vision_node가 keypoint 모델(Pose) 결과를 추가:
+
+```json
+{
+  "category": "tool",
+  "name": "hammer",
+  "coordinates": { "x": 175.2, "y": -82.7, "z": 240.1 },
+  "grasp_yaw_offset_deg": 81.3,
+
+  "keypoints": [
+    { "index": 0, "pixel": {"x": 312, "y": 220}, "v": 0.95,
+      "coordinates": {"x": 168.0, "y": -90.4, "z": 240.0}, "depth_mm": 240.0 },
+    { "index": 1, "pixel": {"x": 358, "y": 280}, "v": 0.91, "coordinates": {...} },
+    { "index": 2, "pixel": {"x": 365, "y": 295}, "v": 0.88, "coordinates": {...} },
+    { "index": 3, "pixel": {"x": 372, "y": 308}, "v": 0.86, "coordinates": {...} }
+  ],
+  "grasp_coordinates": { "x": 178.5, "y": -85.0, "z": 240.0 },
+  "grasp_pixel": { "x": 340.0, "y": 256.0 },
+  "grasp_depth_mm": 240.0,
+
+  "keypoint_direction": {
+    "start_pixel": { "x": 312.0, "y": 220.0 },
+    "end_pixel":   { "x": 368.0, "y": 301.0 },
+    "image_orientation_deg": 84.8,
+    "start_camera": { "x": 168.0, "y": -90.4, "z": 240.0 },
+    "end_camera":   { "x": 188.0, "y": -75.2, "z": 240.0 }
+  }
+}
+```
+
+**필드 의미:**
+- `keypoints[]`: Pose 모델 4점 출력. 도구별 의미는 [keypoint_utils.py docstring](vision_node/vision_node/keypoint_utils.py) 참고. `v`는 visibility/confidence (≥0.5만 유효).
+- `grasp_coordinates`: keypoint 기반 grasp 지점 3D 좌표 (도구별 grip ratio 적용 — hammer 0.7, driver 0.7, monkey 0.4, box_end 0.5)
+- `keypoint_direction`: handle→tip(working end) 방향 벡터.
+  - `image_orientation_deg`: 이미지 평면 atan2(end-start) 각도
+  - `start_camera`/`end_camera`: 카메라 frame 3D 위치
+- 키포인트 매칭 실패 시 (visibility 부족·OBB↔Pose IoU 미달) 위 4개 필드(`keypoints`, `grasp_coordinates`, `grasp_pixel`, `keypoint_direction`)는 omit. 소비자는 graceful fallback (grasp 좌표 없으면 `coordinates` 사용, 방향 없으면 OBB rotation만 사용).
+
+**소비자 사용 패턴:**
+- `target_selector_node`: pass-through만. 위 필드를 `/robot/sort_task` 객체에 보존.
+- `robot_motion_node`: `keypoint_direction.image_orientation_deg`을 OBB의 `grasp_yaw_offset_deg`과 비교해서 drop 시 yaw 180° flip 여부 결정 (도구 머리·꼬리 정렬). 자세한 로직은 [robot_motion_node._execute_sort_item](robot_motion_node/robot_motion_node/robot_motion_node.py).
 
 ---
 
@@ -72,7 +118,7 @@
 ```
 
 **필드:**
-- `action`: `"sort"` (정리/통합) | `"stop"` (즉시 중단). `clear`는 `sort` + `exclude`로 통합되어 폐기.
+- `action`: `"sort"` (정리/통합) | `"deliver"` (도구 비치) | `"stop"` (즉시 중단). `clear`는 `sort` + `exclude`로 통합되어 폐기.
 - `primary_criteria`: `"shape"` | `"color"` | `null`
 - `targets`: 처리 대상 카테고리 배열. 기본 `["bolt", "nut", "tool"]`. 카테고리 통째 제외는 여기서 빼고, 색·모양 부분 제외는 `exclude`에 적음.
 - `exclude`: 세밀한 제외 셀렉터 배열. 색·모양·카테고리·도구이름 키워드를 `_`로 자유 조합. 명시한 차원만 제약(나머지 any).
@@ -81,6 +127,16 @@
   - 예: "초록 볼트 2개 남기고 정리" → `keep: [{"selector": "green_bolt", "count": 2}]`
   - **`sh_integration_catch`에서 도입된 확장 필드.** 통합팀의 가장 최근 푸시 기준 정식 채택.
 - `destinations`: shape/color 기준 박스 매핑. 단일 목적지나 해당 없을 때 `null`.
+- `tool_names`: `action="deliver"`일 때만 채움. LLM이 사용자 작업 의도에서 추론한 도구 이름 배열 (예: `["hammer"]`, `["driver","plier"]`). 빈 배열은 deliver 의도 아님.
+
+### Deliver action — 작업 의도 → 도구 추론
+
+LLM(gpt-4o)이 사용자 발화에서 작업 내용을 파악, 필요한 공구를 추론. 예시:
+- "내일 못질해야해" → `tool_names: ["hammer"]`
+- "나사 풀 일 있어" → `tool_names: ["driver"]`
+- "작업 준비해줘" → 5종 모두
+
+비치 위치는 motion_node가 `home_posx`(기준좌표) 기반으로 동적 산출 — `(home.x + offset + i*spacing, home.y, 0)` 패턴으로 X축 일렬 정렬. 환경변수 `ROBOT_DELIVER_X_START_OFFSET_MM` / `ROBOT_DELIVER_X_SPACING_MM` / `ROBOT_DELIVER_Z_MM`로 튜닝.
 
 ---
 

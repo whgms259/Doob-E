@@ -40,12 +40,21 @@ def make_sort_task(
     Each object gets an attached ``target_pose_preview`` (camera→base
     transform attempt) and the original command is bundled along.
     """
+    is_deliver = command.get("action") == "deliver"
+    deliver_tool_names = {str(n).lower() for n in (command.get("tool_names") or [])}
+
     objects: List[Dict[str, Any]] = []
     for obj in (vision.get("objects") or []):
         if object_is_excluded(obj, command.get("exclude")):
             continue
+        # deliver 모드: 카테고리=tool + name이 tool_names에 있는 객체만 통과
+        if is_deliver:
+            if obj.get("category") != "tool":
+                continue
+            if deliver_tool_names and str(obj.get("name") or "").lower() not in deliver_tool_names:
+                continue
         preview = make_target_pose_preview(obj)
-        objects.append({
+        record = {
             **obj,
             "target_pose_preview": preview,
             "robot_base_coordinates": preview.get("robot_base_coordinates"),
@@ -55,7 +64,16 @@ def make_sort_task(
             "coordinate_frame": preview.get("coordinate_frame"),
             "coordinate_unit": preview.get("coordinate_unit"),
             "robot_base_error": preview.get("robot_base_error"),
-        })
+        }
+        # 도구 + base-frame 변환 성공 시 binary flip 부착.
+        # 사용자 spec: 머리 +Y → flip 0, 머리 -Y → flip 180. slot.c에 더해서 적용.
+        if obj.get("category") == "tool":
+            kp_base = preview.get("keypoint_base_direction") or {}
+            flip = kp_base.get("drop_rz_flip_deg")
+            if flip is not None:
+                record["drop_rz_flip_deg"] = float(flip)
+                record["rz_override_source"] = "keypoint-base"
+        objects.append(record)
     return {
         "topic": "/robot/sort_task",
         "timestamp": _now_iso(),
