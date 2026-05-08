@@ -99,6 +99,14 @@ class RobotActionNode(DoobENode):
             self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
         self.status_pub = self.create_publisher(String, "/robot/status", 10)
         self.create_subscription(String, "/robot/target_candidate", self.on_target_candidate, 10)
+        self._abort_requested = False
+        self.create_json_subscription("/system/command", self.on_system_command)
+        if SIM_MODE:
+            try:
+                import sim_dsr_shim as _shim
+                _shim.clear_cancel()
+            except Exception:
+                pass
         self.dsr_api, self.dsr_error = load_dsr_api(self)
         self.gripper, self.gripper_error = self.load_gripper()
         self.pending_candidates = []
@@ -229,11 +237,58 @@ class RobotActionNode(DoobENode):
         except Exception as exc:
             self.get_logger().error(f"Invalid target candidate: {exc}")
 
+    def on_system_command(self, payload: dict):
+        """/system/command JSON already decoded by create_json_subscription.
+
+        action=='stop': set abort flag and (SIM_MODE) call cancel_motion().
+        Other actions are handled by target_selector — ignored here.
+        """
+        if payload.get("action") == "stop":
+            self.get_logger().info("STOP 명령 수신 — 진행 중인 동작 중단 요청")
+            self._abort_requested = True
+            if SIM_MODE:
+                try:
+                    import sim_dsr_shim
+                    sim_dsr_shim.cancel_motion()
+                    self.get_logger().info("sim_dsr_shim.cancel_motion() called")
+                except Exception as exc:
+                    self.get_logger().warn(f"sim cancel 호출 실패: {exc}")
+
+    def _abort_cleanup(self, raw_text: str = ""):
+        """Post-abort: open gripper (guards None), publish idle status, reset flag.
+
+        Calls sim_dsr_shim.clear_cancel() so next pick is not blocked.
+        """
+        self.get_logger().info("Abort cleanup: gripper open + idle 발행")
+        if SIM_MODE:
+            try:
+                import sim_dsr_shim
+                sim_dsr_shim.clear_cancel()
+            except Exception:
+                pass
+        if self.gripper:
+            try:
+                self.open_gripper()
+            except Exception as exc:
+                self.get_logger().warn(f"abort cleanup open_gripper 실패: {exc}")
+        self._abort_requested = False
+        self.publish_status(
+            state="idle",
+            current_target_id=None,
+            message="STOP 명령 수신 — 현재 동작을 중단합니다",
+            raw_text=raw_text,
+            task_progress={"current": 0, "total": 1},
+        )
+
     def process_next_candidate(self):
         if not self.pending_candidates:
             return
 
         candidate = self.pending_candidates.pop(0)
+        # Check abort flag immediately — stop may have arrived before this candidate started
+        if self._abort_requested:
+            self._abort_cleanup(candidate.get("raw_text", ""))
+            return
         try:
             object_id = candidate.get("object_id")
             camera_coords = candidate.get("camera_coordinates")
@@ -384,6 +439,17 @@ class RobotActionNode(DoobENode):
                 task_progress={"current": 3, "total": 3},
             )
         except Exception as exc:
+            _is_cancel = self._abort_requested
+            if SIM_MODE and not _is_cancel:
+                try:
+                    import sim_dsr_shim
+                    if isinstance(exc, sim_dsr_shim.CancelledError):
+                        _is_cancel = True
+                except Exception:
+                    pass
+            if _is_cancel:
+                self._abort_cleanup(candidate.get("raw_text", ""))
+                return
             self.get_logger().error(f"Target candidate handling failed: {exc}")
             self.publish_status(
                 state="target_pose_error",
