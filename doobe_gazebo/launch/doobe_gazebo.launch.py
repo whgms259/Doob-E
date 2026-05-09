@@ -96,11 +96,10 @@ def generate_launch_description():
             'ROBOT_SORT_ACC':                '80.0',
             'ROBOT_SORT_PICK_VEL':           '40.0',
             'ROBOT_SORT_PICK_ACC':           '40.0',
-            # SIM-safe sort pick: pick_pose.z = obj.z + 30. depth 검출이 nut top 정확히
-            # 잡히기 시작한 후, 끝단이 바닥에 살짝 닿는 거 방지하려고 30으로 올림.
-            # 계산: pick_pose.z = obj.z + 30 → descend -15 → attach_link = obj.z + 15
-            # → fingertip = attach_link - 15 = obj.z (너트 top 높이 = 테이블 위 ~10mm).
-            'ROBOT_SORT_PICK_Z_OFFSET_MM':   '30.0',
+            # SIM-safe sort pick: pick_pose.z = obj.z + 40. 끝단 바닥 충돌 방지 추가 마진.
+            # 계산: pick_pose.z = obj.z + 40 → descend -15 → attach_link = obj.z + 25
+            # → fingertip = attach_link - 15 = obj.z + 10 (너트 top 위 +10mm 안전 마진).
+            'ROBOT_SORT_PICK_Z_OFFSET_MM':   '40.0',
             # 강하 거리 — SIM calibrate -15mm (baseline -20보다 5mm 짧음). 글로벌 fallback.
             # robot_motion_node DEFAULT_DESCEND_OVERRIDES (red_bolt -20, bolt -30, nut -17, tool -15)는
             # real-robot 캘리브라 SIM에 맞지 않음 → 아래 selector별 env로 -15 통일 override.
