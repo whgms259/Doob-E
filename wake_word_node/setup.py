@@ -11,8 +11,12 @@ setup(
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
     ],
+    package_data={
+        package_name: ['models/*.pkl', 'models/*.onnx'],
+    },
+    include_package_data=True,
     install_requires=['setuptools'],
-    zip_safe=True,
+    zip_safe=False,
     maintainer='옥윤정',
     maintainer_email='yun@todo.todo',
     description='DooB-E wake word detection + command audio capture node',
