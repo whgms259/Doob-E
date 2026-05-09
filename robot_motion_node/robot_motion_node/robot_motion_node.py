@@ -1171,13 +1171,13 @@ class RobotMotionNode(DoobENode):
             if self._abort_requested:
                 self._abort_cleanup(raw_text=raw_text)
                 return
-            # idx>1: 직전 pick에서 객체가 시프트됐을 수 있어 fresh detection으로 잔여 좌표 갱신.
-            # 첫 item은 sort_task의 frozen snapshot 그대로 사용.
-            if idx > 1:
-                self.refresh_remaining_plan(plan, idx - 1, raw_text)
-                if self._abort_requested:
-                    self._abort_cleanup(raw_text=raw_text)
-                    return
+            # 모든 item 전에 refresh — 명령 시점 snapshot은 STT/parse/네트워크 지연으로
+            # 100~500ms stale 가능. 매 pick 직전 fresh detection으로 일관성 보장.
+            # 직전 pick에서 인접 객체 시프트되는 케이스도 동일 로직으로 보정.
+            self.refresh_remaining_plan(plan, idx - 1, raw_text)
+            if self._abort_requested:
+                self._abort_cleanup(raw_text=raw_text)
+                return
             try:
                 self._execute_sort_item(item, idx, total, raw_text, plan)
             except Exception as exc:

@@ -1906,9 +1906,15 @@ def start_ros_bridge():
             return cv2.applyColorMap(depth, cv2.COLORMAP_TURBO)
 
         def get_depth_at(self, x, y):
-            """patch 내 closer-cluster depth 반환 (너트 hole 통과해 보이는 테이블
-            depth 편향 방지). 30th percentile은 평탄 객체에선 median과 사실상
-            동일하지만, hole/구멍 있는 객체는 가까운 표면(너트 top) 쪽으로 회복."""
+            """patch 내 가장 가까운 표면 depth 반환 (nut 가장 위쪽).
+
+            너트 중앙 hole로 광선이 통과해 테이블 depth가 섞이는 문제 +
+            tilted 객체의 측면이 섞이는 문제를 회피. MIN 대신 5th percentile
+            사용 — 단일 outlier(노이즈/edge anti-aliasing) 1~2 픽셀 제외.
+            결과 obj.z는 객체 top surface에 해당.
+
+            grasp 동작은 pick_pose.z = obj.z + SORT_PICK_Z_OFFSET_MM (+25mm) 이후
+            descend (-15mm) → 최종 fingertip이 nut 측면 잡기 가능 위치."""
             if self.depth_frame is None:
                 return None
             h, w = self.depth_frame.shape[:2]
@@ -1918,7 +1924,7 @@ def start_ros_bridge():
                 patch = self.depth_frame[y1:y2, x1:x2]
                 valid = patch[patch > 0]
                 if len(valid) >= 5:
-                    return float(np.percentile(valid, 30))
+                    return float(np.percentile(valid, 5))
             return None
 
         def pixel_to_3d(self, x, y, z_mm):
