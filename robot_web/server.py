@@ -1948,15 +1948,19 @@ def start_ros_bridge():
             return cv2.applyColorMap(depth, cv2.COLORMAP_TURBO)
 
         def get_depth_at(self, x, y):
-            """patch 내 가장 가까운 표면 depth 반환 (nut 가장 위쪽).
+            """patch 내 가장 가까운 객체 표면 depth 반환 (nut top 쪽).
 
             너트 중앙 hole로 광선이 통과해 테이블 depth가 섞이는 문제 +
-            tilted 객체의 측면이 섞이는 문제를 회피. MIN 대신 5th percentile
-            사용 — 단일 outlier(노이즈/edge anti-aliasing) 1~2 픽셀 제외.
-            결과 obj.z는 객체 top surface에 해당.
+            tilted 객체의 측면이 섞이는 문제 회피.
 
-            grasp 동작은 pick_pose.z = obj.z + SORT_PICK_Z_OFFSET_MM (+25mm) 이후
-            descend (-15mm) → 최종 fingertip이 nut 측면 잡기 가능 위치."""
+            sanity range filter (150~2500mm) — gz depth render edge effect로
+            depth 1mm 같은 노이즈 outlier가 들어오면 percentile이 그걸 잡아
+            obj.z = 카메라 높이로 폭주 → 로봇 솟구치는 회귀 방어.
+            카메라 near clip 180mm, workspace 거리 200~1000mm 범위.
+
+            5th percentile + range filter — 노이즈 outlier 제거 후 closer-cluster
+            대표값. 너트 hole 통과 테이블 픽셀(보통 220~240mm)은 nut top(200~225mm)
+            보다 멀어 자연스럽게 percentile 하위로 밀려남."""
             if self.depth_frame is None:
                 return None
             h, w = self.depth_frame.shape[:2]
@@ -1964,7 +1968,9 @@ def start_ros_bridge():
                 x1, y1 = max(0, x - radius), max(0, y - radius)
                 x2, y2 = min(w, x + radius + 1), min(h, y + radius + 1)
                 patch = self.depth_frame[y1:y2, x1:x2]
-                valid = patch[patch > 0]
+                # Range filter: 카메라 near clip 180mm 이상, 1m 이내 (workspace).
+                # patch 자체에 NaN이 있으면 비교 결과도 False라 자동 제외.
+                valid = patch[(patch >= 150) & (patch <= 1000)]
                 if len(valid) >= 5:
                     return float(np.percentile(valid, 5))
             return None
