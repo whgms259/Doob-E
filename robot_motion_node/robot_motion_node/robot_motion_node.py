@@ -43,9 +43,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import rclpy
 from std_msgs.msg import String
 
-from common.coord_transform import coordinates_to_mm, transform_camera_to_base
+from common.coord_transform import coordinates_to_mm, transform_camera_to_base, wrap_short_path_deg
 from common.doobe_node import DoobENode
 from common.object_selector import (
+    COLOR_ALIASES,
+    SHAPE_ALIASES,
     object_is_excluded,
     object_matches_selector,
     parse_selector,
@@ -210,9 +212,14 @@ TOOL_CODE = {
     "monkey": "M",
 }
 
-# UI 표시용 한국어 라벨 (Firebase key와 별개, 사람 친화적 메시지용)
-COLOR_KOR = {"red": "빨간", "blue": "파란", "green": "초록", "yellow": "노란"}
-SHAPE_KOR = {"square": "사각", "hexagon": "육각", "cross": "십자", "triangle": "삼각"}
+# UI 표시용 한국어 라벨. COLOR/SHAPE는 common ALIASES의 첫 번째 한글 별칭을 그대로 사용
+# (canonical Korean form이 ALIASES에 이미 있어 single source of truth 유지).
+def _first_korean(aliases):
+    return next((a for a in aliases if not a.isascii()), aliases[0])
+
+
+COLOR_KOR = {k: _first_korean(v) for k, v in COLOR_ALIASES.items()}
+SHAPE_KOR = {k: _first_korean(v) for k, v in SHAPE_ALIASES.items()}
 TOOL_KOR = {
     "hammer": "망치",
     "driver": "드라이버",
@@ -425,15 +432,26 @@ def make_pick_descent_pose(base_coords: Dict[str, float], robot_pose: List[float
     ]
 
 
-def transit_lift_pose(current_pose: List[float], transit_z_mm: float) -> List[float]:
-    """현재 XY/회전 유지, Z만 transit 고도로. 객체 들고 안전 transit 위해."""
+def transit_lift_pose(
+    current_pose: List[float],
+    transit_z_mm: float,
+    *,
+    reset_c: Optional[float] = None,
+) -> List[float]:
+    """현재 XY/회전 유지, Z만 transit 고도로. 객체 들고 안전 transit 위해.
+
+    reset_c가 주어지면 c값(yaw)을 그 값으로 강제 — 다음 sort cycle 진입 시
+    J6를 기준좌표 자세로 reset해 누적 회전 차단용. 객체 보유 중 transit에는
+    None(현재 자세 유지)이 안전.
+    """
+    c_value = reset_c if reset_c is not None else current_pose[5]
     return [
         float(current_pose[0]),
         float(current_pose[1]),
         float(transit_z_mm),
         float(current_pose[3]),
         float(current_pose[4]),
-        float(current_pose[5]),
+        float(c_value),
     ]
 
 
@@ -858,9 +876,13 @@ class RobotMotionNode(DoobENode):
         raw_text = command.get("raw_text", "")
 
         if command.get("action") == "stop":
+            try:
+                self._return_to_home(raw_text=raw_text)
+            except Exception as exc:                     # noqa: BLE001
+                self.get_logger().warn(f"stop 후 기준좌표 복귀 실패: {exc}")
             self.publish_status(
                 state="idle",
-                message="정지 명령을 받았습니다.",
+                message="정지 명령을 받았습니다. 기준좌표에서 대기 중입니다.",
                 raw_text=raw_text,
                 task_progress={"current": 0, "total": 0},
             )
@@ -1129,9 +1151,15 @@ class RobotMotionNode(DoobENode):
         descend_mm, descend_source = descend_mm_for(obj)
         grasp_source = "keypoint" if obj.get("grasp_coordinates") else "bbox_center"
 
-        # 도구 머리·꼬리 정렬: keypoint base-frame target_rz_deg로 drop rz override.
-        # nut/bolt는 슬롯 rz 그대로.
         new_drop_rz, drop_rz_source = self._resolve_drop_rz(obj, drop_pose[5])
+        # tool head/tail flip can choose +180° instead of -180°; force shortest J6 path.
+        if obj.get("category") == "tool":
+            try:
+                current_c = self._get_current_pose()[5]
+            except Exception as exc:                     # noqa: BLE001
+                self.get_logger().warn(f"current pose 조회 실패, drop_rz wrap skip: {exc}")
+            else:
+                new_drop_rz = wrap_short_path_deg(new_drop_rz, current_c)
         drop_pose[5] = new_drop_rz
         drop_high = make_drop_high(drop_pose)
 
@@ -1181,8 +1209,8 @@ class RobotMotionNode(DoobENode):
             )
             return
 
-        # transit → pick xy (안전 고도에서 평면 이동)
-        approach_xy = transit_lift_pose(pick_pose, self.transit_z)
+        # 매 sort cycle 시작 시 J6를 home c값으로 reset해 누적 회전 차단.
+        approach_xy = transit_lift_pose(pick_pose, self.transit_z, reset_c=self.home_posx[5])
         self.publish_status(
             state="moving", phase="approach_path",
             current_target_id=object_id,

@@ -14,7 +14,7 @@ import os
 import time
 from typing import Any, Dict, Optional, Tuple, Union
 
-from common.coord_transform import coordinates_to_mm, transform_camera_to_base
+from common.coord_transform import coordinates_to_mm, transform_camera_to_base, wrap_short_path_deg
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +192,7 @@ def _compute_target_rz_deg(
         return None
     theta_tool = math.degrees(math.atan2(dy, dx))
     target_rz = 90.0 - theta_tool + KEYPOINT_FINGER_OFFSET_DEG
-    target_rz = ((target_rz + 180.0) % 360.0) - 180.0
+    target_rz = wrap_short_path_deg(target_rz)
     if target_rz > KEYPOINT_MAX_DELTA_DEG:
         target_rz = KEYPOINT_MAX_DELTA_DEG
     elif target_rz < -KEYPOINT_MAX_DELTA_DEG:
