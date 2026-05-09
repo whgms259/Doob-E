@@ -367,3 +367,40 @@ ros2 launch doobe_bringup all.launch.py \
 - **드래그 리사이즈 divider** — admin HUD에서 camera/queue 패널 비율 + Robot Message/Operator Command footer 비율을 직접 드래그로 조정. localStorage 영구 저장
 - **bbox grace period** — 모션 시작 후 5초 동안 bbox 유지 후 자동 fade-out
 - **Robot pill `Gazebo` 자동 표시** — `/gz/joint_states` 토픽 수신 감지로 SIM 활성 상태 표시
+
+---
+
+## 13. 2026-05-09 개선사항 (yun 브랜치)
+
+### Admin UI — Operator Command 텍스트 입력
+admin mode footer의 `Operator Command` 영역에 **input + Send 버튼** 추가. wake word/STT 거치지 않고 텍스트로 직접 명령 가능. 서버는 GPT-4o `parse_command`로 파싱 후 일반 음성 명령과 동일하게 처리.
+- 사용 예: `빨간색 너트 정리해줘` 입력 → Enter 또는 Send 클릭
+- 디버깅·시연용 (마이크 환경 안 좋을 때) 또는 명령 정확도 검증용
+
+### IK 안정성 — sim_dsr_shim SO(3) 합성 + drop transit 분할
+**문제**: M0609 SIM의 ZYZ Euler가 ry≈180° 짐벌락 영역에서 운영 → relative movel의 ZYZ 각도 단순 덧셈이 FK readback singularity와 합쳐져 IK seed 오염 → drop bin 도달 시 `IK failed (rc=-101)` 빈발.
+
+**수정**:
+- `sim_dsr_shim.movel(mod=DR_MV_MOD_REL)`이 회전을 **SO(3) 행렬곱**으로 합성. ZYZ readback은 로그 표시용에만 사용.
+- `_execute_sort_item` lift 단계에서 `_get_current_pose()` FK readback 회피 — `pick_pose[3:6]` orientation 그대로 사용.
+- drop transit 흐름에 두 개 via-point 추가: ① ORIGIN_POS xy 경유 (IK seed 리셋) ② ORIGIN xy + bin orientation (회전과 translation 분리). 멀고 회전 큰 bin도 LMA 풀이 성공.
+
+### Sort 정확도 — 매 item 전 fresh detection
+이전엔 첫 item만 명령 시점 snapshot 사용, 2번째부터 refresh. 이제 **모든 item 전에 refresh** — STT/parse/네트워크 지연으로 snapshot이 stale해도 fresh frame으로 보정. `_match_object`도 거리 제한 제거 + 1:1 candidate 매칭 (같은 detection이 여러 item에 중복 매칭 방지).
+
+### SIM grasp 안전 — depth detection 견고화
+**문제**: 너트 중앙 hole이 카메라에 보이면 `get_depth_at` median이 hole-너머 테이블 depth로 편향 → obj.z를 너트 top보다 낮게 추정 → 그리퍼 끝단이 테이블 침범.
+
+**수정**:
+- `get_depth_at`: median → **5th percentile + range filter (150~1000mm)**. closer-cluster (너트 top) 우선 + 노이즈 outlier 차단 (1mm 같은 spurious pixel로 인한 로봇 솟구침 회귀 방어).
+- `SORT_PICK_Z_OFFSET_MM`: 25 → **40mm**. 그리퍼 fingertip이 너트 top 위 +10mm 안전 마진. SIM에서만 적용 (real-robot은 다른 캘리브).
+
+### Wake word 자동 재트리거 차단 (cooldown)
+**문제**: sort 완료 → idle 즉시 mic auto-unlock → 모터 잔여 소음 또는 사용자 짧은 발화로 wake word 재발화 → 같은 명령 자동 재실행.
+
+**수정**: `sync_yolo_pause_from_robot`이 idle 전환 시 즉시 unlock하지 않고 `threading.Timer`로 **N초 cooldown 후 unlock**. 그 사이 새 모션 시작되면 timer cancel.
+- env: `ROBOT_MIC_COOLDOWN_SEC` 기본 3.0
+- 진단 로그: `[robot_web] /command received src=...` + `[robot_web] Published sort task: ... caller=...` — 자동 재실행 의심 시 source 추적용
+
+### Sort 시작 시 그리퍼 강제 open
+SIM `gz_gripper` plugin이 시작 시 가까운 객체에 auto-attach하는 케이스 → 이전 세션 잔재 (`already holding nut_X`)가 다음 sort의 첫 close를 ignore. `_dispatch_sort` 진입부에서 `self._open_gripper()` 호출로 clean state 보장.

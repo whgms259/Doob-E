@@ -15,7 +15,8 @@ __pycache__/
 .vscode/
 .idea/
 .claude/
-.codex
+.codex/
+.gemini/
 
 .DS_Store
 
