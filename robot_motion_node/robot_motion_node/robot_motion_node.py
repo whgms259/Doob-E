@@ -1452,6 +1452,12 @@ class RobotMotionNode(DoobENode):
         # 분기에 있을 수 있어 LMA solver가 poisoned seed에서 수렴 실패하던 회귀 방어.
         origin_at_transit = transit_lift_pose(ORIGIN_POS, self.transit_z)
         self._move_linear(origin_at_transit, vel=SORT_VELOCITY, acc=SORT_ACCEL)
+        # 손목만 bin orientation으로 회전 (xy는 ORIGIN 유지) — bin이 reach 멀고
+        # ORIGIN과 손목 자세 차이 (ZYZ rz1-rz3 ~85°) 클 때, 이 회전 + translation을
+        # 한 번에 풀려 하면 LMA가 지역 minima에 빠져 IK rc=-101 실패. 회전을 먼저
+        # 처리해 wrist 자세 정렬 후 translation은 자세 유지 단순 이동.
+        origin_with_bin_orientation = list(origin_at_transit[:3]) + list(drop_pose[3:6])
+        self._move_linear(origin_with_bin_orientation, vel=SORT_VELOCITY, acc=SORT_ACCEL)
         # transit 고도에서 drop_high XY로 평면 이동 한 번 더 거치도록
         drop_high_at_transit = transit_lift_pose(drop_high, self.transit_z)
         self._move_linear(drop_high_at_transit, vel=SORT_VELOCITY, acc=SORT_ACCEL)
