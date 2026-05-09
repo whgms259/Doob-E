@@ -34,6 +34,7 @@ SYSTEM_COMMAND_TOPIC = "/system/command"
 ROBOT_STATUS_TOPIC = "/robot/status"
 ROBOT_STATE_TOPIC = "/dsr01/msg/robot_state"
 ROBOT_ERROR_TOPIC = "/dsr01/msg/robot_error"
+JOINT_STATES_TOPIC = "/dsr01/joint_states"
 WAKE_WORD_TOPIC = "/voice/wake_word"
 VISION_TOPIC = "/vision/detected_objects"
 TARGET_CANDIDATE_TOPIC = "/robot/target_candidate"
@@ -60,6 +61,7 @@ class TelemetryNode(DoobENode):
         self._writer = DBWriter(dsn)
         self._writer.start()
         self._last_robot_state_time = 0.0
+        self._last_joint_states_time = 0.0
 
         # JSON-based topics (std_msgs/String + JSON payloads, doobE convention)
         self.create_json_subscription(SYSTEM_COMMAND_TOPIC, self._on_system_command)
@@ -71,6 +73,9 @@ class TelemetryNode(DoobENode):
         # Native dsr_msgs2 topics (lazy-loaded so the node runs without Doosan deps)
         self._subscribe_robot_state()
         self._subscribe_robot_error()
+        # Fallback: standard sensor_msgs/JointState — published by Doosan even
+        # when the full robot_state RT stream is disabled.
+        self._subscribe_joint_states()
 
         self.get_logger().info(
             "telemetry_node alive — subscribed to /system/command, /robot/status, "
@@ -137,6 +142,44 @@ class TelemetryNode(DoobENode):
             )
             return
         self.create_subscription(RobotError, ROBOT_ERROR_TOPIC, self._on_robot_error, 10)
+
+    # ---- joint_states (sensor_msgs, fallback for Doosan w/o full RT stream) -
+
+    def _subscribe_joint_states(self) -> None:
+        try:
+            from sensor_msgs.msg import JointState
+        except Exception as exc:  # noqa: BLE001
+            self.get_logger().warn(
+                f"sensor_msgs.JointState unavailable ({exc}); joint_states logging disabled"
+            )
+            return
+        self.create_subscription(JointState, JOINT_STATES_TOPIC, self._on_joint_states, 10)
+
+    def _on_joint_states(self, msg: Any) -> None:
+        import math
+        now = time.monotonic()
+        if now - self._last_joint_states_time < ROBOT_STATE_MIN_INTERVAL_S:
+            return
+        self._last_joint_states_time = now
+
+        pos_rad = list(msg.position) if msg.position else []
+        pos_deg = [p * 180.0 / math.pi for p in pos_rad]
+        row = {
+            "joint_pos_deg": pos_deg,
+            "joint_vel": list(msg.velocity) if msg.velocity else [],
+            "joint_torque": list(msg.effort) if msg.effort else [],
+            "joint_current": [],
+            "joint_temp": [],
+            "tcp_pos": [],
+            "tcp_vel": [],
+            "robot_state": None,
+            "is_estop": False,
+            "raw_msg": {
+                "source": "joint_states",
+                "names": list(msg.name) if msg.name else [],
+            },
+        }
+        self._writer.put("robot_telemetry", row)
 
     def _on_robot_error(self, msg: Any) -> None:
         # dsr_msgs2/RobotError fields: level, group, code, msg1 (per Doosan docs)
