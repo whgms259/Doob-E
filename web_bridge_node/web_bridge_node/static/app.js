@@ -444,6 +444,7 @@ function applyAppState(nextState) {
     if (wasInitialized) maybeSpeakState(normalizedState);
     if (adminMode) renderAdminHud();
     renderShortageModal(normalizedState);
+    updateMicButton(!!(nextState && nextState.mic && nextState.mic.locked));
 }
 
 function renderShortageModal(state) {
@@ -476,6 +477,59 @@ async function cancelPendingSort() {
     } catch (e) {
         console.error("cancelPendingSort failed", e);
     }
+}
+
+// 헤더 STOP 버튼 — 음성 "두비야 멈춰"와 동등. /system/command action=stop 즉시 발행.
+function onStopButton() {
+    const btn = document.getElementById("btn-stop");
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏹ STOPPING…";
+    }
+    fetch("/api/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "stop", raw_text: "정지", targets: [], exclude: [], keep: [] })
+    })
+        .catch((err) => { console.error("[STOP] failed:", err); })
+        .finally(() => {
+            window.setTimeout(() => {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = "⏹ STOP";
+                }
+            }, 1500);
+        });
+}
+
+// 햄버거 토글 — admin 모드에서 좌측 #ui 패널 슬라이드 펼침/닫음.
+function toggleUiPanel() {
+    document.body.classList.toggle("ui-open");
+}
+
+// 마이크 잠금 토글 표시 — Voice pill 자체 스타일로 통합 (.mic-locked 클래스).
+function updateMicButton(muted) {
+    const pill = document.getElementById("voiceStatusPill");
+    if (!pill) return;
+    pill.classList.toggle("mic-locked", !!muted);
+    pill.title = muted
+        ? "🔇 마이크 잠금됨 — 클릭 시 해제"
+        : "🎤 마이크 활성 — 클릭 시 잠금 (로봇 동작 중 wake word 오작동 방지)";
+}
+
+// /api/mic 백엔드는 #10 작업에서 추가 예정 — 현재는 endpoint 없으면 콘솔 경고만.
+function onMicLockButton() {
+    const pill = document.getElementById("voiceStatusPill");
+    if (pill) pill.disabled = true;
+    fetch("/api/mic", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ toggle: true }),
+    })
+        .then((res) => res.json())
+        .then((data) => { updateMicButton(data.mic_muted); })
+        .catch((err) => { console.warn("[MIC LOCK] backend not implemented yet:", err); })
+        .finally(() => { if (pill) pill.disabled = false; });
 }
 
 async function pollStatusOnce() {

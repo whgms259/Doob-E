@@ -26,7 +26,7 @@ Configuration (env vars, all optional):
 from __future__ import annotations
 
 import os
-from typing import Optional
+from typing import Any, Dict, Optional
 
 import rclpy
 
@@ -66,6 +66,10 @@ class WakeWordNode(DoobENode):
         self.sample_rate = int(os.environ.get("ROBOT_STT_SAMPLE_RATE", "16000"))
 
         self.publisher = self.create_json_publisher("/voice/wake_word")
+        # 마이크 락: web_bridge가 결정 (manual 토글 또는 robot.state 자동 락) → 여기 구독.
+        # 락 상태에서 wake word 감지돼도 publish skip — 로봇 동작 중 모터 소음 오감지 차단.
+        self.mic_locked: bool = False
+        self.create_json_subscription("/system/mic_locked", self._on_mic_locked)
 
         # Defer heavy imports until init runs (so unit tests can import this
         # module without sounddevice/openwakeword installed).
@@ -97,10 +101,21 @@ class WakeWordNode(DoobENode):
                 self.get_logger().error(f"wake detection failed: {exc}")
                 continue
 
+            if self.mic_locked:
+                self.get_logger().info("wake word detected but mic is locked — skipping")
+                rclpy.spin_once(self, timeout_sec=0.0)
+                continue
+
             audio_path = self._record_command_audio()
             self._publish_event(audio_path)
             # Spin briefly so logger output flushes.
             rclpy.spin_once(self, timeout_sec=0.0)
+
+    def _on_mic_locked(self, payload: Dict[str, Any]) -> None:
+        new_locked = bool(payload.get("locked"))
+        if new_locked != self.mic_locked:
+            self.mic_locked = new_locked
+            self.get_logger().info(f"mic {'LOCKED' if new_locked else 'UNLOCKED'}")
 
     # ---- recording -------------------------------------------------------
 

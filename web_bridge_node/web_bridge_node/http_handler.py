@@ -37,6 +37,7 @@ def make_handler_class(
     static_dir: str,
     inject_command: Callable[[Dict[str, Any]], None],
     connection_state: Callable[[], Dict[str, Any]],
+    set_mic_lock: Callable[[Dict[str, Any]], bool],
 ):
     """Return a ``BaseHTTPRequestHandler`` subclass with closures over our state.
 
@@ -100,6 +101,16 @@ def make_handler_class(
                     self.send_audio(audio)
                 except Exception as exc:            # noqa: BLE001
                     self.send_json({"ok": False, "error": str(exc)}, status=500)
+                return
+
+            if self.path == "/api/mic":
+                length = int(self.headers.get("Content-Length", "0"))
+                try:
+                    body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                except json.JSONDecodeError:
+                    body = {}
+                locked = set_mic_lock(body)
+                self.send_json({"ok": True, "mic_muted": locked})
                 return
 
             if self.path != "/api/command":
