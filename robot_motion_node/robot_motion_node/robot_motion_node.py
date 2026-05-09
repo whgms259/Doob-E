@@ -991,17 +991,19 @@ class RobotMotionNode(DoobENode):
         with self._refresh_lock:
             self._latest_refresh_vision = payload
 
-    def _match_object(self, old_obj, old_pick_pose, new_objects, max_dist_mm=80.0):
-        """category+color+shape 일치 + base 좌표 거리 가장 가까운 detection 선택.
+    def _match_object(self, old_obj, old_pick_pose, new_objects):
+        """category+color+shape 일치하는 가장 가까운 detection 선택.
 
-        max_dist_mm 80mm 안에서만 매칭 — 너무 멀면 다른 객체로 간주, 보수적
-        선택. 같은 종류 객체가 여러 개라도 거리로 명확히 구분 가능.
+        거리 제한 없이 identity 기반 매칭 — 사용자가 객체를 임의 거리로 옮겨도
+        추적 가능. 같은 종류 객체가 여러 개일 땐 거리 기반 closest로 disambiguate.
+        호출측은 1:1 보장 위해 매칭된 obj를 후보 풀에서 제거해야 함
+        (refresh_remaining_plan 참조).
         """
         old_category = old_obj.get("category")
         old_color = old_obj.get("color")
         old_shape = old_obj.get("shape")
         best = None
-        best_dist = max_dist_mm
+        best_dist = float("inf")
         for obj in new_objects:
             if obj.get("category") != old_category:
                 continue
@@ -1081,16 +1083,19 @@ class RobotMotionNode(DoobENode):
             return
 
         new_objects = fresh.get("objects") or []
+        # 1:1 mapping — 매칭된 detection은 후보 풀에서 제거해 다음 item과 충돌 방지.
+        # identity 비교(`is not`)로 같은 dict가 우연히 equal해도 안전.
+        candidates = list(new_objects)
         updated = 0
         for item in remaining:
             old_obj = item["object"]
             old_x, old_y, old_z = item["pick_pose"][0], item["pick_pose"][1], item["pick_pose"][2]
-            match = self._match_object(old_obj, item["pick_pose"], new_objects)
+            match = self._match_object(old_obj, item["pick_pose"], candidates)
             if not match:
                 self.get_logger().warn(
                     f"Refresh: no match for {old_obj.get('id')} "
                     f"(cat={old_obj.get('category')} color={old_obj.get('color')}) "
-                    f"in {len(new_objects)} new objects — keep old coords"
+                    f"in {len(candidates)} remaining candidates — keep old coords"
                 )
                 continue
             try:
@@ -1098,6 +1103,7 @@ class RobotMotionNode(DoobENode):
             except Exception as exc:
                 self.get_logger().warn(f"Refresh transform failed for {old_obj.get('id')}: {exc}")
                 continue
+            candidates = [c for c in candidates if c is not match]
             item["pick_pose"][0] = new_coords["x"]
             item["pick_pose"][1] = new_coords["y"]
             item["pick_pose"][2] = new_coords["z"] + SORT_PICK_Z_OFFSET_MM
