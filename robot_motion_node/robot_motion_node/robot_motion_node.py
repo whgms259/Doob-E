@@ -1150,6 +1150,14 @@ class RobotMotionNode(DoobENode):
         total = len(plan)
         initial_summary = summarize_plan_items(plan)
 
+        # SIM gz_gripper plugin이 시작 시 가까운 객체에 auto-attach 하는 케이스가 있어
+        # 이전 세션 잔재(`already holding nut_X`)가 다음 sort의 첫 close를 ignore시킴.
+        # 시작 시점에 강제 open으로 detach 신호를 보내 clean state 보장.
+        try:
+            self._open_gripper()
+        except Exception as exc:
+            self.get_logger().warn(f"sort 시작 gripper open 실패 (무시): {exc}")
+
         # 시작 — phase=sorting_loop (구 sorting)
         self.publish_status(
             state="moving", phase="sorting_loop",
@@ -1422,9 +1430,15 @@ class RobotMotionNode(DoobENode):
         self._move_linear([0, 0, descend_mm, 0, 0, 0], relative=True,
                           vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
         self._close_gripper()
-        # transit 고도로 lift — 절대 Z (저공비행 회피)
+        # transit 고도로 lift — 절대 Z (저공비행 회피).
+        # orientation은 pick_pose 명령값 사용. _get_current_pose()의 FK readback은
+        # ry≈180 ZYZ 짐벌락 + 수렴 오차로 α/γ 분할이 점프해 다음 IK seed를 오염시킴.
+        # XY는 sim physics drift 가능성으로 readback 사용.
         current = self._get_current_pose()
-        lift = transit_lift_pose(current, self.transit_z)
+        lift = transit_lift_pose(
+            [current[0], current[1], current[2], pick_pose[3], pick_pose[4], pick_pose[5]],
+            self.transit_z,
+        )
         self._move_linear(lift, vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
         # drop_high로 transit, 그 후 하강
         self.publish_status(
@@ -1434,6 +1448,10 @@ class RobotMotionNode(DoobENode):
             raw_text=raw_text, target=obj, target_pose_preview=preview,
             task_progress={"current": completed, "total": total},
         )
+        # ORIGIN_POS XY 경유 — IK seed 리셋. drop bin 방향은 ORIGIN과 다른 ZYZ
+        # 분기에 있을 수 있어 LMA solver가 poisoned seed에서 수렴 실패하던 회귀 방어.
+        origin_at_transit = transit_lift_pose(ORIGIN_POS, self.transit_z)
+        self._move_linear(origin_at_transit, vel=SORT_VELOCITY, acc=SORT_ACCEL)
         # transit 고도에서 drop_high XY로 평면 이동 한 번 더 거치도록
         drop_high_at_transit = transit_lift_pose(drop_high, self.transit_z)
         self._move_linear(drop_high_at_transit, vel=SORT_VELOCITY, acc=SORT_ACCEL)

@@ -347,7 +347,10 @@ def movel(target, vel=DEFAULT_VEL_MM_S, acc=None, ref=None, mod=None, **_kwargs)
 
     x_mm, y_mm, z_mm, rx, ry, rz = (float(v) for v in target[:6])
 
-    # 상대 모션 처리 — 현재 pose에 더한 절대 좌표 계산
+    # 상대 모션 처리 — 현재 pose에 더한 절대 좌표 계산.
+    # 회전은 SO(3)에서 행렬곱으로 합성 — ZYZ 각도 덧셈은 ry≈180° 짐벌락에서
+    # FK readback이 α/γ를 다른 분할로 반환하면 같은 물리 자세인데 ZYZ 표현이
+    # 점프해 후속 IK seed를 오염시킴. 행렬곱은 특이점 무관하게 정확.
     if mod == DR_MV_MOD_REL:
         current = _wait_for_joint_state()
         q = PyKDL.JntArray(6)
@@ -355,18 +358,17 @@ def movel(target, vel=DEFAULT_VEL_MM_S, acc=None, ref=None, mod=None, **_kwargs)
             q[i] = j
         cur_frame = PyKDL.Frame()
         _fk_solver.JntToCart(q, cur_frame)
-        cur_x_mm = cur_frame.p[0] * 1000.0
-        cur_y_mm = cur_frame.p[1] * 1000.0
-        cur_z_mm = cur_frame.p[2] * 1000.0
-        cur_rx, cur_ry, cur_rz = _kdl_rotation_to_zyz_deg(cur_frame.M)
-        x_mm  += cur_x_mm
-        y_mm  += cur_y_mm
-        z_mm  += cur_z_mm
-        rx    += cur_rx
-        ry    += cur_ry
-        rz    += cur_rz
+        x_mm += cur_frame.p[0] * 1000.0
+        y_mm += cur_frame.p[1] * 1000.0
+        z_mm += cur_frame.p[2] * 1000.0
+        target_R = cur_frame.M * _zyz_deg_to_kdl_rotation(rx, ry, rz)
+        # 로그용 ZYZ readback (target_frame엔 target_R 그대로 사용)
+        rx, ry, rz = _kdl_rotation_to_zyz_deg(target_R)
+    else:
+        target_R = _zyz_deg_to_kdl_rotation(rx, ry, rz)
+
     target_frame = PyKDL.Frame(
-        _zyz_deg_to_kdl_rotation(rx, ry, rz),
+        target_R,
         PyKDL.Vector(x_mm / 1000.0, y_mm / 1000.0, z_mm / 1000.0),
     )
 
