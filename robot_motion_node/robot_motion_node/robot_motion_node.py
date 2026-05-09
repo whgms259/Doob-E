@@ -202,10 +202,13 @@ TOOLCHARGER_IP = os.environ.get("ROBOT_TOOLCHARGER_IP", "192.168.1.1")
 TOOLCHARGER_PORT = os.environ.get("ROBOT_TOOLCHARGER_PORT", "502")
 
 # 그리퍼 파지 검증 (예외처리 #B): close 후 get_width 측정 → 임계 미만이면 미파지로 판정.
-# 완전 닫힘은 ~0mm, 객체 잡으면 객체 폭만큼 벌어짐. 임계값 미만이면 객체 놓침으로 간주해
-# 해당 sort item skip (loop는 다음 객체로). 단발 pick은 error state publish.
+# 미파지 시 vision 새 frame 받아 같은 selector + 위치 근사 객체 매칭 → 새 좌표로 재시도.
+# 한도 초과 또는 매칭 객체 없으면 sort skip / pick error.
 GRIP_VERIFY_ENABLED = os.environ.get("ROBOT_GRIP_VERIFY_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
 GRIP_MIN_WIDTH_MM = float(os.environ.get("ROBOT_GRIP_MIN_WIDTH_MM", "3.0"))
+GRIP_RETRY_MAX = int(os.environ.get("ROBOT_GRIP_RETRY_MAX", "1"))
+GRIP_RETRY_MATCH_RADIUS_MM = float(os.environ.get("ROBOT_GRIP_RETRY_MATCH_RADIUS_MM", "60.0"))
+GRIP_RETRY_VISION_WAIT_SEC = float(os.environ.get("ROBOT_GRIP_RETRY_VISION_WAIT_SEC", "0.4"))
 
 # Sort label mapping (verbatim from former sort_node)
 COLOR_CODE = {"red": "R", "blue": "B", "green": "G"}
@@ -546,6 +549,9 @@ class RobotMotionNode(DoobENode):
         self.status_pub = self.create_publisher(String, "/robot/status", 10)
         self.create_subscription(String, "/robot/target_candidate", self.on_target_candidate, 10)
         self.create_subscription(String, "/robot/sort_task", self.on_sort_task, 10)
+        # vision 캐시 — grip retry 시점에 새 frame 받아 같은 객체 재선택 위함.
+        self.last_vision: Optional[Dict[str, Any]] = None
+        self.create_json_subscription("/vision/detected_objects", self._on_vision)
 
         # Queues + busy guard. Pick has lower priority than sort but FIFO between same kind.
         self.pending_candidates: List[Dict[str, Any]] = []
@@ -705,6 +711,50 @@ class RobotMotionNode(DoobENode):
         self.gripper.open_gripper()
         time.sleep(0.8)
 
+    def _on_vision(self, payload: Dict[str, Any]) -> None:
+        """vision frame 캐시. grip retry 시점에 새 frame 사용 위함."""
+        self.last_vision = payload
+
+    def _find_refreshed_object(self, obj: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """vision 갱신본에서 같은 selector + 위치 근사 객체 찾기.
+
+        매칭 기준: category 필수, color/shape/name은 obj에 있을 때만 비교.
+        위치 근사: robot_base_coordinates 우선, 없으면 coordinates. radius 안에서 가장 가까운 것.
+        """
+        if not self.last_vision:
+            return None
+        candidates = self.last_vision.get("objects") or []
+        if not candidates:
+            return None
+        target_cat = obj.get("category")
+        target_color = obj.get("color")
+        target_shape = obj.get("shape")
+        target_name = obj.get("name")
+        obj_coords = obj.get("robot_base_coordinates") or obj.get("coordinates") or {}
+        obj_x, obj_y = obj_coords.get("x"), obj_coords.get("y")
+
+        best, best_dist = None, float("inf")
+        for cand in candidates:
+            if cand.get("category") != target_cat:
+                continue
+            if target_color and cand.get("color") != target_color:
+                continue
+            if target_shape and cand.get("shape") != target_shape:
+                continue
+            if target_name and cand.get("name") != target_name:
+                continue
+            cc = cand.get("robot_base_coordinates") or cand.get("coordinates") or {}
+            cx, cy = cc.get("x"), cc.get("y")
+            if None in (cx, cy, obj_x, obj_y):
+                continue
+            try:
+                dist = ((float(cx) - float(obj_x)) ** 2 + (float(cy) - float(obj_y)) ** 2) ** 0.5
+            except (TypeError, ValueError):
+                continue
+            if dist < GRIP_RETRY_MATCH_RADIUS_MM and dist < best_dist:
+                best, best_dist = cand, dist
+        return best
+
     def _verify_grip(self, object_id: str = "") -> Tuple[bool, float]:
         """close 후 그리퍼 폭 측정해 객체가 잡혔는지 검증. (verified, width_mm).
 
@@ -848,8 +898,36 @@ class RobotMotionNode(DoobENode):
         try:
             self._move_linear(pick_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL)
             self._close_gripper()
-            # 파지 검증 — 단발 pick은 fail 시 open + lift + state=error.
             verified, grip_width = self._verify_grip(object_id)
+            # 파지 실패 시 vision 새 frame으로 재선택 후 재시도.
+            retry_count = 0
+            while not verified and retry_count < GRIP_RETRY_MAX:
+                retry_count += 1
+                self._open_gripper()
+                current = self._get_current_pose()
+                lift_pose = transit_lift_pose(current, self.transit_z)
+                self._move_linear(lift_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL)
+                time.sleep(GRIP_RETRY_VISION_WAIT_SEC)
+                refreshed = self._find_refreshed_object(candidate)
+                if refreshed is None:
+                    self.get_logger().warn(f"pick retry {retry_count}: vision 매칭 객체 없음")
+                    break
+                try:
+                    new_base, src = self._resolve_base_coords_from_candidate(refreshed)
+                except Exception as exc:                     # noqa: BLE001
+                    self.get_logger().warn(f"pick retry {retry_count}: base 변환 실패 ({exc})")
+                    break
+                pick_pose = make_pick_descent_pose(new_base, robot_pose)
+                self.publish_status(
+                    state="moving", phase="approach_path",
+                    current_target_id=object_id,
+                    message=f"{korean_label} 재접근 중 ({retry_count}/{GRIP_RETRY_MAX})",
+                    raw_text=raw_text, target=refreshed, target_pose_preview=preview,
+                    task_progress={"current": 1, "total": 1},
+                )
+                self._move_linear(pick_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL)
+                self._close_gripper()
+                verified, grip_width = self._verify_grip(object_id)
             if not verified:
                 self._open_gripper()
                 current = self._get_current_pose()
@@ -857,9 +935,9 @@ class RobotMotionNode(DoobENode):
                 self._move_linear(lift_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL)
                 self.publish_status(
                     state="error",
-                    error={"type": "grip_failed", "recoverable": True, "retry": 0},
+                    error={"type": "grip_failed", "recoverable": True, "retry": retry_count},
                     current_target_id=object_id,
-                    message=f"{korean_label} 파지 실패 (width={grip_width:.1f}mm). 다시 시도해주세요.",
+                    message=f"{korean_label} 파지 실패 ({retry_count}회 재시도, width={grip_width:.1f}mm). 다시 시도해주세요.",
                     raw_text=raw_text, target=candidate, target_pose_preview=preview,
                     task_progress={"current": 1, "total": 1},
                 )
@@ -1276,8 +1354,42 @@ class RobotMotionNode(DoobENode):
         self._move_linear([0, 0, descend_mm, 0, 0, 0], relative=True,
                           vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
         self._close_gripper()
-        # 파지 검증: 객체 못 잡았으면 open + transit lift + 다음 item으로 skip.
         verified, grip_width = self._verify_grip(object_id)
+        # 파지 실패 시 vision 새 frame으로 같은 객체 재선택 후 재시도.
+        retry_count = 0
+        while not verified and retry_count < GRIP_RETRY_MAX:
+            retry_count += 1
+            self._open_gripper()
+            current = self._get_current_pose()
+            lift = transit_lift_pose(current, self.transit_z, reset_c=self.home_posx[5])
+            self._move_linear(lift, vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
+            time.sleep(GRIP_RETRY_VISION_WAIT_SEC)   # 새 vision frame 수신 대기
+            refreshed = self._find_refreshed_object(obj)
+            if refreshed is None:
+                self.get_logger().warn(
+                    f"grip retry {retry_count}: vision에서 매칭 객체 못 찾음 — skip"
+                )
+                break
+            try:
+                new_base, src = self._resolve_base_coords_from_obj(refreshed)
+            except Exception as exc:                     # noqa: BLE001
+                self.get_logger().warn(f"grip retry {retry_count}: base 변환 실패 ({exc}) — skip")
+                break
+            pick_pose = [new_base["x"], new_base["y"], new_base["z"], pick_pose[3], pick_pose[4], pick_pose[5]]
+            self.publish_status(
+                state="moving", phase="approach_path",
+                current_target_id=object_id,
+                message=f"{korean_label} 재접근 중 ({retry_count}/{GRIP_RETRY_MAX})",
+                raw_text=raw_text, target=refreshed, target_pose_preview=preview,
+                task_progress={"current": completed, "total": total},
+            )
+            approach_xy = transit_lift_pose(pick_pose, self.transit_z, reset_c=self.home_posx[5])
+            self._move_linear(approach_xy, vel=SORT_VELOCITY, acc=SORT_ACCEL)
+            self._move_linear(pick_pose, vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
+            self._move_linear([0, 0, descend_mm, 0, 0, 0], relative=True,
+                              vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
+            self._close_gripper()
+            verified, grip_width = self._verify_grip(object_id)
         if not verified:
             self._open_gripper()
             current = self._get_current_pose()
@@ -1286,10 +1398,10 @@ class RobotMotionNode(DoobENode):
             self.publish_status(
                 state="moving", phase="item_done",
                 current_target_id=object_id,
-                message=f"{korean_label} 파지 실패 — 건너뜀 (width={grip_width:.1f}mm)",
+                message=f"{korean_label} 파지 실패 ({retry_count}회 재시도) — 건너뜀 (width={grip_width:.1f}mm)",
                 raw_text=raw_text, target=obj, target_pose_preview=preview,
                 task_progress={"current": index, "total": total},
-                error={"type": "grip_failed", "recoverable": True, "retry": 0},
+                error={"type": "grip_failed", "recoverable": True, "retry": retry_count},
             )
             return
         # transit 고도로 lift — 절대 Z (저공비행 회피)
