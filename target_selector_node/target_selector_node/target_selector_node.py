@@ -75,6 +75,8 @@ class TargetSelectorNode(DoobENode):
         self.last_command_id: Optional[str] = None
         self.pending_sort: Optional[Dict[str, Any]] = None  # {"command": ..., "locked_kept_ids": [...]}
         self.sort_work_in_progress: bool = False
+        # 명령 시점 baseline + recent history union으로 카메라 occlusion 시 매칭 유지.
+        self.sort_baseline_snapshots: List[Dict[str, Any]] = []
 
         self.get_logger().info(
             "target_selector_node ready — "
@@ -123,6 +125,9 @@ class TargetSelectorNode(DoobENode):
             if self.pending_sort is not None:
                 self.get_logger().info("stop received — clearing pending sort")
                 self.pending_sort = None
+            self.sort_baseline_snapshots = []
+            stop_task = make_sort_task(command, {"objects": [], "total_count": 0})
+            self.publish_json(self.sort_pub, stop_task)
             return
 
         if self.last_vision is None:
@@ -133,6 +138,10 @@ class TargetSelectorNode(DoobENode):
 
         if is_pick_command(command):
             self._dispatch_pick(command)
+        elif command.get("action") == "deliver":
+            # 도구 비치 — sort와 동일 토픽이지만 motion이 action 보고 분기.
+            # tool_names에 해당하는 도구만 vision에서 골라 sort_task 페이로드로 publish.
+            self._dispatch_sort(command)
         elif is_sort_command(command):
             self._dispatch_sort(command)
         else:
@@ -163,7 +172,12 @@ class TargetSelectorNode(DoobENode):
         # New sort command supersedes any pending one.
         self.pending_sort = None
 
-        snapshots = self.history.recent()
+        # 새 sort 명령 진입 시점에 baseline 캡처 (작업대 초기 상태 동결).
+        snapshots = self.history.recent() or (
+            [self.last_vision] if self.last_vision else []
+        )
+        self.sort_baseline_snapshots = snapshots
+
         stable = make_stable_sort_vision(command, self.last_vision or {}, snapshots)
         keep_result = apply_keep_selection(stable, command, locked_kept_ids=[])
 
@@ -188,7 +202,7 @@ class TargetSelectorNode(DoobENode):
             return
         command = self.pending_sort["command"]
         locked = self.pending_sort["locked_kept_ids"]
-        snapshots = self.history.recent()
+        snapshots = list(self.sort_baseline_snapshots) + self.history.recent()
         stable = make_stable_sort_vision(command, self.last_vision or {}, snapshots)
         keep_result = apply_keep_selection(stable, command, locked_kept_ids=locked)
 

@@ -34,14 +34,14 @@ source install/setup.bash
 # 3. wake word 모델 — wake_word_node/wake_word_node/models/doobE.pkl (230KB, gitignored)
 #    팀 공유 doobE.pkl을 본인 머신에서 그 위치에 배치
 
-# 4. Firebase 키 — robot_web/serviceAccountKey.json (gitignored, 직접 배치)
+# 4. Firebase 키 — robot_motion_node/robot_motion_node/serviceAccountKey.json (gitignored, 직접 배치)
 #    bingsu-robot-8ee64 service account key
 
 # === 자동 처리되는 항목 (env 설정 불필요) ===
 #
 # ✓ 캘리브레이션: src/calibration/T_gripper2camera.npy (git tracked, 256B)
 # ✓ 마이크 디바이스: 미설정 시 시스템 default 사용 (특정 디바이스 강제할 때만 ROBOT_WAKE_WORD_DEVICE)
-# ✓ robot_web 디렉토리: launch가 자동 탐지
+# ✓ action/sort 패키지: ros2 run으로 자동 실행 (별도 디렉토리 지정 불필요)
 
 # === 선택 override (필요할 때만) ===
 # export ROBOT_WAKE_WORD_DEVICE=9       # default가 안 맞을 때 python3 -m sounddevice로 인덱스 확인 후
@@ -109,8 +109,9 @@ ros2 launch doobe_bringup all.launch.py
 [vision_node] vision_node ready — yolo=on model=.../best.pt fps=5 schema=sungyu_nut frame=camera_depth_optical_frame
 [target_selector_node] target_selector_node ready — subs/pubs ...
 [web_bridge_node] HTTP server live — http://127.0.0.1:8000/
-[robot_action_node] Listening on /robot/target_candidate. DRY_RUN=True ENABLE_PICK=False
-[robot_sort_node] Listening on /robot/sort_task. DRY_RUN=True EXECUTE_SORT=False
+[robot_motion_node] robot_motion_node ready. DRY_RUN=True ENABLE_PICK=False EXECUTE_SORT=False
+[robot_motion_node] Transit Z: 445.0mm  (firebase:process2['복귀좌표'].z)
+[robot_motion_node] Bin positions (firebase:...): ['R_B', 'B_B', 'G_B', 'R_R_N', ...]
 ```
 
 ### 2B.4 — 검증 항목
@@ -211,7 +212,7 @@ ros2 launch doobe_bringup all.launch.py dry_run:=false execute_pick:=true execut
 `web_bridge_node` 가 HTTP 서버 띄움. server.py가 같이 살아있으면 둘 중 하나가 OSError. 한 번에 하나만.
 
 ### state vocabulary 미정합 (잠재적 UI 이슈)
-`robot_action_node` / `robot_sort_node` 가 발행하는 state 값 14종 중 일부는 INTERFACES.md spec(5-enum)을 위반. UI(app.js)가 이전 값들도 인식하므로 동작은 정상이나, 추후 마이그레이션 예정 (발전시킬사항.md / Phase 별도).
+~~`robot_action_node` / `robot_sort_node` 가 발행하는 state 값 14종 중 일부는 INTERFACES.md spec(5-enum)을 위반.~~ → **2026-05-08 해결**. action·sort 노드가 `robot_motion_node`로 통합되면서 5-enum + phase + error 어휘로 일괄 마이그레이션. app.js도 동기 갱신.
 
 ### 학습 도구는 별도
 재학습이 필요하면 `wake_word_training/` (ROS2 패키지 아님). `wakeup_word.py`는 wake_word_node 안에 복제본이 아닌 *원본*이 있으므로, 학습 후 모델 파일 갱신:

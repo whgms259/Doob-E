@@ -28,7 +28,7 @@ class TestVisionData:
                     coordinates=Coordinates(125.5, 340.2, 15.0),
                 ),
                 VisionObject(
-                    id="obj_002", category="tool", name="wrench",
+                    id="obj_002", category="tool", name="monkey",
                     coordinates=Coordinates(400.1, 120.5, 20.0),
                 ),
             ]
@@ -39,7 +39,7 @@ class TestVisionData:
         assert restored.total_count == 2
         assert restored.objects[0].id == "obj_001"
         assert restored.objects[0].coordinates.x == 125.5
-        assert restored.objects[1].name == "wrench"
+        assert restored.objects[1].name == "monkey"
 
     def test_total_count_auto(self):
         data = VisionData(objects=[])

@@ -11,6 +11,20 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 
+def wrap_short_path_deg(target_deg: float, current_deg: float = 0.0) -> float:
+    """target을 current 기준 [-180, +180) 차이 안으로 wrap.
+
+    Task-space angle은 본질적으로 360° 주기지만, IK가 wrist를 항상 short path로
+    풀어준다는 보장은 없음. 현재 J6에서 가장 가까운 표현의 target을 명시적으로
+    넘겨 누적 회전을 차단. current=0이면 표준 [-180, +180) 정규화와 동치.
+
+    예) current=89°, target=269°  → -91°  (= +180° 대신 -180° 회전 의도)
+        current=89°, target=88°   →  88°  (그대로)
+    """
+    diff = (target_deg - current_deg + 180.0) % 360.0 - 180.0
+    return current_deg + diff
+
+
 def coordinate_unit_scale(unit: str) -> float:
     """Multiplier to convert ``unit`` values into millimetres.
 

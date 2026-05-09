@@ -32,6 +32,7 @@ class RobotState(str, Enum):
 
 class CommandAction(str, Enum):
     SORT = "sort"
+    DELIVER = "deliver"
     STOP = "stop"
 
 
@@ -44,7 +45,7 @@ class PrimaryCriteria(str, Enum):
 KNOWN_CATEGORIES = {"bolt", "nut", "tool"}
 KNOWN_COLORS = {"red", "yellow", "green", "blue"}
 KNOWN_SHAPES = {"square", "triangle", "hexagon", "cross"}
-KNOWN_TOOL_NAMES = {"hammer", "wrench", "plier", "driver", "box_end", "monkey"}
+KNOWN_TOOL_NAMES = {"hammer", "driver", "plier", "box_end", "monkey"}
 
 
 def now_iso() -> str:
@@ -150,13 +151,14 @@ class KeepRule:
 @dataclass
 class Command:
     raw_text: str
-    action: str                                    # "sort" | "stop"
+    action: str                                    # "sort" | "deliver" | "stop"
     command_id: str = ""
     primary_criteria: Optional[str] = None         # "shape" | "color" | None
     targets: List[str] = field(default_factory=list)
     exclude: List[str] = field(default_factory=list)
     keep: List[KeepRule] = field(default_factory=list)
     destinations: Optional[Dict[str, Any]] = None
+    tool_names: List[str] = field(default_factory=list)   # action="deliver"일 때 비치할 도구
     topic: str = "/system/command"
 
     def to_dict(self) -> Dict[str, Any]:
@@ -170,6 +172,7 @@ class Command:
             "exclude": list(self.exclude),
             "keep": [k.to_dict() for k in self.keep],
             "destinations": self.destinations,
+            "tool_names": list(self.tool_names),
         }
 
     @classmethod
@@ -183,6 +186,7 @@ class Command:
             exclude=list(payload.get("exclude") or []),
             keep=[KeepRule.from_dict(k) for k in payload.get("keep") or []],
             destinations=payload.get("destinations"),
+            tool_names=list(payload.get("tool_names") or []),
         )
 
 

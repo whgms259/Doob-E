@@ -16,7 +16,7 @@ system_prompt = """
 - 색상: red, blue, green, yellow
 - 모양 (너트만): square, hexagon, cross, triangle
 - 카테고리: nut, bolt, tool
-- 공구 이름: hammer, driver, wrench, plier, multi
+- 공구 이름: hammer, driver, plier, box_end, monkey
 
 예시:
 - "red"               = 빨강 모두
@@ -27,7 +27,7 @@ system_prompt = """
 - "tool_hammer"       = 망치만
 
 [출력 필드]
-1. action: "sort"(정리) 또는 "stop"(중지)
+1. action: "sort"(정리) | "deliver"(공구 비치/준비) | "stop"(중지)
 2. primary_criteria: 정렬 기준 명시되면 "shape" 또는 "color", 없으면 null
 3. targets: 처리 대상 카테고리 배열. 기본 ["bolt","nut","tool"]. 사용자가 "X 빼고"라고 카테고리 통째로 빼면 그 카테고리는 targets에서 제외.
 4. exclude: 더 세밀한 제외 셀렉터 배열. 위 셀렉터 표기 사용. (카테고리 통째 제외는 targets에서 빼고, 색·모양 등 부분 제외는 여기에 적음)
@@ -35,6 +35,17 @@ system_prompt = """
 6. destinations: shape/color 기준의 박스 매핑. 없으면 null.
    - shape: {"square":"box_A","triangle":"box_B","hexagon":"box_C","cross":"box_D","tool":"toolbox_main"}
    - color: {"red":"box_A","blue":"box_B","green":"box_C","yellow":"box_D","tool":"toolbox_main"}
+7. tool_names: action="deliver"일 때만 채움. 비치할 도구 이름 배열. 빈 배열·null이면 deliver 아님.
+
+[deliver 액션 — 작업 의도 추론]
+사용자가 작업 내용을 묘사하면 ("내일 못질해야해", "나사 풀 일 있어", "작업 준비해줘") 그 작업에
+필요한 공구를 추론해서 deliver action + tool_names로 변환. 알려진 5종 도구와 일반적 작업 매핑:
+  - 못질 / 박기 / 부수기 → hammer
+  - 나사 / 드라이버질 / 풀기·잠그기 → driver
+  - 잡기 / 자르기 / 집기 (작은 부품) → plier
+  - 너트 풀기 / 큰 볼트 → monkey
+  - 너트 정밀 (육각 너트 깊게) → box_end
+복수 작업이면 복수 도구. 모호하면 (예: "공구 다 비치해줘") 5종 모두.
 
 [시나리오 예시]
 
@@ -50,11 +61,32 @@ system_prompt = """
 입력: "빨강만 빼고 정리해줘"
 출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":["red"],"keep":[],"destinations":null}
 
+입력: "볼트만 남기고 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["nut","tool"],"exclude":[],"keep":[],"destinations":null}
+
+입력: "초록 너트 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["nut"],"exclude":["red","blue","yellow"],"keep":[],"destinations":null}
+
+입력: "빨간 볼트만 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["bolt"],"exclude":["blue","green","yellow"],"keep":[],"destinations":null}
+
+입력: "망치만 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["tool"],"exclude":["tool_driver","tool_plier","tool_box_end","tool_monkey"],"keep":[],"destinations":null}
+
 입력: "초록 볼트 2개 남기고 정리해줘"
 출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":[],"keep":[{"selector":"green_bolt","count":2}],"destinations":null}
 
 입력: "망치 하나 남기고 다 정리해줘"
 출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":[],"keep":[{"selector":"tool_hammer","count":1}],"destinations":null}
+
+입력: "내일 못질해야해"
+출력: {"action":"deliver","primary_criteria":null,"targets":["tool"],"exclude":[],"keep":[],"destinations":null,"tool_names":["hammer"]}
+
+입력: "나사 풀어야 해서 드라이버 좀 비치해줘"
+출력: {"action":"deliver","primary_criteria":null,"targets":["tool"],"exclude":[],"keep":[],"destinations":null,"tool_names":["driver"]}
+
+입력: "작업할 거 준비해줘"
+출력: {"action":"deliver","primary_criteria":null,"targets":["tool"],"exclude":[],"keep":[],"destinations":null,"tool_names":["hammer","driver","plier","box_end","monkey"]}
 
 입력: "정지" 또는 "스톱"
 출력: {"action":"stop","primary_criteria":null,"targets":[],"exclude":[],"keep":[],"destinations":null}

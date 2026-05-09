@@ -52,14 +52,15 @@ src/
 │   ├── web_bridge_node.py   WebBridgeNode(DoobENode) — APP_STATE + HTTPServer
 │   ├── index.html / app.js / style.css   (그대로 이동)
 │
-├── robot_web/               ← 단계적 폐기. server.py 비워가면서 마지막에 삭제
+├── robot_web/               ← 아카이브. 런타임 의존 없음. server.py만 reference로 잔존 (Phase 3에서 삭제)
 │
-└── (그대로 유지) ← 한인희 (모션·티칭) — 동작 로직 변경 없이 베이스 클래스만 전환
-    ├── robot_action_node.py   class RobotActionNode(DoobENode)
-    └── robot_sort_node.py     class RobotSortNode(DoobENode)
+└── robot_motion_node/       ← 한인희 (모션·티칭) — 단일 motion 노드 (2026-05-08 통합)
+    └── robot_motion_node.py   class RobotMotionNode(DoobENode)
+                                /robot/target_candidate (단발 pick) +
+                                /robot/sort_task (배치 정리) 모두 구독
 ```
 
-**핵심**: 6개 노드가 인터페이스 1·2·3·dialog로만 통신. **한 사람이 한 노드만 들고 작업 가능** = 진짜 병렬화.
+**핵심**: 6개 노드가 인터페이스 1·2·3·dialog로만 통신. **한 사람이 한 노드만 들고 작업 가능** = 진짜 병렬화. 모션은 단일 motion 노드 — 한 로봇 = 한 motion 노드 원칙.
 
 ---
 
@@ -85,7 +86,7 @@ src/
 | `vision_node` | 황인규·김덕영 (비전) |
 | `target_selector_node` | 성선규 (PM, 매칭 로직) |
 | `web_bridge_node` | 박성현 (UI/통합) |
-| `robot_action_node` / `robot_sort_node` | 한인희 (모션·티칭) |
+| `robot_motion_node` (구 action+sort 통합) | 한인희 (모션·티칭) |
 
 ---
 

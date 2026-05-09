@@ -54,9 +54,13 @@ let sortCompletedIds = new Set();
 let prevSortCurrentId = null;
 let prevSortActive = false;
 
+// INTERFACES.md §3 5-enum + dialog states. motion 노드는 idle/moving/picking/placing/error만 emit하고
+// task 진행은 phase + task_progress로 표현. dialog (web_bridge_node 내부)는 sort_requested 유지.
 const SORT_ACTIVE_STATES = new Set([
-    "sort_requested", "sorting", "sort_item_ready",
-    "moving", "picking", "placing", "sort_item_done",
+    "sort_requested",   // dialog: sort task will execute
+    "moving",           // motion: between picks / to drop
+    "picking",          // motion: gripper closing
+    "placing",          // motion: gripper opening at slot
 ]);
 
 function isSortInProgressState(state) {
@@ -127,6 +131,41 @@ let appState = normalizeAppState({
 });
 let remainingSnapshot = null;
 
+// Task-active snapshot — 작업 시작 시 raw_text + vision objects 동결.
+// Operator Command, Work Queue, Remaining Objects 모두 작업 진행 중 깜빡거림 방지.
+// 상태 전환: 활성(target_locked/sort_requested/moving/picking/placing) 진입 시 캡처,
+// 비활성(idle/error/target_preview/waiting_target) 진입 시 release.
+let taskSnapshot = null;
+
+function isTaskActive(robotState) {
+    return [
+        "target_locked",     // dialog: pick 직전
+        "sort_requested",    // dialog: sort 직전
+        "moving", "picking", "placing",  // motion: 실행 중
+    ].includes(robotState);
+}
+
+function syncTaskSnapshot(state) {
+    const robot = state.robot || {};
+    const command = state.command || {};
+    if (!isTaskActive(robot.state)) {
+        // 비활성 상태 — release하여 라이브 데이터로 fallback
+        taskSnapshot = null;
+        return;
+    }
+    // active 진입 시점에만 캡처. 이후 새 명령(busy로 거부된 stop 등)이 들어와
+    // command_id가 바뀌어도 동결 유지 — 진행 중 작업의 트리거 raw_text 보존.
+    if (!taskSnapshot) {
+        taskSnapshot = {
+            commandId: command.command_id || null,
+            rawText: command.raw_text || "",
+            frozenObjects: Array.isArray(state.vision?.objects)
+                ? state.vision.objects.map((obj) => ({ ...obj }))
+                : [],
+        };
+    }
+}
+
 function normalizeVisionData(rawVision) {
     const objects = Array.isArray(rawVision?.objects) ? rawVision.objects : [];
     const imageWidth = rawVision?.image_width || rawVision?.width || rawVision?.frame_width || 640;
@@ -162,7 +201,15 @@ function normalizeVisionObject(object, index, imageWidth, imageHeight) {
             x: object.coordinates?.x ?? object.x ?? object.center_x ?? pixel.x ?? bbox?.cx ?? 0,
             y: object.coordinates?.y ?? object.y ?? object.center_y ?? pixel.y ?? bbox?.cy ?? 0,
             z: object.coordinates?.z ?? object.z ?? object.depth ?? object.depth_mm ?? 0
-        }
+        },
+        // OBB rotation + Pose keypoint 필드 보존 (도구만 채워짐, nut/bolt는 undefined).
+        // UI 화살표·도트 렌더링과 디버그용. 없으면 undefined → renderDetectionMap에서 자동 skip.
+        grasp_yaw_offset_deg: object.grasp_yaw_offset_deg ?? null,
+        keypoints: Array.isArray(object.keypoints) ? object.keypoints : null,
+        keypoint_direction: object.keypoint_direction || null,
+        grasp_coordinates: object.grasp_coordinates || null,
+        grasp_pixel: object.grasp_pixel || null,
+        grasp_depth_mm: object.grasp_depth_mm ?? null,
     };
 }
 
@@ -351,8 +398,9 @@ function getRobotReply(robot) {
     if (robot.state === "target_preview") return robot.message || "어떻게 해드릴까요?";
     if (robot.state === "target_locked") return "대상을 잡겠습니다.";
     if (robot.state === "waiting_target") return robot.message || "조건에 맞는 대상을 찾는 중입니다.";
-    if (robot.state === "picked") return "집기 완료했습니다.";
-    if (robot.state === "target_pose_error" || robot.state === "error") return robot.message || "로봇 동작 중 오류가 발생했습니다.";
+    // 5-enum: pick 완료는 state=idle + phase=picked
+    if (robot.state === "idle" && robot.phase === "picked") return "집기 완료했습니다.";
+    if (robot.state === "error") return robot.message || "로봇 동작 중 오류가 발생했습니다.";
     return null;
 }
 
@@ -389,6 +437,7 @@ function applyAppState(nextState) {
     lastWakeEventId = wakeEventId || 0;
     hasReceivedInitialStatus = true;
     syncRemainingSnapshot(normalizedState);
+    syncTaskSnapshot(normalizedState);
     appState = normalizedState;
     updateSortProgress(normalizedState.robot);
     if (shouldTriggerWake) onWakeWordDetected(normalizedState.voice);
@@ -738,7 +787,11 @@ function getProgressPercent() {
 }
 
 function summarizeRemainingObjects() {
+    // 우선순위: remainingSnapshot (sort: 항목 완료 시 자동 decrement)
+    //         > taskSnapshot.frozenObjects (pick mode: sort 진입 안 했지만 작업 활성)
+    //         > 라이브 vision (작업 비활성 상태)
     if (remainingSnapshot) return { ...remainingSnapshot.remaining };
+    if (taskSnapshot) return summarizeObjects(taskSnapshot.frozenObjects);
     return summarizeObjects(appState.vision.objects);
 }
 
@@ -754,13 +807,8 @@ function summarizeObjects(objects) {
 
 function isSortFlowState(state) {
     return [
-        "sort_requested",
-        "sorting",
-        "sort_item_ready",
-        "sort_item_done",
-        "moving",
-        "picking",
-        "placing"
+        "sort_requested",  // dialog state
+        "moving", "picking", "placing",  // motion 5-enum
     ].includes(state);
 }
 
@@ -791,10 +839,11 @@ function syncRemainingSnapshot(state) {
     }
 
     const target = robot.target || state.vision.objects.find((object) => object.id === robot.current_target_id);
+    // motion 노드는 항목 완료를 phase=item_done으로 표현 (state는 moving 유지, task_progress.current 증가)
     const shouldDecrement =
         target &&
         robot.current_target_id &&
-        robot.state === "sort_item_done" &&
+        robot.phase === "item_done" &&
         !remainingSnapshot.completedIds.has(robot.current_target_id);
 
     if (shouldDecrement) {
@@ -832,6 +881,17 @@ function formatOptionalError(error) {
 
 function formatConfidence(confidence) {
     return Number.isFinite(Number(confidence)) ? Number(confidence).toFixed(2) : "-";
+}
+
+// SVG 5-pointed star points string. cx/cy=center, rOuter/rInner=radii.
+function starPoints(cx, cy, rOuter, rInner) {
+    const pts = [];
+    for (let i = 0; i < 10; i++) {
+        const r = (i % 2 === 0) ? rOuter : rInner;
+        const a = (Math.PI / 5) * i - Math.PI / 2;
+        pts.push(`${(cx + r * Math.cos(a)).toFixed(1)},${(cy + r * Math.sin(a)).toFixed(1)}`);
+    }
+    return pts.join(" ");
 }
 
 function escapeHtml(value) {
@@ -885,6 +945,33 @@ function renderDetectionMap() {
             </g>
         `;
     }).join("");
+
+    // Keypoint visualization (도구만): kpt0=red, kpt1=green, kpt2=blue, kpt3=yellow.
+    // 마젠타 화살표 = handle→tip 방향. 흰 별 = grasp point.
+    const KPT_COLORS = ["#ff3b3b", "#37e264", "#3a8bff", "#ffd93b"];
+    const sourceForKp = taskSnapshot ? taskSnapshot.frozenObjects : appState.vision.objects;
+    const keypointOverlays = sourceForKp.filter((o) => o.keypoint_direction || (Array.isArray(o.keypoints) && o.keypoints.length > 0)).map((object) => {
+        const dir = object.keypoint_direction || {};
+        const sp = dir.start_pixel;
+        const ep = dir.end_pixel;
+        const gp = object.grasp_pixel;
+        const kpts = Array.isArray(object.keypoints) ? object.keypoints : [];
+        const dots = kpts.map((k) => {
+            const px = k.pixel || {};
+            if (!Number.isFinite(px.x) || !Number.isFinite(px.y)) return "";
+            const color = KPT_COLORS[k.index % KPT_COLORS.length] || "#ffffff";
+            const opacity = (k.v >= 0.5) ? 1.0 : 0.35;
+            return `<circle cx="${px.x}" cy="${px.y}" r="5" fill="${color}" stroke="#000" stroke-width="1" opacity="${opacity}" />`;
+        }).join("");
+        const arrow = (sp && ep && Number.isFinite(sp.x) && Number.isFinite(ep.x))
+            ? `<line x1="${sp.x}" y1="${sp.y}" x2="${ep.x}" y2="${ep.y}" stroke="#ff00ff" stroke-width="3" marker-end="url(#kp-arrow-head)" />`
+            : "";
+        const star = (gp && Number.isFinite(gp.x))
+            ? `<polygon points="${starPoints(gp.x, gp.y, 9, 4)}" fill="#ffffff" stroke="#000" stroke-width="1" />`
+            : "";
+        return `<g class="camera-keypoint">${arrow}${dots}${star}</g>`;
+    }).join("");
+
     const objectMarkers = appState.vision.objects.filter((object) => !object.bbox).map((object) => {
         const left = Math.max(8, Math.min(92, (object.coordinates.x / 500) * 100));
         const top = Math.max(10, Math.min(90, (object.coordinates.y / 420) * 100));
@@ -905,7 +992,13 @@ function renderDetectionMap() {
             `<img class="camera-stream" src="/api/camera/color.mjpg" alt="RealSense color stream with YOLO detections">
              <div class="camera-grid"></div>
              <div class="camera-crosshair"></div>
-             <svg class="camera-bbox-layer" preserveAspectRatio="xMidYMid meet" aria-hidden="true"></svg>
+             <svg class="camera-bbox-layer" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+                <defs>
+                    <marker id="kp-arrow-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                        <path d="M 0 0 L 10 5 L 0 10 z" fill="#ff00ff" />
+                    </marker>
+                </defs>
+             </svg>
              <div class="camera-marker-layer"></div>
              <div class="camera-empty-overlay" hidden>Waiting for vision...</div>
              <div class="snapshot-overlay" hidden></div>`;
@@ -916,7 +1009,14 @@ function renderDetectionMap() {
     const emptyOverlay = detectionMap.querySelector(".camera-empty-overlay");
     const snapshotOverlay = detectionMap.querySelector(".snapshot-overlay");
     bboxLayer.setAttribute("viewBox", `0 0 ${imageWidth} ${imageHeight}`);
-    bboxLayer.innerHTML = bboxOverlays;
+    // 마커 정의(<defs>) 보존하면서 dynamic content만 갱신
+    const arrowMarkerDefs = `
+        <defs>
+            <marker id="kp-arrow-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#ff00ff" />
+            </marker>
+        </defs>`;
+    bboxLayer.innerHTML = arrowMarkerDefs + bboxOverlays + keypointOverlays;
     markerLayer.innerHTML = objectMarkers;
     if (emptyOverlay) emptyOverlay.hidden = appState.vision.objects.length > 0;
     if (snapshotOverlay) {
@@ -934,7 +1034,9 @@ function renderDetectionMap() {
 }
 
 function renderObjectQueue() {
-    document.getElementById("objectQueue").innerHTML = appState.vision.objects.map((object) => {
+    // 작업 진행 중에는 시작 시점 객체 목록을 그대로 보여줌 (라이브 vision 변경 무시)
+    const sourceObjects = taskSnapshot ? taskSnapshot.frozenObjects : appState.vision.objects;
+    document.getElementById("objectQueue").innerHTML = sourceObjects.map((object) => {
         const destination = getDestination(object, appState.command) || "-";
         const currentClass = object.id === appState.robot.current_target_id ? " class=\"current-row\"" : "";
         return `
@@ -958,17 +1060,18 @@ function renderAdminHud() {
     const remaining = summarizeRemainingObjects();
     const state = appState.robot.state;
     const stateColors = {
+        // motion 노드 5-enum
         idle: "#8affb6",
+        moving: "#00ffff",
+        picking: "#ffcc66",
+        placing: "#66a3ff",
+        error: "#ff4d4d",
+        // dialog 상태 (web_bridge_node 내부 합성)
         target_preview: "#66a3ff",
         target_locked: "#00ffff",
         waiting_target: "#ffcc66",
-        moving: "#00ffff",
-        moving_approach: "#00ffff",
-        approach_reached: "#8affb6",
-        picking: "#ffcc66",
-        picked: "#8affb6",
-        placing: "#66a3ff",
-        error: "#ff4d4d"
+        sort_requested: "#00ffff",
+        sort_pending_items: "#ffcc66",
     };
     const stateColor = stateColors[state] || "#ffffff";
 
@@ -1022,7 +1125,9 @@ function renderAdminHud() {
     ].map(([label, value]) => `<div class="summary-card"><span>${label}</span><strong>${value}</strong></div>`).join("");
 
     document.getElementById("robotMessage").textContent = appState.robot.message;
-    document.getElementById("commandText").textContent = appState.command.raw_text;
+    // Operator Command — 작업 진행 중에는 trigger raw_text 동결, 그 외엔 라이브
+    document.getElementById("commandText").textContent =
+        taskSnapshot ? taskSnapshot.rawText : (appState.command.raw_text || "");
     renderDetectionMap();
     renderObjectQueue();
 }

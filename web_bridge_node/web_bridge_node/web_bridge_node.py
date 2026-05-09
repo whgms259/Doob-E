@@ -39,7 +39,7 @@ import os
 import threading
 import time
 from http.server import ThreadingHTTPServer
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import rclpy
 from sensor_msgs.msg import CameraInfo, Image, JointState
@@ -106,6 +106,9 @@ class WebBridgeNode(DoobENode):
         self.app_state = AppState()
         self.frames = FrameStore()
         self.vision_history = VisionHistory()  # used by dialog state machine
+        # 명령 시점 baseline + recent history union으로 카메라 occlusion 시 모달 재발생 차단.
+        self.sort_baseline_snapshots: List[Dict[str, Any]] = []
+        self.last_baseline_command_id: Optional[str] = None
 
         # ---- ROS topic I/O ----
         # Listen everywhere. Mirror into APP_STATE; refresh dialog state when relevant.
@@ -156,9 +159,19 @@ class WebBridgeNode(DoobENode):
             payload = {**payload, "command_id": f"manual_{int(time.time() * 1000)}"}
         self.app_state.update("command", payload)
 
-        if payload.get("action") == "stop":
-            # Stop overrides any preview/locked state — let it propagate via /robot/status
+        action = payload.get("action")
+        command_id = payload.get("command_id")
+
+        if action == "stop":
+            self.sort_baseline_snapshots = []
+            self.last_baseline_command_id = None
             return
+
+        if action in ("sort", "deliver") and command_id != self.last_baseline_command_id:
+            recent = self.vision_history.recent()
+            current = self.app_state.read_section("vision")
+            self.sort_baseline_snapshots = recent or ([current] if current else [])
+            self.last_baseline_command_id = command_id
 
         self._refresh_dialog_state()
 
@@ -283,7 +296,7 @@ class WebBridgeNode(DoobENode):
         vision = self.app_state.read_section("vision")
         if not command or not command.get("command_id"):
             return
-        snapshots = self.vision_history.recent()
+        snapshots = list(self.sort_baseline_snapshots) + self.vision_history.recent()
         update = derive_dialog_state(command, vision, snapshots=snapshots)
         if update:
             self.app_state.patch_robot(update)
