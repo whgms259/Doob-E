@@ -329,11 +329,57 @@ def load_bin_positions_from_firebase():
     }
 
 
+def load_bin_positions_from_sql():
+    """Load drop poses from PostgreSQL bin_positions table.
+
+    Returns dict mapping item_label -> [x, y, z, a, b, c]. Raises on failure
+    (empty table, DB unreachable, etc.). psycopg is imported lazily so this
+    file keeps loading on machines without it installed.
+    """
+    import psycopg
+
+    dsn = os.environ.get(
+        "DOOBE_DB_URL", "postgresql://doobe:doobe_dev@127.0.0.1:5432/doobe"
+    )
+    with psycopg.connect(dsn, connect_timeout=5) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT item_label, x, y, z, a, b, c FROM bin_positions ORDER BY item_label"
+            )
+            rows = cur.fetchall()
+    if not rows:
+        raise RuntimeError("bin_positions table is empty")
+    return {row[0]: [float(v) for v in row[1:]] for row in rows}
+
+
 def load_bin_positions():
-    """Return ``(bin_positions, source)`` or raise. JSON env override → Firebase."""
+    """Return ``(bin_positions, source)`` or raise.
+
+    Priority: JSON env override → PostgreSQL → Firebase fallback.
+    Firebase remains as a safety net (and is still used elsewhere by
+    lookup_process2_row for reference coordinates).
+    """
     if BIN_POSITIONS_JSON:
         return load_bin_positions_from_json(BIN_POSITIONS_JSON), f"json:{BIN_POSITIONS_JSON}"
-    return load_bin_positions_from_firebase(), f"firebase:{FIREBASE_DB_URL}"
+
+    sql_error = None
+    try:
+        positions = load_bin_positions_from_sql()
+        if positions:
+            dsn = os.environ.get(
+                "DOOBE_DB_URL", "postgresql://doobe:doobe_dev@127.0.0.1:5432/doobe"
+            )
+            return positions, f"sql:{dsn}"
+        sql_error = "empty result"
+    except Exception as exc:  # noqa: BLE001 — fall through to Firebase
+        sql_error = f"{type(exc).__name__}: {exc}"
+
+    print(
+        f"[robot_motion_node] SQL bin_positions failed ({sql_error}); "
+        f"falling back to Firebase",
+        file=__import__("sys").stderr,
+    )
+    return load_bin_positions_from_firebase(), f"firebase:{FIREBASE_DB_URL} (fallback)"
 
 
 def lookup_process2_row(row_name: str) -> Optional[Dict[str, Any]]:

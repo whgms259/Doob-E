@@ -1,0 +1,233 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080" viewBox="0 0 1600 1080" role="img" aria-labelledby="title desc">
+  <title id="title">DooB-E ROS2 topic, SQL, Docker flow</title>
+  <desc id="desc">A diagram showing wake word, STT, vision, target selector, robot motion, web bridge, telemetry, PostgreSQL, Adminer, and Metabase flows.</desc>
+  <defs>
+    <marker id="arrowBlue" markerWidth="14" markerHeight="14" refX="11" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M 0 0 L 12 5 L 0 10 z" fill="#246BFE"/>
+    </marker>
+    <marker id="arrowGreen" markerWidth="14" markerHeight="14" refX="11" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M 0 0 L 12 5 L 0 10 z" fill="#1C8C5A"/>
+    </marker>
+    <marker id="arrowOrange" markerWidth="14" markerHeight="14" refX="11" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M 0 0 L 12 5 L 0 10 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrowPurple" markerWidth="14" markerHeight="14" refX="11" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M 0 0 L 12 5 L 0 10 z" fill="#7C3AED"/>
+    </marker>
+    <marker id="arrowGray" markerWidth="14" markerHeight="14" refX="11" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M 0 0 L 12 5 L 0 10 z" fill="#64748B"/>
+    </marker>
+    <style>
+      .bg { fill: #F8FAFC; }
+      .lane { fill: #FFFFFF; stroke: #CBD5E1; stroke-width: 2; }
+      .docker { fill: #F0FDF4; stroke: #16A34A; stroke-width: 3; stroke-dasharray: 10 8; }
+      .host { fill: #EFF6FF; stroke: #2563EB; stroke-width: 3; stroke-dasharray: 10 8; }
+      .external { fill: #FFF7ED; stroke: #EA580C; stroke-width: 2; }
+      .node { fill: #FFFFFF; stroke: #334155; stroke-width: 2.4; }
+      .nodeBlue { fill: #DBEAFE; stroke: #1D4ED8; stroke-width: 2.4; }
+      .nodeGreen { fill: #DCFCE7; stroke: #15803D; stroke-width: 2.4; }
+      .nodeOrange { fill: #FFEDD5; stroke: #C2410C; stroke-width: 2.4; }
+      .nodePurple { fill: #F3E8FF; stroke: #7E22CE; stroke-width: 2.4; }
+      .nodeYellow { fill: #FEF9C3; stroke: #A16207; stroke-width: 2.4; }
+      .topic { fill: #FFFFFF; stroke: #64748B; stroke-width: 1.8; }
+      .title { font-family: Arial, sans-serif; font-size: 34px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-family: Arial, sans-serif; font-size: 18px; fill: #475569; }
+      .label { font-family: Arial, sans-serif; font-size: 20px; font-weight: 700; fill: #0F172A; }
+      .small { font-family: Arial, sans-serif; font-size: 15px; fill: #334155; }
+      .tiny { font-family: Arial, sans-serif; font-size: 13px; fill: #475569; }
+      .topicText { font-family: Arial, sans-serif; font-size: 14px; font-weight: 700; fill: #334155; }
+      .arrowBlue { stroke: #246BFE; stroke-width: 4; fill: none; marker-end: url(#arrowBlue); }
+      .arrowGreen { stroke: #1C8C5A; stroke-width: 4; fill: none; marker-end: url(#arrowGreen); }
+      .arrowOrange { stroke: #D97706; stroke-width: 4; fill: none; marker-end: url(#arrowOrange); }
+      .arrowPurple { stroke: #7C3AED; stroke-width: 4; fill: none; marker-end: url(#arrowPurple); }
+      .arrowGray { stroke: #64748B; stroke-width: 3; fill: none; marker-end: url(#arrowGray); stroke-dasharray: 8 7; }
+      .legendLine { stroke-width: 5; fill: none; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1600" height="1080"/>
+  <text class="title" x="60" y="64">DooB-E 전체 흐름: ROS2 토픽 + SQL + Docker</text>
+  <text class="subtitle" x="60" y="96">파란색은 명령 흐름, 초록색은 비전/카메라, 주황색은 로봇 모션, 보라색은 SQL 기록/조회입니다.</text>
+
+  <rect class="host" x="40" y="130" width="1110" height="855" rx="10"/>
+  <text class="label" x="65" y="165">Host OS: ROS2 노드와 하드웨어 제어</text>
+  <text class="small" x="65" y="190">all.launch.py가 이 영역의 노드들을 실행합니다. 하드웨어 접근이 필요한 노드는 Docker 밖에서 실행됩니다.</text>
+
+  <rect class="docker" x="1190" y="130" width="350" height="855" rx="10"/>
+  <text class="label" x="1215" y="165">Docker Compose</text>
+  <text class="small" x="1215" y="190">DB와 DB 도구만 컨테이너로 실행</text>
+
+  <!-- External sources -->
+  <rect class="external" x="70" y="230" width="190" height="85" rx="8"/>
+  <text class="label" x="92" y="262">사용자</text>
+  <text class="small" x="92" y="286">"두비야"</text>
+  <text class="small" x="92" y="306">"정리해줘"</text>
+
+  <rect class="external" x="70" y="470" width="190" height="100" rx="8"/>
+  <text class="label" x="92" y="502">RealSense</text>
+  <text class="small" x="92" y="526">color / depth</text>
+  <text class="small" x="92" y="548">camera_info</text>
+
+  <rect class="external" x="70" y="755" width="190" height="105" rx="8"/>
+  <text class="label" x="92" y="787">Doosan M0609</text>
+  <text class="small" x="92" y="811">joint_states</text>
+  <text class="small" x="92" y="833">robot_state</text>
+  <text class="small" x="92" y="855">robot_error</text>
+
+  <!-- Main nodes -->
+  <rect class="nodeBlue" x="310" y="220" width="205" height="105" rx="8"/>
+  <text class="label" x="333" y="254">wake_word_node</text>
+  <text class="small" x="333" y="280">마이크 단독 점유</text>
+  <text class="small" x="333" y="302">5초 wav 녹음</text>
+
+  <rect class="topic" x="550" y="236" width="180" height="72" rx="8"/>
+  <text class="topicText" x="572" y="265">/voice/wake_word</text>
+  <text class="tiny" x="572" y="288">audio_path 전달</text>
+
+  <rect class="nodeBlue" x="770" y="220" width="205" height="105" rx="8"/>
+  <text class="label" x="815" y="254">stt_node</text>
+  <text class="small" x="795" y="280">OpenAI STT</text>
+  <text class="small" x="795" y="302">GPT-4o command parser</text>
+
+  <rect class="topic" x="805" y="360" width="185" height="74" rx="8"/>
+  <text class="topicText" x="827" y="389">/system/command</text>
+  <text class="tiny" x="827" y="412">명령 주문표 JSON</text>
+
+  <rect class="nodeGreen" x="310" y="450" width="205" height="125" rx="8"/>
+  <text class="label" x="348" y="485">vision_node</text>
+  <text class="small" x="335" y="511">YOLO / OBB / Pose</text>
+  <text class="small" x="335" y="535">3D 좌표 계산</text>
+  <text class="small" x="335" y="557">keypoint grasp</text>
+
+  <rect class="topic" x="550" y="475" width="205" height="74" rx="8"/>
+  <text class="topicText" x="572" y="504">/vision/detected_objects</text>
+  <text class="tiny" x="572" y="527">물체 목록 JSON</text>
+
+  <rect class="nodeYellow" x="805" y="500" width="240" height="150" rx="8"/>
+  <text class="label" x="838" y="535">target_selector_node</text>
+  <text class="small" x="832" y="563">명령 + 비전 매칭</text>
+  <text class="small" x="832" y="587">pick / sort 분기</text>
+  <text class="small" x="832" y="611">vision history 안정화</text>
+  <text class="small" x="832" y="635">keep 규칙 처리</text>
+
+  <rect class="topic" x="610" y="685" width="205" height="74" rx="8"/>
+  <text class="topicText" x="632" y="714">/robot/target_candidate</text>
+  <text class="tiny" x="632" y="737">단발 pick 대상</text>
+
+  <rect class="topic" x="850" y="685" width="180" height="74" rx="8"/>
+  <text class="topicText" x="872" y="714">/robot/sort_task</text>
+  <text class="tiny" x="872" y="737">배치 정리 목록</text>
+
+  <rect class="nodeOrange" x="600" y="805" width="280" height="130" rx="8"/>
+  <text class="label" x="638" y="840">robot_motion_node</text>
+  <text class="small" x="630" y="868">Doosan/RG2 motion owner</text>
+  <text class="small" x="630" y="892">pick + sort 통합 실행</text>
+  <text class="small" x="630" y="916">drop pose는 SQL에서 조회</text>
+
+  <rect class="topic" x="925" y="830" width="175" height="74" rx="8"/>
+  <text class="topicText" x="950" y="859">/robot/status</text>
+  <text class="tiny" x="950" y="882">상태 / 진행률</text>
+
+  <rect class="nodeGreen" x="930" y="220" width="190" height="120" rx="8"/>
+  <text class="label" x="958" y="255">web_bridge_node</text>
+  <text class="small" x="958" y="281">HTTP :8000</text>
+  <text class="small" x="958" y="305">/api/status</text>
+  <text class="small" x="958" y="329">MJPEG / TTS</text>
+
+  <rect class="nodePurple" x="930" y="765" width="190" height="120" rx="8"/>
+  <text class="label" x="962" y="800">telemetry_node</text>
+  <text class="small" x="958" y="826">모든 핵심 토픽 구독</text>
+  <text class="small" x="958" y="850">큐에 넣고 배치 INSERT</text>
+  <text class="small" x="958" y="874">DB 장애에도 로봇 보호</text>
+
+  <!-- Docker services -->
+  <rect class="nodePurple" x="1230" y="260" width="270" height="150" rx="8"/>
+  <text class="label" x="1305" y="296">PostgreSQL</text>
+  <text class="small" x="1260" y="324">127.0.0.1:5432</text>
+  <text class="small" x="1260" y="348">db/init/*.sql로 테이블 생성</text>
+  <text class="small" x="1260" y="372">bin_positions 목적지 좌표</text>
+  <text class="small" x="1260" y="396">telemetry events 저장</text>
+
+  <rect class="nodeGreen" x="1230" y="470" width="270" height="95" rx="8"/>
+  <text class="label" x="1321" y="505">Adminer</text>
+  <text class="small" x="1260" y="533">http://127.0.0.1:8081</text>
+  <text class="small" x="1260" y="555">DB 표 직접 확인/수정</text>
+
+  <rect class="nodeGreen" x="1230" y="620" width="270" height="95" rx="8"/>
+  <text class="label" x="1310" y="655">Metabase</text>
+  <text class="small" x="1260" y="683">http://127.0.0.1:3001</text>
+  <text class="small" x="1260" y="705">기록 차트/대시보드</text>
+
+  <!-- Arrows command flow -->
+  <path class="arrowBlue" d="M 260 272 L 310 272"/>
+  <path class="arrowBlue" d="M 515 272 L 550 272"/>
+  <path class="arrowBlue" d="M 730 272 L 770 272"/>
+  <path class="arrowBlue" d="M 875 325 L 895 360"/>
+  <path class="arrowBlue" d="M 895 434 L 895 500"/>
+
+  <!-- Vision flow -->
+  <path class="arrowGreen" d="M 260 520 L 310 520"/>
+  <path class="arrowGreen" d="M 515 512 L 550 512"/>
+  <path class="arrowGreen" d="M 755 512 L 805 552"/>
+
+  <!-- Task/motion flow -->
+  <path class="arrowOrange" d="M 712 759 L 702 805"/>
+  <path class="arrowOrange" d="M 940 759 L 815 805"/>
+  <path class="arrowOrange" d="M 600 870 L 260 810"/>
+  <path class="arrowOrange" d="M 880 870 L 925 870"/>
+  <path class="arrowOrange" d="M 1012 830 L 1000 650"/>
+
+  <!-- Web subscriptions -->
+  <path class="arrowGreen" d="M 260 505 C 520 410, 800 360, 930 280"/>
+  <path class="arrowGray" d="M 990 397 C 980 350, 965 330, 955 318"/>
+  <path class="arrowGray" d="M 650 475 C 760 390, 875 335, 930 300"/>
+  <path class="arrowGray" d="M 1012 830 C 1110 690, 1110 430, 1040 340"/>
+  <path class="arrowBlue" d="M 930 315 C 875 330, 855 340, 840 360"/>
+
+  <!-- Telemetry subscriptions -->
+  <path class="arrowGray" d="M 640 308 C 720 665, 810 765, 930 820"/>
+  <path class="arrowGray" d="M 895 434 C 910 585, 930 690, 960 765"/>
+  <path class="arrowGray" d="M 655 549 C 720 680, 820 760, 930 820"/>
+  <path class="arrowGray" d="M 712 759 C 800 805, 870 820, 930 825"/>
+  <path class="arrowGray" d="M 940 759 C 945 765, 950 770, 955 775"/>
+  <path class="arrowGray" d="M 1012 904 C 1008 850, 985 825, 930 825"/>
+  <path class="arrowGray" d="M 260 807 C 515 925, 770 925, 930 850"/>
+
+  <!-- SQL flows -->
+  <path class="arrowPurple" d="M 1120 825 C 1185 780, 1198 475, 1230 355"/>
+  <path class="arrowPurple" d="M 880 845 C 1030 720, 1125 455, 1230 360"/>
+  <path class="arrowPurple" d="M 1230 510 L 1160 510 C 1130 510, 1110 560, 1085 610"/>
+  <path class="arrowPurple" d="M 1230 670 L 1175 670 C 1135 670, 1115 700, 1095 760"/>
+
+  <!-- Labels near arrows -->
+  <rect class="topic" x="350" y="342" width="290" height="58" rx="8"/>
+  <text class="topicText" x="370" y="366">명령 흐름</text>
+  <text class="tiny" x="370" y="388">wake -> STT -> command -> selector</text>
+
+  <rect class="topic" x="345" y="610" width="300" height="58" rx="8"/>
+  <text class="topicText" x="365" y="634">비전 흐름</text>
+  <text class="tiny" x="365" y="656">camera -> YOLO -> objects -> selector</text>
+
+  <rect class="topic" x="370" y="925" width="200" height="50" rx="8"/>
+  <text class="topicText" x="390" y="948">실제 모션</text>
+  <text class="tiny" x="390" y="968">DSR + gripper 제어</text>
+
+  <rect class="topic" x="1170" y="855" width="320" height="76" rx="8"/>
+  <text class="topicText" x="1190" y="880">SQL 결합 방식</text>
+  <text class="tiny" x="1190" y="902">telemetry_node는 기록 INSERT</text>
+  <text class="tiny" x="1190" y="922">robot_motion_node는 bin_positions 조회</text>
+
+  <!-- Legend -->
+  <rect class="lane" x="60" y="1005" width="1480" height="50" rx="8"/>
+  <line class="legendLine" x1="90" y1="1030" x2="145" y2="1030" stroke="#246BFE"/>
+  <text class="tiny" x="155" y="1035">명령</text>
+  <line class="legendLine" x1="235" y1="1030" x2="290" y2="1030" stroke="#1C8C5A"/>
+  <text class="tiny" x="300" y="1035">비전/카메라</text>
+  <line class="legendLine" x1="430" y1="1030" x2="485" y2="1030" stroke="#D97706"/>
+  <text class="tiny" x="495" y="1035">모션/상태</text>
+  <line class="legendLine" x1="625" y1="1030" x2="680" y2="1030" stroke="#7C3AED"/>
+  <text class="tiny" x="690" y="1035">SQL/DB</text>
+  <line class="legendLine" x1="810" y1="1030" x2="865" y2="1030" stroke="#64748B" stroke-dasharray="8 7"/>
+  <text class="tiny" x="875" y="1035">구독/모니터링</text>
+  <text class="tiny" x="1060" y="1035">핵심 원칙: 실시간 로봇 제어는 Host ROS2, 기록/조회 DB는 Docker PostgreSQL</text>
+</svg>
