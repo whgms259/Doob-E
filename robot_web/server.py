@@ -1736,6 +1736,25 @@ class RobotWebHandler(SimpleHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         try:
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            # Operator manual command from admin UI: text-only payload {"text": "..."}.
+            # Run through GPT-4o parser to fill action/targets/exclude/keep, then
+            # treat as a regular voice command. Already-parsed dicts (with "action")
+            # bypass the parser for backward compatibility (e.g., STOP from UI).
+            if isinstance(payload, dict) and "text" in payload and "action" not in payload:
+                text = (payload.get("text") or "").strip()
+                if not text:
+                    self.send_json({"ok": False, "error": "empty_text"}, status=400)
+                    return
+                try:
+                    parse_command, _, _, _ = load_stt_tools()
+                    command = parse_command(text)
+                    print(f"[robot_web] Operator typed command: {text!r} → parsed={json.dumps(command, ensure_ascii=False)}")
+                    update_state_and_target("command", command)
+                    self.send_json({"ok": True, "command": command})
+                except Exception as exc:
+                    print(f"[robot_web] Operator command parse failed: {exc}")
+                    self.send_json({"ok": False, "error": f"parse_failed: {exc}"}, status=500)
+                return
             update_state_and_target("command", payload)
             self.send_json({"ok": True})
         except json.JSONDecodeError as exc:

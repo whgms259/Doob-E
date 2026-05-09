@@ -99,6 +99,10 @@
             </div>
             <div class="message-block">
                 <span>Operator Command</span>
+                <div class="command-input-row">
+                    <input type="text" id="commandInput" placeholder="명령어 입력 후 Enter (예: 빨간색 너트 정리해줘)" autocomplete="off" />
+                    <button onclick="submitOperatorCommand()" id="commandSend">Send</button>
+                </div>
                 <div id="commandText">Command text will appear here.</div>
             </div>
         </footer>

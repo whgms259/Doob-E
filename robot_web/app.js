@@ -450,6 +450,45 @@ async function cancelPendingSort() {
     }
 }
 
+async function submitOperatorCommand() {
+    const input = document.getElementById("commandInput");
+    const sendBtn = document.getElementById("commandSend");
+    if (!input) return;
+    const text = (input.value || "").trim();
+    if (!text) return;
+    if (sendBtn) sendBtn.disabled = true;
+    try {
+        const res = await fetch("/api/command", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+            input.value = "";
+        } else {
+            console.error("operator command failed", data.error || res.status);
+            input.classList.add("input-error");
+            setTimeout(() => input.classList.remove("input-error"), 1500);
+        }
+    } catch (e) {
+        console.error("submitOperatorCommand failed", e);
+    } finally {
+        if (sendBtn) sendBtn.disabled = false;
+    }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+    const input = document.getElementById("commandInput");
+    if (!input) return;
+    input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing) {
+            e.preventDefault();
+            submitOperatorCommand();
+        }
+    });
+});
+
 async function pollStatusOnce() {
     try {
         const response = await fetch("/api/status", { cache: "no-store" });
