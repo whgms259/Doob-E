@@ -201,6 +201,12 @@ GRIPPER_NAME = os.environ.get("ROBOT_GRIPPER_NAME", "rg2")
 TOOLCHARGER_IP = os.environ.get("ROBOT_TOOLCHARGER_IP", "192.168.1.1")
 TOOLCHARGER_PORT = os.environ.get("ROBOT_TOOLCHARGER_PORT", "502")
 
+# 그리퍼 파지 검증 (예외처리 #B): close 후 get_width 측정 → 임계 미만이면 미파지로 판정.
+# 완전 닫힘은 ~0mm, 객체 잡으면 객체 폭만큼 벌어짐. 임계값 미만이면 객체 놓침으로 간주해
+# 해당 sort item skip (loop는 다음 객체로). 단발 pick은 error state publish.
+GRIP_VERIFY_ENABLED = os.environ.get("ROBOT_GRIP_VERIFY_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
+GRIP_MIN_WIDTH_MM = float(os.environ.get("ROBOT_GRIP_MIN_WIDTH_MM", "3.0"))
+
 # Sort label mapping (verbatim from former sort_node)
 COLOR_CODE = {"red": "R", "blue": "B", "green": "G"}
 SHAPE_CODE = {"square": "R", "hexagon": "H", "cross": "C"}
@@ -699,6 +705,28 @@ class RobotMotionNode(DoobENode):
         self.gripper.open_gripper()
         time.sleep(0.8)
 
+    def _verify_grip(self, object_id: str = "") -> Tuple[bool, float]:
+        """close 후 그리퍼 폭 측정해 객체가 잡혔는지 검증. (verified, width_mm).
+
+        gripper 비활성·검증 비활성·측정 실패 시 안전상 True 반환 (파지 검증 통과 간주 →
+        기존 흐름 그대로). 명시적 임계 미만일 때만 False 반환.
+        """
+        if not GRIP_VERIFY_ENABLED:
+            return True, -1.0
+        if not self.gripper:
+            return True, -1.0
+        try:
+            width = float(self.gripper.get_width())
+        except Exception as exc:                     # noqa: BLE001
+            self.get_logger().warn(f"grip 측정 실패 (안전상 통과 간주): {exc}")
+            return True, -1.0
+        verified = width > GRIP_MIN_WIDTH_MM
+        self.get_logger().info(
+            f"grip verify: {object_id} width={width:.1f}mm threshold={GRIP_MIN_WIDTH_MM:.1f}mm "
+            f"→ {'OK' if verified else 'FAIL (객체 미파지)'}"
+        )
+        return verified, width
+
     # ---- Auto-return home (post-task standby) -------------------------
 
     def _return_to_home(self, *, raw_text: str = "", task_progress=None):
@@ -820,6 +848,22 @@ class RobotMotionNode(DoobENode):
         try:
             self._move_linear(pick_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL)
             self._close_gripper()
+            # 파지 검증 — 단발 pick은 fail 시 open + lift + state=error.
+            verified, grip_width = self._verify_grip(object_id)
+            if not verified:
+                self._open_gripper()
+                current = self._get_current_pose()
+                lift_pose = transit_lift_pose(current, self.transit_z)
+                self._move_linear(lift_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL)
+                self.publish_status(
+                    state="error",
+                    error={"type": "grip_failed", "recoverable": True, "retry": 0},
+                    current_target_id=object_id,
+                    message=f"{korean_label} 파지 실패 (width={grip_width:.1f}mm). 다시 시도해주세요.",
+                    raw_text=raw_text, target=candidate, target_pose_preview=preview,
+                    task_progress={"current": 1, "total": 1},
+                )
+                return
             # 안전 transit 고도로 lift — 객체 위 100mm가 아니라 절대 transit_z
             current = self._get_current_pose()
             lift_pose = transit_lift_pose(current, self.transit_z)
@@ -1232,6 +1276,22 @@ class RobotMotionNode(DoobENode):
         self._move_linear([0, 0, descend_mm, 0, 0, 0], relative=True,
                           vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
         self._close_gripper()
+        # 파지 검증: 객체 못 잡았으면 open + transit lift + 다음 item으로 skip.
+        verified, grip_width = self._verify_grip(object_id)
+        if not verified:
+            self._open_gripper()
+            current = self._get_current_pose()
+            lift = transit_lift_pose(current, self.transit_z, reset_c=self.home_posx[5])
+            self._move_linear(lift, vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
+            self.publish_status(
+                state="moving", phase="item_done",
+                current_target_id=object_id,
+                message=f"{korean_label} 파지 실패 — 건너뜀 (width={grip_width:.1f}mm)",
+                raw_text=raw_text, target=obj, target_pose_preview=preview,
+                task_progress={"current": index, "total": total},
+                error={"type": "grip_failed", "recoverable": True, "retry": 0},
+            )
+            return
         # transit 고도로 lift — 절대 Z (저공비행 회피)
         current = self._get_current_pose()
         lift = transit_lift_pose(current, self.transit_z)
