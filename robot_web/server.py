@@ -179,6 +179,11 @@ LAST_SIM_HEARTBEAT = 0.0  # /gz/joint_states 마지막 수신 시간 — SIM 감
 # UI mic toggle — 로봇 동작 중 wake word 오작동 방지. /api/mic POST로 토글.
 # True면 wake word 감지해도 무시. ROBOT_MIC_MUTED_ON_START=1로 startup 시 잠금 가능.
 MIC_MUTED = os.environ.get("ROBOT_MIC_MUTED_ON_START", "0").lower() in {"1", "true", "yes", "on"}
+# sort 완료 후 mic auto-unlock 지연 시간 — 모터 잔여 소음 / 사용자 짧은 발화로
+# wake word 자동 재트리거되는 회귀 방지. idle 전환 후 N초 동안 mic 잠금 유지.
+MIC_COOLDOWN_SEC = float(os.environ.get("ROBOT_MIC_COOLDOWN_SEC", "3.0"))
+MIC_UNLOCK_TIMER: "threading.Timer | None" = None
+MIC_TIMER_LOCK = threading.Lock()
 FRAMES = {
     "color": None,
     "depth": None,
@@ -975,7 +980,11 @@ def publish_sort_task(task):
         snapshot = task.get("snapshot") or {}
         frames = snapshot.get("history_frames", "-")
         seconds = snapshot.get("history_seconds", "-")
-        print(f"[robot_web] Published sort task: {command_id} objects={count} history_frames={frames} history_seconds={seconds}")
+        # 진단: 자동 재실행 의심 시 publish 호출자 추적용. 정상 흐름은 refresh_robot_target
+        # (사용자 명령 직후) 또는 process_pending_sort_if_ready (shortage 해소 후).
+        import sys as _sys
+        caller = _sys._getframe(1).f_code.co_name if hasattr(_sys, "_getframe") else "?"
+        print(f"[robot_web] Published sort task: {command_id} objects={count} history_frames={frames} history_seconds={seconds} caller={caller}")
     except Exception as exc:
         print(f"[robot_web] Failed to publish sort task: {exc}")
 
@@ -992,8 +1001,19 @@ def is_sort_work_state(state):
     }
 
 
+def _delayed_mic_unlock():
+    """MIC_COOLDOWN_SEC 경과 후 mic unlock — 모터 잔여 소음/사용자 발화로
+    wake word 재트리거 막기 위한 지연. 도중에 새 모션 시작되면 sync_yolo_pause_from_robot
+    에서 timer cancel해 unlock 보류."""
+    global MIC_MUTED, MIC_UNLOCK_TIMER
+    with MIC_TIMER_LOCK:
+        MIC_UNLOCK_TIMER = None
+        MIC_MUTED = False
+    print(f"[robot_web] Mic unlocked after {MIC_COOLDOWN_SEC:.1f}s cooldown")
+
+
 def sync_yolo_pause_from_robot(robot):
-    global YOLO_PAUSED_FOR_SORT, MIC_MUTED
+    global YOLO_PAUSED_FOR_SORT, MIC_MUTED, MIC_UNLOCK_TIMER
     state = (robot or {}).get("state")
     phase = (robot or {}).get("phase")
     # 사용자 요청: 로봇이 홈 위치(idle) 정지 시에만 bbox 표시.
@@ -1004,13 +1024,24 @@ def sync_yolo_pause_from_robot(robot):
     # 카메라 pose가 idle과 동일하므로 unpause해 fresh bbox 표시.
     is_observing = state == "moving" and phase == "observing"
     should_pause = state is not None and state != "idle" and not is_observing
-    # 모션 중 wake word 자동 잠금 — 로봇 모터 소음으로 wake word 오감지 →
-    # 같은 명령 자동 재실행 회귀 방지. 모션 종료(idle/observing) 시 자동 해제 →
-    # 사용자가 즉시 다음 음성 명령 가능.
-    new_mic_muted = should_pause
-    if new_mic_muted != MIC_MUTED:
-        MIC_MUTED = new_mic_muted
-        print(f"[robot_web] Mic auto-{'locked' if MIC_MUTED else 'unlocked'} (robot state={state}, phase={phase})")
+    # Mic 자동 잠금 — 모터 소음으로 wake word 오감지 → 같은 명령 자동 재실행 방지.
+    # 잠금은 즉시. 해제는 cooldown 후 (sort 완료 직후 잔여 소음 윈도우 차단).
+    with MIC_TIMER_LOCK:
+        if should_pause:
+            # 모션 시작 / 진행 중 — 즉시 잠금 + 보류된 unlock 취소
+            if MIC_UNLOCK_TIMER is not None:
+                MIC_UNLOCK_TIMER.cancel()
+                MIC_UNLOCK_TIMER = None
+            if not MIC_MUTED:
+                MIC_MUTED = True
+                print(f"[robot_web] Mic auto-locked (robot state={state}, phase={phase})")
+        else:
+            # idle 전환 — cooldown 후 unlock (이미 unlocked거나 timer 진행 중이면 no-op)
+            if MIC_MUTED and MIC_UNLOCK_TIMER is None:
+                MIC_UNLOCK_TIMER = threading.Timer(MIC_COOLDOWN_SEC, _delayed_mic_unlock)
+                MIC_UNLOCK_TIMER.daemon = True
+                MIC_UNLOCK_TIMER.start()
+                print(f"[robot_web] Mic unlock scheduled in {MIC_COOLDOWN_SEC:.1f}s (state={state}, phase={phase})")
     if should_pause != YOLO_PAUSED_FOR_SORT:
         YOLO_PAUSED_FOR_SORT = should_pause
         print(f"[robot_web] YOLO {'paused (robot moving: ' + str(state) + ')' if should_pause else 'resumed (robot idle)'}")
@@ -1226,7 +1257,18 @@ def update_state_and_target(section, payload, broadcast=True):
     global ACTIVE_COMMAND_ID, ACTIVE_COMMAND_CONSUMED, YOLO_PAUSED_FOR_SORT
     update_state(section, payload)
     if section == "command":
-        ACTIVE_COMMAND_ID = payload.get("command_id") or f"manual_{int(time.time() * 1000)}"
+        # 진단 로그 — 자동 재실행 의심 시 source 추적용. broadcast=True는 capture_and_parse_command(웨이크워드)
+        # 또는 HTTP API로 들어온 명령. broadcast=False는 외부 /system/command 토픽(stt_node 등)에서 옴.
+        # 같은 raw_text로 다른 command_id가 짧은 간격에 두 번 들어오면 wake word 재트리거.
+        cmd_source = "internal/api" if broadcast else "external_topic"
+        prev_id = ACTIVE_COMMAND_ID
+        new_id = payload.get("command_id") or f"manual_{int(time.time() * 1000)}"
+        print(
+            f"[robot_web] /command received src={cmd_source} id={new_id} action={payload.get('action')} "
+            f"targets={payload.get('targets')} raw_text={(payload.get('raw_text') or '')[:80]!r} "
+            f"prev_active_id={prev_id} prev_consumed={ACTIVE_COMMAND_CONSUMED}"
+        )
+        ACTIVE_COMMAND_ID = new_id
         if "command_id" not in payload:
             payload = {**payload, "command_id": ACTIVE_COMMAND_ID}
             update_state("command", payload)
