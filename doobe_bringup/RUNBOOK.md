@@ -28,8 +28,11 @@ source install/setup.bash
 # 1. OpenAI API 키 — stt_node/stt_node/.env 파일에 OPENAI_API_KEY=sk-... 형태
 #    이미 sungyu 머신엔 들어있음. 다른 팀원: stt_node/stt_node/.env 새로 만들어 키 입력
 
-# 2. YOLO 모델 — vision_node/vision_node/models/best.pt (53MB, gitignored)
-#    팀 공유 best.pt를 본인 머신에서 그 위치에 배치
+# 2. YOLO OBB 모델 — vision_node/vision_node/models/obb_best.pt (53MB, gitignored)
+#    팀 공유 obb_best.pt를 본인 머신에서 그 위치에 배치 (18-class, HAND 포함)
+
+# 2-2. YOLO Pose 모델 — vision_node/vision_node/models/pose_best.pt (53MB, gitignored)
+#      팀 공유 pose_best.pt를 본인 머신에서 그 위치에 배치 (도구 5종 keypoint)
 
 # 3. wake word 모델 — wake_word_node/wake_word_node/models/doobE.pkl (230KB, gitignored)
 #    팀 공유 doobE.pkl을 본인 머신에서 그 위치에 배치
@@ -106,7 +109,7 @@ ros2 launch doobe_bringup all.launch.py
 [wake_word_node] cleaned up X stale wav files (있으면)
 [wake_word_node] wake_word_node ready — model=.../doobE.pkl threshold=0.5 device=10 record=5.0s @ 16000Hz
 [stt_node] stt_node ready — model=gpt-4o-transcribe language=ko
-[vision_node] vision_node ready — yolo=on model=.../best.pt fps=5 schema=sungyu_nut frame=camera_depth_optical_frame
+[vision_node] vision_node ready — yolo=on model=.../obb_best.pt fps=5 schema=sungyu_nut frame=camera_depth_optical_frame pose=on pose_model=.../pose_best.pt
 [target_selector_node] target_selector_node ready — subs/pubs ...
 [web_bridge_node] HTTP server live — http://127.0.0.1:8000/
 [robot_motion_node] robot_motion_node ready. DRY_RUN=True ENABLE_PICK=False EXECUTE_SORT=False
@@ -228,7 +231,8 @@ cp wake_word_training/models/doobE.pkl wake_word_node/wake_word_node/models/doob
 | 증상 | 점검 |
 |---|---|
 | HTTP 8000 안 뜸 | port 충돌 (`fuser 8000/tcp`), web_bridge_node 로그 확인 |
-| YOLO 모델 못 찾음 | `vision_node/vision_node/models/best.pt` 존재 확인. ROBOT_YOLO_MODEL env로 override 가능 |
+| YOLO OBB 모델 못 찾음 | `vision_node/vision_node/models/obb_best.pt` 존재 확인. ROBOT_YOLO_MODEL env로 override 가능 |
+| Pose 모델 못 찾음 (`pose=off`) | `vision_node/vision_node/models/pose_best.pt` 존재 확인. 도구 keypoint 사용 안 됨 (bbox 중심 fallback) |
 | wake word 안 뜸 | `ROBOT_WAKE_WORD_DEVICE` 정확한 마이크 인덱스인지. `python3 -m sounddevice` 로 디바이스 목록 확인 |
 | OPENAI_API_KEY 에러 | `stt_node/stt_node/.env` 파일에 `OPENAI_API_KEY=sk-...` 포함되어 있는지 |
 | sort 시 슬롯 미매칭 | `ROBOT_BIN_POSITIONS_JSON` 환경변수 또는 Firebase 키 확인 |

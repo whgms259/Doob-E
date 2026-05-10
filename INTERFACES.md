@@ -280,18 +280,48 @@ LLM(gpt-4o)이 사용자 발화에서 작업 내용을 파악, 필요한 공구�
 
 ---
 
+## 5-2. 노드 내부 계약 — `/system/mic_locked` (예외처리 #10)
+
+**범위:** wake_word 마이크 잠금 상태 전파 — 로봇 동작 중 모터 소음·외부 발화로 인한 wake word 오감지 차단.
+
+**발신:** `web_bridge_node` → **수신:** `wake_word_node`
+
+```json
+{
+  "topic": "/system/mic_locked",
+  "locked": true,
+  "manual": false,
+  "auto": true
+}
+```
+
+**필드:**
+- `locked`: 합산 잠금 상태 (`manual || auto`). `wake_word_node`는 이 값만 보면 됨
+- `manual`: 사용자가 UI Voice pill 클릭으로 수동 토글한 상태
+- `auto`: `/robot/status.state ∈ {moving, picking, placing, error}` 진입 시 자동 잠금 — `web_bridge_node`가 `_on_robot` 콜백에서 갱신
+
+**규칙:**
+- `wake_word_node`는 wake word 감지돼도 `locked=true`면 publish skip (녹음·STT 호출 0).
+- 사용자 수동 unlock 시도해도 자동 락 활성 중이면 `locked` 유지 (안전 우선).
+- 새 sort/deliver 명령 진입 시 `cleared_command_id` 등 web_bridge dialog state와 별개 — 마이크 락은 robot.state 의존.
+
+**HTTP 인터페이스:**
+- `POST /api/mic` body `{"toggle": true}` 또는 `{"muted": bool}` → `manual` 토글, 응답 `{"ok": true, "mic_muted": <합산>}`.
+
+---
+
 ## 6. 토픽 책임 매트릭스
 
 노드 분리 + 통합 검증은 PM(성선규)이 일괄 진행. 인계 시점의 권장 담당은 [NODIFICATION_PLAN.md §3.1](NODIFICATION_PLAN.md)에 별도 기록.
 
 | 노드 | 발행 | 구독 |
 |---|---|---|
-| `wake_word_node` | `/voice/wake_word` | — |
+| `wake_word_node` | `/voice/wake_word` | `/system/mic_locked` |
 | `stt_node` | `/system/command` | `/voice/wake_word` |
 | `vision_node` | `/vision/detected_objects` | `/camera/*` (외부) |
 | `target_selector_node` | `/robot/target_candidate`, `/robot/sort_task` | `/system/command`, `/vision/detected_objects`, `/robot/status` |
-| `robot_motion_node` | `/robot/status` | `/robot/target_candidate`, `/robot/sort_task` |
-| `web_bridge_node` | `/system/command` (manual injection) | 위 모든 토픽 + `/camera/*` + HTTP `:8000` |
+| `robot_motion_node` | `/robot/status` | `/robot/target_candidate`, `/robot/sort_task`, `/vision/detected_objects` (grip retry용) |
+| `web_bridge_node` | `/system/command` (manual injection), `/system/mic_locked` | 위 모든 토픽 + `/camera/*` + HTTP `:8000` |
 
 > `robot_motion_node`는 단일 motion 노드 — pick(들어줘) + sort(정리해줘)를 mutual-exclusion으로 처리. 한 로봇 = 한 motion 노드 원칙. 단발 pick은 `_execute_pick`(approach→close→transit lift)에서 종료, sort는 `_execute_pick`+`_deliver_to`(drop_high→drop→open) 루프로 N개 처리.
 
