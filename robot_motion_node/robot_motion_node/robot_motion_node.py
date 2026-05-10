@@ -209,6 +209,12 @@ GRIP_MIN_WIDTH_MM = float(os.environ.get("ROBOT_GRIP_MIN_WIDTH_MM", "10.0"))
 GRIP_RETRY_MAX = int(os.environ.get("ROBOT_GRIP_RETRY_MAX", "1"))
 GRIP_RETRY_MATCH_RADIUS_MM = float(os.environ.get("ROBOT_GRIP_RETRY_MATCH_RADIUS_MM", "60.0"))
 GRIP_RETRY_VISION_WAIT_SEC = float(os.environ.get("ROBOT_GRIP_RETRY_VISION_WAIT_SEC", "0.4"))
+# close_gripper 비동기 — busy(bit 0)=0까지 polling. RG2 110mm/s ≈ full close ~1초.
+GRIP_CLOSE_TIMEOUT_SEC = float(os.environ.get("ROBOT_GRIP_CLOSE_TIMEOUT_SEC", "2.0"))
+GRIP_CLOSE_POLL_SEC = float(os.environ.get("ROBOT_GRIP_CLOSE_POLL_SEC", "0.05"))
+# get_status() bit 1 = "internal- or external grip detected" (하드웨어 판정).
+# True면 width 검증과 결합 — flag·width 모두 일관되어야 verified.
+GRIP_USE_STATUS_FLAG = os.environ.get("ROBOT_GRIP_USE_STATUS_FLAG", "1").lower() not in {"0", "false", "no", "off"}
 
 # Sort label mapping (verbatim from former sort_node)
 COLOR_CODE = {"red": "R", "blue": "B", "green": "G"}
@@ -711,13 +717,39 @@ class RobotMotionNode(DoobENode):
         if not self.gripper:
             raise RuntimeError(self.gripper_error or "gripper unavailable")
         self.gripper.close_gripper()
-        time.sleep(0.8)
+        self._wait_gripper_idle(GRIP_CLOSE_TIMEOUT_SEC, "close")
 
     def _open_gripper(self):
         if not self.gripper:
             raise RuntimeError(self.gripper_error or "gripper unavailable")
         self.gripper.open_gripper()
-        time.sleep(0.8)
+        self._wait_gripper_idle(GRIP_CLOSE_TIMEOUT_SEC, "open")
+
+    def _wait_gripper_idle(self, timeout_sec: float, action: str) -> None:
+        """그리퍼 motion 완료 polling — get_status() bit 0(busy)=0까지 대기.
+
+        모션 명령(close/open/move)이 비동기 — 명령 즉시 return하므로 jaw 이동 중에
+        width 측정하면 잘못된 값. busy=0될 때까지 polling 후 추가 settle 짧게.
+        timeout 초과 시 안전상 그냥 진행 (이전 sleep-only 동작과 동일).
+        """
+        deadline = time.monotonic() + timeout_sec
+        last_busy = None
+        try:
+            while time.monotonic() < deadline:
+                status = self.gripper.get_status()
+                busy = bool(status[0]) if status else False
+                last_busy = busy
+                if not busy:
+                    time.sleep(0.05)                  # settle (modbus 읽기 직후 안정화)
+                    return
+                time.sleep(GRIP_CLOSE_POLL_SEC)
+            self.get_logger().warn(
+                f"gripper {action}: busy polling timeout ({timeout_sec:.1f}s, last_busy={last_busy})"
+            )
+        except Exception as exc:                       # noqa: BLE001
+            # status 읽기 실패 시 fallback — 이전 동작(고정 sleep) 유지.
+            self.get_logger().warn(f"gripper {action}: status polling 실패 ({exc}) — 0.8s sleep fallback")
+            time.sleep(0.8)
 
     def _on_vision(self, payload: Dict[str, Any]) -> None:
         """vision frame 캐시. grip retry 시점에 새 frame 사용 위함."""
@@ -806,10 +838,25 @@ class RobotMotionNode(DoobENode):
         except Exception as exc:                     # noqa: BLE001
             self.get_logger().warn(f"grip 측정 실패 (안전상 통과 간주): {exc}")
             return True, -1.0
-        verified = width > GRIP_MIN_WIDTH_MM
+        # width 검증 + RG 하드웨어 grip detected flag (bit 1) 결합.
+        # 두 신호 모두 OK여야 verified — 한쪽만 OK인 경우 빈 그리퍼·물체 미파지 가능.
+        width_ok = width > GRIP_MIN_WIDTH_MM
+        flag_ok = True
+        flag_str = "n/a"
+        if GRIP_USE_STATUS_FLAG:
+            try:
+                status = self.gripper.get_status()
+                flag_ok = bool(status[1]) if status and len(status) > 1 else False
+                flag_str = "True" if flag_ok else "False"
+            except Exception as exc:                  # noqa: BLE001
+                # status 읽기 실패 시 width 단독으로 결정 (안전상 검증 진행).
+                self.get_logger().warn(f"grip status 측정 실패 — width 단독 판정: {exc}")
+                flag_ok = True
+                flag_str = "err"
+        verified = width_ok and flag_ok
         self.get_logger().info(
             f"grip verify: {object_id} width={width:.1f}mm threshold={GRIP_MIN_WIDTH_MM:.1f}mm "
-            f"→ {'OK' if verified else 'FAIL (객체 미파지)'}"
+            f"grip_flag={flag_str} → {'OK' if verified else 'FAIL (객체 미파지)'}"
         )
         return verified, width
 

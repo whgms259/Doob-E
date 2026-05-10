@@ -160,7 +160,10 @@ ros2 launch doobe_bringup all.launch.py dry_run:=false execute_pick:=true execut
 | 변수 | default | 의미 |
 |---|---|---|
 | `ROBOT_GRIP_VERIFY_ENABLED` | 1 | close 후 width 측정해 미파지 검증 (0=비활성화) |
-| `ROBOT_GRIP_MIN_WIDTH_MM` | 10.0 | 임계값 미만이면 미파지로 판정. ⚠ 2026-05-10 실측에서 false positive 다발 — `OnRobot RG.get_width()` 단위 확정(mm vs 0.1mm raw) 후 임계 재조정 필요 |
+| `ROBOT_GRIP_MIN_WIDTH_MM` | 10.0 | 임계값 미만이면 미파지로 판정 |
+| `ROBOT_GRIP_USE_STATUS_FLAG` | 1 | RG `get_status()` bit 1(grip detected) 하드웨어 신호도 함께 검사. width·flag 모두 OK여야 verified (0=width 단독, 이전 동작) |
+| `ROBOT_GRIP_CLOSE_TIMEOUT_SEC` | 2.0 | close/open 명령 후 busy 플래그(bit 0)=0까지 polling timeout. RG2 110mm 닫는 데 ~1초 |
+| `ROBOT_GRIP_CLOSE_POLL_SEC` | 0.05 | busy polling 간격 |
 | `ROBOT_GRIP_RETRY_MAX` | 1 | 미파지 시 vision 재선택 후 재시도 횟수 (0=즉시 skip) |
 | `ROBOT_GRIP_RETRY_MATCH_RADIUS_MM` | 60 | 같은 객체 재선택 위한 위치 매칭 반경 |
 | `ROBOT_GRIP_RETRY_VISION_WAIT_SEC` | 0.4 | retry 진입 시 새 vision frame 수신 대기 |
