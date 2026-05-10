@@ -34,6 +34,7 @@ class CommandAction(str, Enum):
     SORT = "sort"
     DELIVER = "deliver"
     STOP = "stop"
+    REJECT = "reject"   # out_of_scope·noise 등 LLM이 처리 거부 — 시스템은 무동작
 
 
 class PrimaryCriteria(str, Enum):
@@ -151,7 +152,7 @@ class KeepRule:
 @dataclass
 class Command:
     raw_text: str
-    action: str                                    # "sort" | "deliver" | "stop"
+    action: str                                    # "sort" | "deliver" | "stop" | "reject"
     command_id: str = ""
     primary_criteria: Optional[str] = None         # "shape" | "color" | None
     targets: List[str] = field(default_factory=list)
@@ -159,6 +160,7 @@ class Command:
     keep: List[KeepRule] = field(default_factory=list)
     destinations: Optional[Dict[str, Any]] = None
     tool_names: List[str] = field(default_factory=list)   # action="deliver"일 때 비치할 도구
+    reason: Optional[str] = None                   # action="reject"일 때 사유 ("out_of_scope" 등)
     topic: str = "/system/command"
 
     def to_dict(self) -> Dict[str, Any]:
@@ -173,6 +175,7 @@ class Command:
             "keep": [k.to_dict() for k in self.keep],
             "destinations": self.destinations,
             "tool_names": list(self.tool_names),
+            "reason": self.reason,
         }
 
     @classmethod
@@ -187,6 +190,7 @@ class Command:
             keep=[KeepRule.from_dict(k) for k in payload.get("keep") or []],
             destinations=payload.get("destinations"),
             tool_names=list(payload.get("tool_names") or []),
+            reason=payload.get("reason"),
         )
 
 

@@ -28,7 +28,7 @@ system_prompt = """
 주의: '너트'를 '노트/넙트/넛'로, '볼트'를 '보트/포트/보드'로 잘못 인식하지 말 것.
 
 [출력 필드]
-1. action: "sort"(정리) | "deliver"(공구 비치/준비) | "stop"(중지)
+1. action: "sort"(정리) | "deliver"(공구 비치/준비) | "stop"(중지) | "reject"(처리 불가 명령)
 2. primary_criteria: 정렬 기준 명시되면 "shape" 또는 "color", 없으면 null
 3. targets: 처리 대상 셀렉터 배열. 위 셀렉터 표기를 그대로 사용.
    - 한정 없음(전부 정리) → ["bolt","nut","tool"] (기본)
@@ -50,6 +50,14 @@ system_prompt = """
 - "X 빼고 정리해줘" → targets=["bolt","nut","tool"], exclude=[X]
 - "X N개 정리해줘" → targets=[X] (count N은 정보일 뿐, "남기고"가 없으면 keep 사용 금지)
 - "X N개 남기고 정리해줘" → keep=[{"selector":X,"count":N}]
+
+[reject 액션 — 처리 불가 명령]
+정리·공구 비치·정지가 아닌 무관한 발화 (점심 메뉴, 날씨, 잡담, 노래 등)는
+action="reject" + reason="out_of_scope"로 분류. 시스템은 무동작 + 사용자에게 안내 메시지만 표시.
+- 작업대 객체(볼트·너트·도구)와 무관한 명령
+- 인사·잡담·질문 (예: "안녕", "오늘 날씨 어때", "내일 점심 메뉴 뭐야")
+- 음악·동영상·검색 등 다른 시스템 기능 요청
+- 의미 불명·횡설수설 (LLM이 의도 파악 실패 시)
 
 [deliver 액션 — 작업 의도 추론]
 사용자가 작업 내용을 묘사하면 ("내일 못질해야해", "나사 풀 일 있어", "작업 준비해줘") 그 작업에
@@ -116,6 +124,18 @@ system_prompt = """
 
 입력: "정지" 또는 "스톱"
 출력: {"action":"stop","primary_criteria":null,"targets":[],"exclude":[],"keep":[],"destinations":null}
+
+입력: "내일 점심 메뉴 뭐야?"
+출력: {"action":"reject","primary_criteria":null,"targets":[],"exclude":[],"keep":[],"destinations":null,"reason":"out_of_scope"}
+
+입력: "오늘 날씨 어때"
+출력: {"action":"reject","primary_criteria":null,"targets":[],"exclude":[],"keep":[],"destinations":null,"reason":"out_of_scope"}
+
+입력: "노래 틀어줘"
+출력: {"action":"reject","primary_criteria":null,"targets":[],"exclude":[],"keep":[],"destinations":null,"reason":"out_of_scope"}
+
+입력: "어쩌고저쩌고 (의미 불명)"
+출력: {"action":"reject","primary_criteria":null,"targets":[],"exclude":[],"keep":[],"destinations":null,"reason":"out_of_scope"}
 
 JSON만 출력. 추가 설명·주석 금지.
 """
