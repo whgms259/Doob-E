@@ -160,10 +160,25 @@ ros2 launch doobe_bringup all.launch.py dry_run:=false execute_pick:=true execut
 | 변수 | default | 의미 |
 |---|---|---|
 | `ROBOT_GRIP_VERIFY_ENABLED` | 1 | close 후 width 측정해 미파지 검증 (0=비활성화) |
-| `ROBOT_GRIP_MIN_WIDTH_MM` | 3.0 | 임계값 미만이면 미파지로 판정 |
+| `ROBOT_GRIP_MIN_WIDTH_MM` | 10.0 | 임계값 미만이면 미파지로 판정. ⚠ 2026-05-10 실측에서 false positive 다발 — `OnRobot RG.get_width()` 단위 확정(mm vs 0.1mm raw) 후 임계 재조정 필요 |
 | `ROBOT_GRIP_RETRY_MAX` | 1 | 미파지 시 vision 재선택 후 재시도 횟수 (0=즉시 skip) |
 | `ROBOT_GRIP_RETRY_MATCH_RADIUS_MM` | 60 | 같은 객체 재선택 위한 위치 매칭 반경 |
 | `ROBOT_GRIP_RETRY_VISION_WAIT_SEC` | 0.4 | retry 진입 시 새 vision frame 수신 대기 |
+
+### HAND 감지 안전 정지 (예외처리 #A)
+| 변수 | default | 의미 |
+|---|---|---|
+| `ROBOT_HAND_SAFETY_ENABLED` | 1 | vision_node가 HAND 감지 시 `/robot/safety` publish (0=비활성, motion 평소대로 진행) |
+
+launch arg로도 동일 토글 가능 — false positive 다발 시 임시 회피용:
+```bash
+ros2 launch doobe_bringup all.launch.py hand_safety:=false   # HAND 감지 끔
+ros2 launch doobe_bringup all.launch.py hand_safety:=true    # 기본 (감지 켬)
+```
+
+bashrc alias:
+- `letsgo` — 실전 (hand_safety:=false 기본)
+- `letsgowithhand` — HAND 감지 포함
 
 ### 마이크 락 (예외처리 #10)
 | 변수 | default | 의미 |
