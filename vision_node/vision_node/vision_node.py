@@ -360,42 +360,46 @@ class VisionNode(DoobENode):
         return parsed.get("category") == "tool"
 
     def _dedup_phantom(self, detections: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """같은 class 안에서 작은 박스가 큰 박스에 X% 이상 포함되면 작은 쪽 drop.
+        """같은 (또는 호환되는) class끼리 작은 박스가 큰 박스에 X% 이상 포함되면 drop.
 
-        멍키스패너 전체 + jaw 헤드만 잡힌 phantom 케이스 제거.
-        confidence는 부차적 — area 큰 박스를 'canonical 객체'로 본다.
-        tool_only=True (default)면 tool category만 적용 (nut/bolt는 같은 종류 여러 개 가능).
+        커버 케이스:
+          1) Same class — 멍키 전체 + jaw 헤드만 잡힌 phantom (학습 잘림 데이터)
+          2) Cross-class within tool category — 멍키 0.85 + driver 0.27 같은 false positive
+             (둘 다 tool이라 같은 객체에 두 class 잡힘. confidence 낮은 쪽 drop)
+        nut/bolt는 cross-class 검사 안 함 (다른 색의 nut가 같은 위치에 있을 일 없음).
+
+        정렬 우선순위: confidence 높은 것 먼저 keep — cross-class case에 정확.
         """
         if not self.dedup_enabled or len(detections) < 2:
             return detections
-        # area 큰 순 정렬 — 큰 박스를 reference로 작은 박스 검사
-        with_area = []
-        for d in detections:
-            area = max(0, d["x2"] - d["x1"]) * max(0, d["y2"] - d["y1"])
-            with_area.append((area, d))
-        with_area.sort(key=lambda t: -t[0])
+        # confidence 높은 것 먼저 — cross-class에서 신뢰성 높은 detection을 reference로
+        sorted_d = sorted(detections, key=lambda d: -float(d.get("confidence") or 0))
 
         kept: List[Dict[str, Any]] = []
-        dropped_count = 0
-        for area, det in with_area:
-            if self.dedup_tool_only and not self._is_tool_class(det.get("class_name")):
+        for det in sorted_d:
+            det_is_tool = self._is_tool_class(det.get("class_name"))
+            if self.dedup_tool_only and not det_is_tool:
                 kept.append(det)
                 continue
-            # 같은 class의 큰 박스(이미 kept) 중 작은 박스(det)를 80%+ 포함하는 게 있는지
             phantom = False
             for kept_det in kept:
-                if kept_det.get("class_name") != det.get("class_name"):
+                kept_is_tool = self._is_tool_class(kept_det.get("class_name"))
+                same_class = kept_det.get("class_name") == det.get("class_name")
+                # 매칭 대상: same class always / cross-class는 둘 다 tool인 경우만.
+                if not same_class and not (det_is_tool and kept_is_tool):
                     continue
-                if self.dedup_tool_only and not self._is_tool_class(kept_det.get("class_name")):
+                if self.dedup_tool_only and not kept_is_tool:
                     continue
                 ratio = bbox_containment(det, kept_det)
                 if ratio >= self.dedup_containment:
                     phantom = True
                     self.get_logger().info(
                         f"phantom dedup: drop {det.get('class_name')} "
-                        f"(containment={ratio:.2f} ≥ {self.dedup_containment:.2f})"
+                        f"(conf={float(det.get('confidence') or 0):.2f}) vs "
+                        f"{kept_det.get('class_name')} "
+                        f"(conf={float(kept_det.get('confidence') or 0):.2f}) "
+                        f"containment={ratio:.2f}"
                     )
-                    dropped_count += 1
                     break
             if not phantom:
                 kept.append(det)
