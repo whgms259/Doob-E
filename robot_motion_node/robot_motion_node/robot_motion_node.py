@@ -205,7 +205,7 @@ TOOLCHARGER_PORT = os.environ.get("ROBOT_TOOLCHARGER_PORT", "502")
 # 미파지 시 vision 새 frame 받아 같은 selector + 위치 근사 객체 매칭 → 새 좌표로 재시도.
 # 한도 초과 또는 매칭 객체 없으면 sort skip / pick error.
 GRIP_VERIFY_ENABLED = os.environ.get("ROBOT_GRIP_VERIFY_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
-GRIP_MIN_WIDTH_MM = float(os.environ.get("ROBOT_GRIP_MIN_WIDTH_MM", "3.0"))
+GRIP_MIN_WIDTH_MM = float(os.environ.get("ROBOT_GRIP_MIN_WIDTH_MM", "10.0"))
 GRIP_RETRY_MAX = int(os.environ.get("ROBOT_GRIP_RETRY_MAX", "1"))
 GRIP_RETRY_MATCH_RADIUS_MM = float(os.environ.get("ROBOT_GRIP_RETRY_MATCH_RADIUS_MM", "60.0"))
 GRIP_RETRY_VISION_WAIT_SEC = float(os.environ.get("ROBOT_GRIP_RETRY_VISION_WAIT_SEC", "0.4"))
