@@ -48,7 +48,10 @@ system_prompt = """
 - "X 정리해줘" / "X만 정리해줘" → targets=[X], exclude=[] (positive selection)
 - "X 빼고 정리해줘" → targets=["bolt","nut","tool"], exclude=[X]
 - "X N개 정리해줘" → targets=[X] (count N은 정보일 뿐, "남기고"가 없으면 keep 사용 금지)
+- "X 남기고 정리해줘" (count 없음) → exclude=[X], keep=[]
+  ※ "남기고 정리"인데 count 없으면 *X는 정리 대상 아님 = 모두 보존* 의미. exclude로.
 - "X N개 남기고 정리해줘" → keep=[{"selector":X,"count":N}]
+  ※ count가 명시될 때만 keep 사용. 1개 자동 추정 금지.
 - "X 잡아줘" / "X 집어줘" / "X 들어줘" / "X 가져와" → action="sort", targets=[X]
   ※ 단발 pick 의도지만 LLM 출력은 sort. raw_text에 "잡/집/들/가져" 키워드 있으면
   target_selector가 자동으로 단발 pick 분기로 처리 (홈 위치까지 들고 복귀).
@@ -96,6 +99,12 @@ system_prompt = """
 
 입력: "망치 하나 남기고 다 정리해줘"
 출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":[],"keep":[{"selector":"tool_hammer","count":1}],"destinations":null}
+
+입력: "빨간 볼트 남기고 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":["red_bolt"],"keep":[],"destinations":null}
+
+입력: "초록 너트 남기고 정리해줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":["green_nut"],"keep":[],"destinations":null}
 
 입력: "망치 집어줘"
 출력: {"action":"sort","primary_criteria":null,"targets":["tool_hammer"],"exclude":[],"keep":[],"destinations":null}
