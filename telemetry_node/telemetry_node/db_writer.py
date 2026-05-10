@@ -88,6 +88,12 @@ INSERT_SQL: Dict[str, str] = {
         VALUES
             (%(code)s, %(level)s, %(group_id)s, %(message)s, %(raw_msg)s)
     """,
+    "robot_rt_telemetry_events": """
+        INSERT INTO robot_rt_telemetry_events
+            (metric_name, topic, values, raw_msg)
+        VALUES
+            (%(metric_name)s, %(topic)s, %(values)s, %(raw_msg)s)
+    """,
 }
 
 # Columns that must be wrapped as Jsonb so psycopg encodes them as JSONB.
@@ -100,6 +106,7 @@ JSONB_COLUMNS: Dict[str, Tuple[str, ...]] = {
     "target_candidate_events": ("payload",),
     "sort_task_events": ("payload",),
     "robot_error_events": ("raw_msg",),
+    "robot_rt_telemetry_events": ("raw_msg",),
 }
 
 

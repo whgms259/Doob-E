@@ -9,6 +9,9 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-doobe}
       POSTGRES_USER: ${POSTGRES_USER:-doobe}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-doobe_dev}
+      TZ: Asia/Seoul
+      PGTZ: Asia/Seoul
+    command: ["postgres", "-c", "timezone=Asia/Seoul"]
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -46,6 +49,9 @@ services:
       - metabase_data:/metabase-data
     environment:
       MB_DB_FILE: /metabase-data/metabase.db
+      TZ: Asia/Seoul
+      JAVA_TIMEZONE: Asia/Seoul
+      MB_REPORT_TIMEZONE: Asia/Seoul
     networks:
       - doobe_net
     depends_on:

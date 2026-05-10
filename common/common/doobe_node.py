@@ -10,8 +10,7 @@ Why a base class?
 - Lifecycle and logging are uniform — every node logs init params with the
   same format, and a ``run()`` helper for nodes that need a background thread.
 
-Subclasses override behaviour, not infrastructure. See NODIFICATION_PLAN.md
-section 1 (지도교수 OOP 조언) for design rationale.
+Subclasses override behaviour, not infrastructure.
 """
 from __future__ import annotations
 

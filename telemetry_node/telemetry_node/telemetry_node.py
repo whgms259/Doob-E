@@ -4,6 +4,7 @@ Subscribes:
 - /system/command       (voice command + GPT-4o parsed intent)
 - /robot/status         (high-level robot lifecycle from doobE action nodes)
 - /dsr01/msg/robot_state (Doosan blackbox: joints + TCP + safety flags @ 100Hz)
+- /rt_topic/*           (optional Doosan RT telemetry such as temperature/torque)
 
 Each payload is handed to a background DBWriter (bounded queue + worker
 thread + batched inserts). The realtime ROS path stays non-blocking even
@@ -21,7 +22,7 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import rclpy
 
@@ -35,11 +36,15 @@ ROBOT_STATUS_TOPIC = "/robot/status"
 ROBOT_STATE_TOPIC = "/dsr01/msg/robot_state"
 ROBOT_ERROR_TOPIC = "/dsr01/msg/robot_error"
 JOINT_STATES_TOPIC = "/dsr01/joint_states"
+RT_JOINT_TEMPERATURE_TOPIC = "/rt_topic/joint_temperature"
+RT_ACTUAL_JOINT_TORQUE_TOPIC = "/rt_topic/actual_joint_torque"
+RT_ACTUAL_MOTOR_TORQUE_TOPIC = "/rt_topic/actual_motor_torque"
 WAKE_WORD_TOPIC = "/voice/wake_word"
 VISION_TOPIC = "/vision/detected_objects"
 TARGET_CANDIDATE_TOPIC = "/robot/target_candidate"
 SORT_TASK_TOPIC = "/robot/sort_task"
 ROBOT_STATE_MIN_INTERVAL_S = 1.0
+RT_TELEMETRY_MIN_INTERVAL_S = 1.0
 DEFAULT_DSN = "postgresql://doobe:doobe_dev@127.0.0.1:5432/doobe"
 
 
@@ -54,6 +59,25 @@ def _to_list(value: Any) -> List[float]:
     return [float(v) for v in value]
 
 
+def _sort_task_objects(payload: Dict[str, Any]) -> List[Any]:
+    """Return sort-task objects across current and legacy payload shapes."""
+    objects_to_sort = payload.get("objects_to_sort")
+    if isinstance(objects_to_sort, list):
+        return objects_to_sort
+
+    objects = payload.get("objects")
+    if isinstance(objects, list):
+        return objects
+
+    vision = payload.get("vision")
+    if isinstance(vision, dict):
+        vision_objects = vision.get("objects")
+        if isinstance(vision_objects, list):
+            return vision_objects
+
+    return []
+
+
 class TelemetryNode(DoobENode):
     def __init__(self) -> None:
         super().__init__("telemetry_node")
@@ -62,6 +86,7 @@ class TelemetryNode(DoobENode):
         self._writer.start()
         self._last_robot_state_time = 0.0
         self._last_joint_states_time = 0.0
+        self._last_rt_telemetry_times: Dict[str, float] = {}
 
         # JSON-based topics (std_msgs/String + JSON payloads, doobE convention)
         self.create_json_subscription(SYSTEM_COMMAND_TOPIC, self._on_system_command)
@@ -76,11 +101,16 @@ class TelemetryNode(DoobENode):
         # Fallback: standard sensor_msgs/JointState — published by Doosan even
         # when the full robot_state RT stream is disabled.
         self._subscribe_joint_states()
+        # Optional Doosan RT streams. These are read-only subscriptions; if the
+        # controller does not publish them yet, nothing conflicts or crashes.
+        self._subscribe_rt_telemetry()
 
         self.get_logger().info(
             "telemetry_node alive — subscribed to /system/command, /robot/status, "
             "/voice/wake_word, /vision/detected_objects, /robot/target_candidate, "
-            "/robot/sort_task, /dsr01/msg/robot_state (1Hz), /dsr01/msg/robot_error; "
+            "/robot/sort_task, /dsr01/msg/robot_state (1Hz), /dsr01/msg/robot_error, "
+            "/dsr01/joint_states, /rt_topic/{joint_temperature,actual_joint_torque,"
+            "actual_motor_torque} (1Hz); "
             f"writing to {dsn}"
         )
 
@@ -130,6 +160,59 @@ class TelemetryNode(DoobENode):
             },
         }
         self._writer.put("robot_telemetry", row)
+
+    # ---- Doosan RT telemetry (Float32MultiArray, optional) ---------------
+
+    def _subscribe_rt_telemetry(self) -> None:
+        try:
+            from std_msgs.msg import Float32MultiArray
+        except Exception as exc:  # noqa: BLE001
+            self.get_logger().warn(
+                f"std_msgs.Float32MultiArray unavailable ({exc}); RT telemetry disabled"
+            )
+            return
+
+        metric_topics = {
+            "joint_temperature": RT_JOINT_TEMPERATURE_TOPIC,
+            "actual_joint_torque": RT_ACTUAL_JOINT_TORQUE_TOPIC,
+            "actual_motor_torque": RT_ACTUAL_MOTOR_TORQUE_TOPIC,
+        }
+        for metric_name, topic in metric_topics.items():
+            self.create_subscription(
+                Float32MultiArray,
+                topic,
+                self._make_rt_telemetry_callback(metric_name, topic),
+                10,
+            )
+
+    def _make_rt_telemetry_callback(
+        self,
+        metric_name: str,
+        topic: str,
+    ) -> Callable[[Any], None]:
+        def callback(msg: Any) -> None:
+            self._on_rt_telemetry(metric_name, topic, msg)
+
+        return callback
+
+    def _on_rt_telemetry(self, metric_name: str, topic: str, msg: Any) -> None:
+        now = time.monotonic()
+        last_time = self._last_rt_telemetry_times.get(metric_name, 0.0)
+        if now - last_time < RT_TELEMETRY_MIN_INTERVAL_S:
+            return
+        self._last_rt_telemetry_times[metric_name] = now
+
+        values = _to_list(getattr(msg, "data", None))
+        row = {
+            "metric_name": metric_name,
+            "topic": topic,
+            "values": values,
+            "raw_msg": {
+                "source": "dsr_controller2_rt_topic",
+                "sample_count": len(values),
+            },
+        }
+        self._writer.put("robot_rt_telemetry_events", row)
 
     # ---- robot_error (Doosan, event-based) ------------------------------
 
@@ -251,7 +334,7 @@ class TelemetryNode(DoobENode):
     # ---- sort task (batch sort intent) ----------------------------------
 
     def _on_sort_task(self, payload: Dict[str, Any]) -> None:
-        objects = payload.get("objects_to_sort") or payload.get("objects") or []
+        objects = _sort_task_objects(payload)
         command = payload.get("command") or {}
         row = {
             "trace_id": command.get("command_id") or payload.get("trace_id"),

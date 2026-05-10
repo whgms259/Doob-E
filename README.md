@@ -23,7 +23,7 @@ web_bridge_node     모든 토픽 sub + HTTP UI :8000
 robot_motion_node   /robot/target_candidate + /robot/sort_task → DSR M0609 모션 → /robot/status
 ```
 
-자세한 노드 책임 / 토픽 스키마 / 상태 어휘는 [INTERFACES.md](INTERFACES.md) (Single Source of Truth) 참고. 노드화 작업 계획은 [NODIFICATION_PLAN.md](NODIFICATION_PLAN.md), Stage별 검증 절차는 [doobe_bringup/RUNBOOK.md](doobe_bringup/RUNBOOK.md).
+자세한 노드 책임 / 토픽 스키마 / 상태 어휘는 [INTERFACES.md](INTERFACES.md) 참고. 전체 흐름은 [DOOBE_SYSTEM_FLOW.md](DOOBE_SYSTEM_FLOW.md), Stage별 검증 절차는 [doobe_bringup/RUNBOOK.md](doobe_bringup/RUNBOOK.md) 참고.
 
 ---
 

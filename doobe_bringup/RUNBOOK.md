@@ -243,7 +243,7 @@ cp wake_word_training/models/doobE.pkl wake_word_node/wake_word_node/models/doob
 ⏳ Stage 2B        ↑ + roboton + RealSense + 마이크. DRY_RUN. UI 동작·골든패스 확인
 ⏳ Stage 2C        ↑ 동일 환경. 좌표 변환 정밀 검증. 여전히 DRY_RUN
 ⏳ Stage 2D        ↑ - DRY_RUN. 단계적 pick → sort. 실모션
-⏳ Phase 3        server.py 폐기. INTEGRATION_FLOW.md 갱신. 핸드오버
+⏳ Phase 3        server.py 폐기. 핸드오버
 ```
 
-각 단계 클리어 후 다음 진입 권장. 문제 생기면 발전시킬사항.md에 기록.
+각 단계 클리어 후 다음 진입 권장. 문제 생기면 이슈 또는 팀 공유 문서에 기록.

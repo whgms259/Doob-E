@@ -16,6 +16,8 @@ __pycache__/
 .idea/
 .claude/
 .codex
+.codex_backup
+.gemini/
 
 .DS_Store
 
@@ -28,3 +30,6 @@ mobileclip2_b.ts
 
 # Sort debug snapshots
 robot_web/snapshots/
+
+# Local demo snapshots may contain telemetry, Metabase accounts, and dashboard data
+backups/
