@@ -118,6 +118,14 @@ class TargetSelectorNode(DoobENode):
             return
         self.last_command_id = cid
 
+        # Reject: out_of_scope 등 처리 불가 명령. 무동작 (publish 0, baseline·pending 그대로).
+        # web_bridge dialog가 안내 메시지를 UI에 표시.
+        if command_obj.action == "reject":
+            self.get_logger().info(
+                f"reject: {command_obj.reason or 'unknown'} — raw_text='{command.get('raw_text', '')}'"
+            )
+            return
+
         # Stop overrides any pending sort and never publishes a target.
         if command_obj.action == "stop":
             if self.pending_sort is not None:
