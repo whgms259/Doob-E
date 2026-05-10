@@ -50,6 +50,9 @@ system_prompt = """
 - "X 빼고 정리해줘" → targets=["bolt","nut","tool"], exclude=[X]
 - "X N개 정리해줘" → targets=[X] (count N은 정보일 뿐, "남기고"가 없으면 keep 사용 금지)
 - "X N개 남기고 정리해줘" → keep=[{"selector":X,"count":N}]
+- "X 잡아줘" / "X 집어줘" / "X 들어줘" / "X 가져와" → action="sort", targets=[X]
+  ※ 단발 pick 의도지만 LLM 출력은 sort. raw_text에 "잡/집/들/가져" 키워드 있으면
+  target_selector가 자동으로 단발 pick 분기로 처리 (홈 위치까지 들고 복귀).
 
 [reject 액션 — 처리 불가 명령]
 정리·공구 비치·정지가 아닌 무관한 발화 (점심 메뉴, 날씨, 잡담, 노래 등)는
@@ -112,6 +115,15 @@ action="reject" + reason="out_of_scope"로 분류. 시스템은 무동작 + 사�
 
 입력: "망치 하나 남기고 다 정리해줘"
 출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":[],"keep":[{"selector":"tool_hammer","count":1}],"destinations":null}
+
+입력: "망치 집어줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["tool_hammer"],"exclude":[],"keep":[],"destinations":null}
+
+입력: "빨간 볼트 잡아줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["red_bolt"],"exclude":[],"keep":[],"destinations":null}
+
+입력: "드라이버 들어줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["tool_driver"],"exclude":[],"keep":[],"destinations":null}
 
 입력: "내일 못질해야해"
 출력: {"action":"deliver","primary_criteria":null,"targets":["tool"],"exclude":[],"keep":[],"destinations":null,"tool_names":["hammer"]}
