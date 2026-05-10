@@ -49,6 +49,9 @@ system_prompt = """
 - "X 빼고 정리해줘" → targets=["bolt","nut","tool"], exclude=[X]
 - "X N개 정리해줘" → targets=[X] (count N은 정보일 뿐, "남기고"가 없으면 keep 사용 금지)
 - "X N개 남기고 정리해줘" → keep=[{"selector":X,"count":N}]
+- "X 잡아줘" / "X 집어줘" / "X 들어줘" / "X 가져와" → action="sort", targets=[X]
+  ※ 단발 pick 의도지만 LLM 출력은 sort. raw_text에 "잡/집/들/가져" 키워드 있으면
+  target_selector가 자동으로 단발 pick 분기로 처리 (홈 위치까지 들고 복귀).
 
 [시나리오 예시]
 
@@ -93,6 +96,15 @@ system_prompt = """
 
 입력: "망치 하나 남기고 다 정리해줘"
 출력: {"action":"sort","primary_criteria":null,"targets":["bolt","nut","tool"],"exclude":[],"keep":[{"selector":"tool_hammer","count":1}],"destinations":null}
+
+입력: "망치 집어줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["tool_hammer"],"exclude":[],"keep":[],"destinations":null}
+
+입력: "빨간 볼트 잡아줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["red_bolt"],"exclude":[],"keep":[],"destinations":null}
+
+입력: "드라이버 들어줘"
+출력: {"action":"sort","primary_criteria":null,"targets":["tool_driver"],"exclude":[],"keep":[],"destinations":null}
 
 입력: "정지" 또는 "스톱"
 출력: {"action":"stop","primary_criteria":null,"targets":[],"exclude":[],"keep":[],"destinations":null}

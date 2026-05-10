@@ -507,6 +507,23 @@ body.admin-mode.voice-awake canvas {
     transition: border-color 0.2s ease, box-shadow 0.2s ease, color 0.2s ease;
 }
 
+/* Status pill / 햄버거 / STOP 버튼 — button 클릭 후 텍스트 selection caret이 보이지 않도록.
+ * 시각상 "Voice: detected|" 처럼 cursor가 떠 있는 현상 차단. */
+button.voice-pill,
+button#btn-hamburger,
+button.btn-stop {
+    user-select: none;
+    -webkit-user-select: none;
+    -moz-user-select: none;
+    -ms-user-select: none;
+    caret-color: transparent;
+}
+button.voice-pill:focus,
+button#btn-hamburger:focus,
+button.btn-stop:focus {
+    outline: none;
+}
+
 body.voice-awake .voice-pill {
     border-color: rgba(120, 150, 255, 0.72);
     box-shadow: 0 0 20px rgba(120, 150, 255, 0.2);
