@@ -12,6 +12,7 @@ Phase 2 통합 검증용. server.py와 동등한 동작을 하는지 비교 가�
   ros2 launch doobe_bringup all.launch.py
   ros2 launch doobe_bringup all.launch.py dry_run:=true execute_pick:=false
   ros2 launch doobe_bringup all.launch.py headless:=true   # 마이크/YOLO 비활성
+  ros2 launch doobe_bringup all.launch.py hand_safety:=false   # HAND 감지 안전 정지 끔
 
 기본은 보수적: DRY_RUN 켜짐(로봇 안 움직임), pick/sort execution 꺼짐.
 """
@@ -40,11 +41,16 @@ def generate_launch_description():
         "headless", default_value="false",
         description="true면 마이크/YOLO/STT 노드 띄우지 않음 (소프트웨어 통합 검증용)",
     )
+    hand_safety = DeclareLaunchArgument(
+        "hand_safety", default_value="true",
+        description="HAND 감지 안전 정지 토글. false면 vision이 /robot/safety publish 안 함 (false positive 다발 시 임시 비활성)",
+    )
 
     # ---- env propagation for action/sort scripts ----
     dry_run_value = LaunchConfiguration("dry_run")
     execute_pick_value = LaunchConfiguration("execute_pick")
     execute_sort_value = LaunchConfiguration("execute_sort")
+    hand_safety_value = LaunchConfiguration("hand_safety")
     not_headless = UnlessCondition(LaunchConfiguration("headless"))
 
     # ---- nodes ----
@@ -73,6 +79,9 @@ def generate_launch_description():
         name="vision_node",
         output="screen",
         condition=not_headless,
+        additional_env={
+            "ROBOT_HAND_SAFETY_ENABLED": hand_safety_value,
+        },
     )
 
     # 4. target_selector_node — command×vision 매칭
@@ -106,7 +115,7 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
-        dry_run, execute_pick, execute_sort, headless,
+        dry_run, execute_pick, execute_sort, headless, hand_safety,
         wake_word_node,
         stt_node,
         vision_node,

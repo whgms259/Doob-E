@@ -133,6 +133,9 @@ class VisionNode(DoobENode):
         # 같은 class containment는 보통 1.0에 가까우니 0.7→0.8 차이 영향 0.
         self.dedup_containment = float(os.environ.get("ROBOT_VISION_DEDUP_CONTAINMENT", "0.7"))
         self.dedup_tool_only = os.environ.get("ROBOT_VISION_DEDUP_TOOL_ONLY", "1").lower() not in {"0", "false", "no", "off"}
+        # 예외처리 #A — HAND 감지 안전 정지 토글. false positive 다발 시 임시 비활성화 가능.
+        # disabled면 hand_now 항상 False → /robot/safety publish 안 일어남 → motion 평소대로 진행.
+        self.hand_safety_enabled = os.environ.get("ROBOT_HAND_SAFETY_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
         self.yolo_set_classes_env = os.environ.get("ROBOT_YOLO_SET_CLASSES", "auto")
         _model_basename = os.path.basename(self.yolo_model_path)
         self.yolo_label_schema = os.environ.get(
@@ -320,7 +323,8 @@ class VisionNode(DoobENode):
 
         # HAND 감지 (예외처리 #A): label_parser가 is_hand=True로 표시한 detection 검사.
         # state 전환(나타남↔사라짐) 시점에만 /robot/safety publish — 매 frame X.
-        hand_now = any(
+        # hand_safety_enabled=False면 강제 False → publish 0, motion 평소대로 진행.
+        hand_now = self.hand_safety_enabled and any(
             parse_detection_label(d.get("class_name")).get("is_hand")
             for d in obb_detections
         )
