@@ -51,7 +51,7 @@ from .label_parser import (
     parse_detection_label,
 )
 from .obb_utils import normalize_grasp_yaw_deg
-from .yolo_detector import bbox_iou, extract_pose_detections, extract_yolo_detections
+from .yolo_detector import bbox_containment, bbox_iou, extract_pose_detections, extract_yolo_detections
 
 
 # ---------------------------------------------------------------------------
@@ -124,6 +124,13 @@ class VisionNode(DoobENode):
         # OBB·Pose 양쪽 모델에 같은 값 적용.
         self.yolo_conf = float(os.environ.get("ROBOT_YOLO_CONF", "0.25"))
         self.yolo_iou = float(os.environ.get("ROBOT_YOLO_IOU", "0.7"))
+        # Phantom duplicate suppression (예외처리 #D): 학습 데이터에 잘린 도구 모습이
+        # 포함돼 한 객체에 여러 bbox가 나오는 케이스 (예: 멍키 전체 + jaw 헤드만).
+        # 작은 박스가 큰 박스에 X% 이상 포함되면 작은 쪽 drop. tool 카테고리 default —
+        # nut/bolt는 작업대에 같은 종류 여러 개 가능하지만 80%+ 포함은 사실상 phantom.
+        self.dedup_enabled = os.environ.get("ROBOT_VISION_DEDUP_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
+        self.dedup_containment = float(os.environ.get("ROBOT_VISION_DEDUP_CONTAINMENT", "0.8"))
+        self.dedup_tool_only = os.environ.get("ROBOT_VISION_DEDUP_TOOL_ONLY", "1").lower() not in {"0", "false", "no", "off"}
         self.yolo_set_classes_env = os.environ.get("ROBOT_YOLO_SET_CLASSES", "auto")
         _model_basename = os.path.basename(self.yolo_model_path)
         self.yolo_label_schema = os.environ.get(
@@ -305,6 +312,10 @@ class VisionNode(DoobENode):
         for result in obb_results:
             obb_detections.extend(extract_yolo_detections(result))
 
+        # Phantom duplicate suppression — 같은 class 안에서 작은 박스가 큰 박스에
+        # 80%+ 포함되면 drop. 학습 데이터의 잘린 도구 모습으로 인한 중복 제거.
+        obb_detections = self._dedup_phantom(obb_detections)
+
         # Pose detections — tools only, with keypoints attached.
         pose_detections: List[Dict[str, Any]] = []
         for result in pose_results:
@@ -347,6 +358,48 @@ class VisionNode(DoobENode):
         """True iff the OBB class label matches one of the 5 pose-model tools."""
         parsed = parse_detection_label(cls_name)
         return parsed.get("category") == "tool"
+
+    def _dedup_phantom(self, detections: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """같은 class 안에서 작은 박스가 큰 박스에 X% 이상 포함되면 작은 쪽 drop.
+
+        멍키스패너 전체 + jaw 헤드만 잡힌 phantom 케이스 제거.
+        confidence는 부차적 — area 큰 박스를 'canonical 객체'로 본다.
+        tool_only=True (default)면 tool category만 적용 (nut/bolt는 같은 종류 여러 개 가능).
+        """
+        if not self.dedup_enabled or len(detections) < 2:
+            return detections
+        # area 큰 순 정렬 — 큰 박스를 reference로 작은 박스 검사
+        with_area = []
+        for d in detections:
+            area = max(0, d["x2"] - d["x1"]) * max(0, d["y2"] - d["y1"])
+            with_area.append((area, d))
+        with_area.sort(key=lambda t: -t[0])
+
+        kept: List[Dict[str, Any]] = []
+        dropped_count = 0
+        for area, det in with_area:
+            if self.dedup_tool_only and not self._is_tool_class(det.get("class_name")):
+                kept.append(det)
+                continue
+            # 같은 class의 큰 박스(이미 kept) 중 작은 박스(det)를 80%+ 포함하는 게 있는지
+            phantom = False
+            for kept_det in kept:
+                if kept_det.get("class_name") != det.get("class_name"):
+                    continue
+                if self.dedup_tool_only and not self._is_tool_class(kept_det.get("class_name")):
+                    continue
+                ratio = bbox_containment(det, kept_det)
+                if ratio >= self.dedup_containment:
+                    phantom = True
+                    self.get_logger().info(
+                        f"phantom dedup: drop {det.get('class_name')} "
+                        f"(containment={ratio:.2f} ≥ {self.dedup_containment:.2f})"
+                    )
+                    dropped_count += 1
+                    break
+            if not phantom:
+                kept.append(det)
+        return kept
 
     @staticmethod
     def _normalize_tool_name(cls_name: Optional[str]) -> str:

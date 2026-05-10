@@ -120,6 +120,21 @@ def extract_yolo_detections(result: Any) -> List[Dict[str, Any]]:
     return _extract_bbox_detections(result) + _extract_obb_detections(result)
 
 
+def bbox_containment(small: Dict[str, Any], large: Dict[str, Any]) -> float:
+    """작은 박스(small)가 큰 박스(large)에 얼마나 포함되는지 [0, 1].
+
+    intersection / small_area. IoU와 달리 *비대칭* — phantom duplicate 검출용.
+    예) 멍키 전체 박스 안에 헤드만 잡은 박스가 100% 들어가면 1.0 → 헤드 박스 drop 후보.
+    """
+    sx1, sy1, sx2, sy2 = small["x1"], small["y1"], small["x2"], small["y2"]
+    lx1, ly1, lx2, ly2 = large["x1"], large["y1"], large["x2"], large["y2"]
+    iw = max(0, min(sx2, lx2) - max(sx1, lx1))
+    ih = max(0, min(sy2, ly2) - max(sy1, ly1))
+    inter = iw * ih
+    s_area = max(0, sx2 - sx1) * max(0, sy2 - sy1)
+    return float(inter) / float(s_area) if s_area > 0 else 0.0
+
+
 def bbox_iou(d1: Dict[str, Any], d2: Dict[str, Any]) -> float:
     """Axis-aligned IoU between two detections.
 
