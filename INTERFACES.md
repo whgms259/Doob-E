@@ -316,6 +316,55 @@ LLM(gpt-4o)이 사용자 발화에서 작업 내용을 파악, 필요한 공구�
 
 ---
 
+## 5-3. 노드 내부 계약 — `/robot/safety` (예외처리 #A)
+
+**범위:** vision_node가 HAND 클래스 감지 시 motion에 알림. 추후 #C(이동 중 놓침)·#E(외력감지)도 같은 토픽 위에서 확장.
+
+**발신:** `vision_node` (#A) → **수신:** `robot_motion_node`, `web_bridge_node`
+
+```json
+{
+  "topic": "/robot/safety",
+  "timestamp": "2026-05-10T08:00:00Z",
+  "hand_detected": true,
+  "alerts": ["사람 손 감지 — 작업 일시정지"],
+  "source": "vision"
+}
+```
+
+**필드:**
+- `hand_detected`: HAND 클래스 감지 여부. **state 전환 시점에만 publish** (매 frame X) — motion·UI 부담 ↓
+- `alerts`: UI 표시용 자유 문자열 배열
+- `source`: 발행 노드 식별 (`"vision"` / `"safety_monitor"` 등)
+
+**규칙:**
+- vision_node는 매 frame `hand_detected` 결과를 마지막 publish값과 비교, 변경된 경우에만 publish
+- motion은 `hand_detected=true` 받으면 다음 motion step (movel) 직전에 wait flag set. **DSR API 동기 blocking이라 진정한 mid-flight cancel은 P3 (#9 가제보 후)** — 현재는 step 사이에서만 effect
+- web_bridge가 구독해 UI Safety 모달 표시
+
+---
+
+## 5-4. 노드 내부 계약 — `/system/safety_resume`
+
+**범위:** 사용자 UI "재개" 버튼 또는 자동 판단으로 paused 상태에서 빠져나올 때.
+
+**발신:** `web_bridge_node` (UI 버튼) → **수신:** `robot_motion_node`
+
+```json
+{
+  "topic": "/system/safety_resume",
+  "timestamp": "2026-05-10T08:00:30Z",
+  "source": "user"
+}
+```
+
+**규칙:**
+- motion이 `_wait_if_paused()` 폴링 루프에서 이 토픽 수신 시 `safety_paused=False`로 즉시 해제
+- 사용자가 "손을 치웠습니다. 재개" 버튼 누르면 web_bridge가 publish
+- vision의 HAND 사라짐(`hand_detected=false` /robot/safety) 자동으로는 resume **안 함** — 사용자 명시적 확인 후 재개가 안전 (HAND 사라진 게 잠깐 가려진 것일 수 있음)
+
+---
+
 ## 6. 토픽 책임 매트릭스
 
 노드 분리 + 통합 검증은 PM(성선규)이 일괄 진행. 인계 시점의 권장 담당은 [NODIFICATION_PLAN.md §3.1](NODIFICATION_PLAN.md)에 별도 기록.
@@ -324,10 +373,10 @@ LLM(gpt-4o)이 사용자 발화에서 작업 내용을 파악, 필요한 공구�
 |---|---|---|
 | `wake_word_node` | `/voice/wake_word` | `/system/mic_locked` |
 | `stt_node` | `/system/command` | `/voice/wake_word` |
-| `vision_node` | `/vision/detected_objects` | `/camera/*` (외부) |
+| `vision_node` | `/vision/detected_objects`, `/robot/safety` (HAND) | `/camera/*` (외부) |
 | `target_selector_node` | `/robot/target_candidate`, `/robot/sort_task` | `/system/command`, `/vision/detected_objects`, `/robot/status` |
-| `robot_motion_node` | `/robot/status` | `/robot/target_candidate`, `/robot/sort_task`, `/vision/detected_objects` (grip retry용) |
-| `web_bridge_node` | `/system/command` (manual injection), `/system/mic_locked` | 위 모든 토픽 + `/camera/*` + HTTP `:8000` |
+| `robot_motion_node` | `/robot/status` | `/robot/target_candidate`, `/robot/sort_task`, `/vision/detected_objects` (grip retry용), `/robot/safety`, `/system/safety_resume` |
+| `web_bridge_node` | `/system/command` (manual injection), `/system/mic_locked`, `/system/safety_resume` | 위 모든 토픽 + `/camera/*` + HTTP `:8000` |
 
 > `robot_motion_node`는 단일 motion 노드 — pick(들어줘) + sort(정리해줘)를 mutual-exclusion으로 처리. 한 로봇 = 한 motion 노드 원칙. 단발 pick은 `_execute_pick`(approach→close→transit lift)에서 종료, sort는 `_execute_pick`+`_deliver_to`(drop_high→drop→open) 루프로 N개 처리.
 

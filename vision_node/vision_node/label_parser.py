@@ -96,7 +96,11 @@ def parse_detection_label(label: Optional[str], label_schema: Optional[str] = No
         if head.isdigit():
             stripped = tail
 
-    if stripped in {"HAND", "BACKGROUND"}:
+    if stripped == "HAND":
+        # HAND는 vision objects에서 제외(ignored)하되, hand_detected 플래그를 분리해
+        # vision_node가 /robot/safety publish에 활용 (예외처리 #A).
+        return {"ignored": True, "is_hand": True, "class_name": raw_label}
+    if stripped == "BACKGROUND":
         return {"ignored": True, "class_name": raw_label}
 
     # ---- sungyu_tool ----------------------------------------------------

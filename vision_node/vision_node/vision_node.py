@@ -153,6 +153,10 @@ class VisionNode(DoobENode):
 
         # ---- ROS I/O ----
         self.vision_pub = self.create_json_publisher("/vision/detected_objects")
+        # Safety publisher (예외처리 #A) — HAND 클래스 감지 시 motion에 알림.
+        # state change 시점에만 publish (매 frame 아님) — motion·UI 부담 ↓.
+        self.safety_pub = self.create_json_publisher("/robot/safety")
+        self.last_hand_detected: bool = False
 
         # Heavy imports deferred to instantiation so unit tests of helper
         # modules don't require cv_bridge / ultralytics installed.
@@ -312,6 +316,16 @@ class VisionNode(DoobENode):
         for result in obb_results:
             obb_detections.extend(extract_yolo_detections(result))
 
+        # HAND 감지 (예외처리 #A): label_parser가 is_hand=True로 표시한 detection 검사.
+        # state 전환(나타남↔사라짐) 시점에만 /robot/safety publish — 매 frame X.
+        hand_now = any(
+            parse_detection_label(d.get("class_name")).get("is_hand")
+            for d in obb_detections
+        )
+        if hand_now != self.last_hand_detected:
+            self._publish_safety(hand_now)
+            self.last_hand_detected = hand_now
+
         # Phantom duplicate suppression — 같은 class 안에서 작은 박스가 큰 박스에
         # 80%+ 포함되면 drop. 학습 데이터의 잘린 도구 모습으로 인한 중복 제거.
         obb_detections = self._dedup_phantom(obb_detections)
@@ -358,6 +372,20 @@ class VisionNode(DoobENode):
         """True iff the OBB class label matches one of the 5 pose-model tools."""
         parsed = parse_detection_label(cls_name)
         return parsed.get("category") == "tool"
+
+    def _publish_safety(self, hand_detected: bool) -> None:
+        """HAND 감지 state 변경 시 /robot/safety publish."""
+        from common.interfaces import SafetyEvent
+        alerts = ["사람 손 감지 — 작업 일시정지"] if hand_detected else []
+        event = SafetyEvent(
+            hand_detected=hand_detected,
+            alerts=alerts,
+            source="vision",
+        )
+        self.publish_json(self.safety_pub, event.to_dict())
+        self.get_logger().info(
+            f"safety: hand_detected={'TRUE (정지)' if hand_detected else 'FALSE (해제)'}"
+        )
 
     def _dedup_phantom(self, detections: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """같은 class 안에서 작은 박스가 큰 박스에 X% 이상 포함되면 작은 쪽 drop.
