@@ -363,3 +363,59 @@ class WakeWordEvent:
             audio_format=AudioFormat.from_dict(payload.get("audio_format") or {}),
             duration_sec=float(payload.get("duration_sec", 5.0)),
         )
+
+
+@dataclass
+class SafetyEvent:
+    """``/robot/safety`` payload — vision_node·safety_monitor가 publish, motion·web_bridge가 구독.
+
+    예외처리 #A (HAND 감지) 시작점. 추후 #C (이동 중 놓침), #E (외력 감지)도 같은 토픽 위에서.
+    """
+    hand_detected: bool = False                          # vision_node가 HAND 클래스 감지 시 True
+    alerts: List[str] = field(default_factory=list)      # 자유 문자열 알림 목록 (UI 표시용)
+    source: str = "vision"                               # "vision" | "safety_monitor" 등 발행 노드 식별
+    timestamp: str = field(default_factory=now_iso)
+    topic: str = "/robot/safety"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "topic": self.topic,
+            "timestamp": self.timestamp,
+            "hand_detected": self.hand_detected,
+            "alerts": list(self.alerts),
+            "source": self.source,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Dict[str, Any]) -> "SafetyEvent":
+        return cls(
+            timestamp=payload.get("timestamp") or now_iso(),
+            hand_detected=bool(payload.get("hand_detected", False)),
+            alerts=list(payload.get("alerts") or []),
+            source=str(payload.get("source") or "vision"),
+        )
+
+
+@dataclass
+class SafetyResume:
+    """``/system/safety_resume`` payload — 사용자가 UI 재개 버튼 누르거나 motion이 자체 판단해
+    paused 상태에서 빠져나올 때. motion이 구독해 paused 플래그 클리어 + 보존된 paused_at 위치에서
+    이어 진행.
+    """
+    timestamp: str = field(default_factory=now_iso)
+    source: str = "user"                                 # "user" | "auto" 등
+    topic: str = "/system/safety_resume"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "topic": self.topic,
+            "timestamp": self.timestamp,
+            "source": self.source,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Dict[str, Any]) -> "SafetyResume":
+        return cls(
+            timestamp=payload.get("timestamp") or now_iso(),
+            source=str(payload.get("source") or "user"),
+        )
