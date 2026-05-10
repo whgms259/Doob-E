@@ -129,7 +129,9 @@ class VisionNode(DoobENode):
         # 작은 박스가 큰 박스에 X% 이상 포함되면 작은 쪽 drop. tool 카테고리 default —
         # nut/bolt는 작업대에 같은 종류 여러 개 가능하지만 80%+ 포함은 사실상 phantom.
         self.dedup_enabled = os.environ.get("ROBOT_VISION_DEDUP_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
-        self.dedup_containment = float(os.environ.get("ROBOT_VISION_DEDUP_CONTAINMENT", "0.8"))
+        # default 0.7 — cross-class case에서 0.8보다 약간의 박스 어긋남도 잡음.
+        # 같은 class containment는 보통 1.0에 가까우니 0.7→0.8 차이 영향 0.
+        self.dedup_containment = float(os.environ.get("ROBOT_VISION_DEDUP_CONTAINMENT", "0.7"))
         self.dedup_tool_only = os.environ.get("ROBOT_VISION_DEDUP_TOOL_ONLY", "1").lower() not in {"0", "false", "no", "off"}
         self.yolo_set_classes_env = os.environ.get("ROBOT_YOLO_SET_CLASSES", "auto")
         _model_basename = os.path.basename(self.yolo_model_path)
