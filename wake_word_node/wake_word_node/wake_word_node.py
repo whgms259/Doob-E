@@ -106,9 +106,14 @@ class WakeWordNode(DoobENode):
                 rclpy.spin_once(self, timeout_sec=0.0)
                 continue
 
+            # Stage 1 — 감지 직후 즉시 listening publish. UI가 voice pill을 5초 녹음
+            # 끝나기 전에 즉각 갱신하기 위함. stt_node는 audio_path=None이라 skip (정상).
+            self._publish_event(audio_path=None, stage="listening")
+            rclpy.spin_once(self, timeout_sec=0.0)
+
+            # Stage 2 — 5초 녹음 후 audio_path 포함해서 publish. stt_node가 처리.
             audio_path = self._record_command_audio()
-            self._publish_event(audio_path)
-            # Spin briefly so logger output flushes.
+            self._publish_event(audio_path, stage="recorded")
             rclpy.spin_once(self, timeout_sec=0.0)
 
     def _on_mic_locked(self, payload: Dict[str, Any]) -> None:
@@ -160,16 +165,17 @@ class WakeWordNode(DoobENode):
 
     # ---- publish ---------------------------------------------------------
 
-    def _publish_event(self, audio_path: Optional[str]) -> None:
+    def _publish_event(self, audio_path: Optional[str], stage: str = "recorded") -> None:
         event = WakeWordEvent(
             wake_word=self.wake_word_label,
             audio_path=audio_path,
+            stage=stage,
             duration_sec=self.record_seconds,
             audio_format=AudioFormat(sample_rate=self.sample_rate),
         )
         self.publish_json(self.publisher, event.to_dict())
         self.get_logger().info(
-            f"published /voice/wake_word: {self.wake_word_label} "
+            f"published /voice/wake_word: stage={stage} {self.wake_word_label} "
             f"audio_path={audio_path}"
         )
 

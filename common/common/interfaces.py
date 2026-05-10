@@ -335,7 +335,8 @@ class AudioFormat:
 @dataclass
 class WakeWordEvent:
     wake_word: str                                  # "두비" | "두비야"
-    audio_path: Optional[str]                       # absolute path; None when recording failed
+    audio_path: Optional[str]                       # absolute path; None when recording failed or stage="listening"
+    stage: str = "recorded"                         # "listening"(감지 직후, audio 없음) | "recorded"(녹음 완료)
     duration_sec: float = 5.0
     audio_format: AudioFormat = field(default_factory=AudioFormat)
     timestamp: str = field(default_factory=now_iso)
@@ -347,6 +348,7 @@ class WakeWordEvent:
             "timestamp": self.timestamp,
             "wake_word": self.wake_word,
             "audio_path": self.audio_path,
+            "stage": self.stage,
             "audio_format": self.audio_format.to_dict(),
             "duration_sec": self.duration_sec,
         }
@@ -357,6 +359,7 @@ class WakeWordEvent:
             timestamp=payload.get("timestamp") or now_iso(),
             wake_word=str(payload["wake_word"]),
             audio_path=payload.get("audio_path"),
+            stage=str(payload.get("stage") or "recorded"),
             audio_format=AudioFormat.from_dict(payload.get("audio_format") or {}),
             duration_sec=float(payload.get("duration_sec", 5.0)),
         )

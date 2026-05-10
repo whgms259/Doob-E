@@ -269,13 +269,19 @@ LLM(gpt-4o)이 사용자 발화에서 작업 내용을 파악, 필요한 공구�
 
 **필드:**
 - `wake_word`: 매칭된 wake word (`"두비"` | `"두비야"`)
-- `audio_path`: 5초 녹음 wav 파일 절대 경로. **파일 소유권은 stt_node로 이양** — stt_node가 처리 후 삭제
+- `stage`: 처리 단계 — `"listening"`(감지 직후, 녹음 시작) | `"recorded"`(녹음 완료, audio_path 포함). UI 즉시 갱신용
+- `audio_path`: 5초 녹음 wav 파일 절대 경로. `stage="listening"`이면 null. **파일 소유권은 stt_node로 이양** — stt_node가 처리 후 삭제
 - `audio_format`: 녹음 포맷 (현재 16kHz mono PCM 16-bit LE 고정)
 - `duration_sec`: 녹음 길이 (현재 5초 고정, 추후 VAD 도입 시 가변)
 
+**Two-stage publish (UI 직관성):**
+- 감지 직후 → `stage="listening", audio_path=null` publish → web_bridge가 즉시 받아 voice pill 갱신
+- 5초 녹음 후 → `stage="recorded", audio_path=...` publish → stt_node가 STT 처리
+
 **규칙:**
 - `wake_word_node`는 마이크를 **단독 점유**. 다른 노드는 마이크에 접근하지 않음.
-- 녹음 실패 시 `audio_path: null`, stt_node는 받아도 무시.
+- 녹음 실패 시 `audio_path: null` (stage="recorded"여도), stt_node는 받아도 무시.
+- `stt_node`는 `audio_path is None`이면 자동 skip — listening 메시지 무해.
 - `wake_word_node`는 best-effort로 1시간 이상 된 `/tmp/doobe_wake_*.wav` 파일을 정리 (cleanup hook).
 
 ---
