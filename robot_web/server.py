@@ -80,10 +80,38 @@ TTS_INSTRUCTIONS = os.environ.get(
 )
 TTS_MAX_CHARS = int(os.environ.get("ROBOT_TTS_MAX_CHARS", "160"))
 
-# info action — 날씨/시간/인사/자기소개 응답용. OpenWeatherMap API key는 .env 또는 env.
-WEATHER_API_KEY = os.environ.get("OPENWEATHER_API_KEY", "")
-WEATHER_DEFAULT_CITY = os.environ.get("ROBOT_WEATHER_DEFAULT_CITY", "Seoul")
-WEATHER_API_URL = "https://api.openweathermap.org/data/2.5/weather"
+# info action — 날씨/시간/인사/자기소개 응답용.
+# 한국 기상청 단기예보 실황 API (data.go.kr).
+# 발급: https://www.data.go.kr/data/15084084/openapi.do — "단기예보 ((구) 동네예보)"
+KMA_API_KEY = os.environ.get("KMA_API_KEY", "")
+WEATHER_DEFAULT_CITY = os.environ.get("ROBOT_WEATHER_DEFAULT_CITY", "서울")
+KMA_API_URL = "http://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getUltraSrtNcst"
+
+# 주요 한국 도시 → 기상청 격자 좌표 (nx, ny).
+# 출처: 기상청 격자좌표 변환표 (서비스 매뉴얼).
+KMA_CITY_GRID = {
+    "서울": (60, 127), "seoul": (60, 127),
+    "부산": (98, 76),  "busan": (98, 76),
+    "대구": (89, 90),  "daegu": (89, 90),
+    "인천": (55, 124), "incheon": (55, 124),
+    "광주": (58, 74),  "gwangju": (58, 74),
+    "대전": (67, 100), "daejeon": (67, 100),
+    "울산": (102, 84), "ulsan": (102, 84),
+    "세종": (66, 103), "sejong": (66, 103),
+    "수원": (60, 121), "suwon": (60, 121),
+    "제주": (52, 38),  "jeju": (52, 38),
+    "춘천": (73, 134), "chuncheon": (73, 134),
+    "강릉": (92, 131), "gangneung": (92, 131),
+    "전주": (63, 89),  "jeonju": (63, 89),
+    "포항": (102, 94), "pohang": (102, 94),
+    "창원": (90, 77),  "changwon": (90, 77),
+}
+
+# PTY (강수형태) 코드 → 한국어
+KMA_PTY_LABELS = {
+    "0": "강수 없음", "1": "비", "2": "비/눈", "3": "눈",
+    "4": "소나기", "5": "빗방울", "6": "빗방울/눈날림", "7": "눈날림",
+}
 # Default: workspace-internal calibration (src/calibration/T_gripper2camera.npy).
 # Override with ROBOT_GRIPPER_TO_CAMERA env when using a different calibration.
 _DEFAULT_CALIB_PATH = os.path.abspath(
@@ -1545,39 +1573,101 @@ def load_openai_client():
 
 # ---- info action handlers --------------------------------------------------
 
+def _kma_base_datetime():
+    """기상청 단기예보 실황 API의 base_date/base_time 계산.
+
+    실황은 매시각 HH00에 생성되지만 약 HH40부터 조회 가능.
+    현재 시각이 HH40 이전이면 1시간 전 데이터를 조회해야 안전.
+    """
+    now = time.localtime()
+    if now.tm_min < 45:
+        # 1시간 이전 데이터 사용 (안전 마진)
+        epoch = time.time() - 3600
+        prev = time.localtime(epoch)
+        base_date = f"{prev.tm_year}{prev.tm_mon:02d}{prev.tm_mday:02d}"
+        base_time = f"{prev.tm_hour:02d}00"
+    else:
+        base_date = f"{now.tm_year}{now.tm_mon:02d}{now.tm_mday:02d}"
+        base_time = f"{now.tm_hour:02d}00"
+    return base_date, base_time
+
+
+def _resolve_grid(city_query: str):
+    """도시명 → (nx, ny) 격자 좌표. 못 찾으면 default 도시 사용."""
+    key = (city_query or "").strip().lower()
+    if key in KMA_CITY_GRID:
+        return key, KMA_CITY_GRID[key]
+    # default
+    fallback = WEATHER_DEFAULT_CITY.lower()
+    return WEATHER_DEFAULT_CITY, KMA_CITY_GRID.get(fallback, (60, 127))
+
+
 def _info_weather(city_query: str) -> str:
-    """OpenWeatherMap에서 현재 날씨 조회. API key 없거나 실패 시 안내 메시지 반환."""
-    if not WEATHER_API_KEY:
-        return "날씨 API 키가 설정되지 않았습니다. 환경변수 OPENWEATHER_API_KEY를 등록해 주세요."
-    city = (city_query or "").strip() or WEATHER_DEFAULT_CITY
+    """기상청 초단기실황 API로 현재 날씨 조회. API key 없거나 실패 시 안내."""
+    if not KMA_API_KEY:
+        return "날씨 API 키가 설정되지 않았습니다. 환경변수 KMA_API_KEY를 등록해 주세요."
+
+    city_name, (nx, ny) = _resolve_grid(city_query)
+    base_date, base_time = _kma_base_datetime()
+
     try:
         import urllib.parse
         import urllib.request
         params = urllib.parse.urlencode({
-            "q": city,
-            "appid": WEATHER_API_KEY,
-            "units": "metric",
-            "lang": "kr",
+            "serviceKey": KMA_API_KEY,
+            "numOfRows": 10,
+            "pageNo": 1,
+            "dataType": "JSON",
+            "base_date": base_date,
+            "base_time": base_time,
+            "nx": nx,
+            "ny": ny,
         })
-        url = f"{WEATHER_API_URL}?{params}"
+        url = f"{KMA_API_URL}?{params}"
         with urllib.request.urlopen(url, timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except Exception as exc:
-        print(f"[robot_web] weather API failed: {exc}")
+        print(f"[robot_web] KMA weather API failed: {exc}")
         return "날씨 정보를 가져오지 못했어요."
 
     try:
-        city_kr = data.get("name") or city
-        temp = round(float(data["main"]["temp"]))
-        feels = round(float(data["main"]["feels_like"]))
-        desc = data["weather"][0].get("description", "")
-        humidity = data["main"].get("humidity")
-        msg = f"지금 {city_kr} 날씨는 {desc}, 기온 {temp}도 (체감 {feels}도)"
+        items = (
+            data.get("response", {})
+                .get("body", {})
+                .get("items", {})
+                .get("item", [])
+        )
+        if not items:
+            err_code = data.get("response", {}).get("header", {}).get("resultCode", "?")
+            err_msg = data.get("response", {}).get("header", {}).get("resultMsg", "")
+            print(f"[robot_web] KMA empty items: code={err_code} msg={err_msg}")
+            return "날씨 정보를 받지 못했어요. (API 응답 비어 있음)"
+
+        # 카테고리별 값 수집 (T1H=기온, REH=습도, RN1=강수량, PTY=강수형태, WSD=풍속)
+        values = {item["category"]: item["obsrValue"] for item in items}
+        temp = values.get("T1H")
+        humidity = values.get("REH")
+        pty = values.get("PTY", "0")
+        wind = values.get("WSD")
+        rain = values.get("RN1")
+
+        pty_label = KMA_PTY_LABELS.get(str(pty), "")
+        parts = [f"지금 {city_name} 날씨는"]
+        if pty_label and pty_label != "강수 없음":
+            parts.append(f"{pty_label},")
+        if temp is not None:
+            parts.append(f"기온 {temp}도")
         if humidity is not None:
-            msg += f", 습도 {humidity}퍼센트"
-        return msg + "입니다."
+            parts.append(f", 습도 {humidity}퍼센트")
+        if wind is not None and float(wind) >= 3.0:
+            parts.append(f", 풍속 {wind}m/s")
+        if rain is not None and float(rain) > 0:
+            parts.append(f", 1시간 강수량 {rain}mm")
+        if pty_label == "강수 없음":
+            parts.append(", 강수 없음")
+        return " ".join(parts).replace(" ,", ",") + "입니다."
     except Exception as exc:
-        print(f"[robot_web] weather parse failed: {exc} data={data}")
+        print(f"[robot_web] KMA weather parse failed: {exc} data={data}")
         return "날씨 정보를 해석하지 못했어요."
 
 
