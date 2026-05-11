@@ -1108,6 +1108,19 @@ class RobotMotionNode(DoobENode):
                 self.get_logger().warn(f"Refresh transform failed for {old_obj.get('id')}: {exc}")
                 continue
             candidates = [c for c in candidates if c is not match]
+            # SIM: depth percentile이 가끔 노이즈 픽셀 잡아 obj.z가 +25mm까지 튐.
+            # 너트/볼트는 테이블 위 z=1~15mm 범위라 0~20mm로 clamp. real-robot은 환경 다르니
+            # SIM_MODE에서만 적용. env로 임계 조정 가능.
+            if SIM_MODE:
+                z_max = float(os.environ.get("ROBOT_SORT_REFRESH_Z_MAX_MM", "20.0"))
+                z_min = float(os.environ.get("ROBOT_SORT_REFRESH_Z_MIN_MM", "0.0"))
+                clamped_z = max(z_min, min(new_coords["z"], z_max))
+                if clamped_z != new_coords["z"]:
+                    self.get_logger().info(
+                        f"Refresh z clamped: {new_coords['z']:.1f} → {clamped_z:.1f}mm "
+                        f"(SIM workspace 0~20mm)"
+                    )
+                    new_coords["z"] = clamped_z
             item["pick_pose"][0] = new_coords["x"]
             item["pick_pose"][1] = new_coords["y"]
             item["pick_pose"][2] = new_coords["z"] + SORT_PICK_Z_OFFSET_MM
