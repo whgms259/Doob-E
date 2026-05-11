@@ -404,3 +404,79 @@ admin mode footer의 `Operator Command` 영역에 **input + Send 버튼** 추가
 
 ### Sort 시작 시 그리퍼 강제 open
 SIM `gz_gripper` plugin이 시작 시 가까운 객체에 auto-attach하는 케이스 → 이전 세션 잔재 (`already holding nut_X`)가 다음 sort의 첫 close를 ignore. `_dispatch_sort` 진입부에서 `self._open_gripper()` 호출로 clean state 보장.
+
+---
+
+## 14. 2026-05-11 개선사항 (yun 브랜치 v2)
+
+### STT 정확도 — domain prompt biasing + 후처리 정규화
+**문제**: 노이즈 환경에서 "두비야"가 "투기야/두피야"로, "너트"가 "노트"로, "몽키"가 "몸키"로 빈번히 오인식.
+
+**수정**:
+- STT prompt 파라미터로 **도메인 어휘 bias**: `두비야, 정리해줘, 잡아줘, 너트, 볼트, 망치, 드라이버, 플라이어, 렌치, 몽키` 등 전달 — gpt-4o-transcribe가 해당 어휘로 편향.
+- `normalize_transcript()`: 자주 보이는 오인식 패턴 사전 (`두피야→두비야`, `노트→너트`, `보트→볼트`, `공부해→공구`, `스패너→몽키`, `펜치→플라이어`) 적용.
+- 적용 위치: `server.py`(모놀리식) + `stt_node.py`(7-node) + `/api/command` POST(admin UI 텍스트 입력) 모두 `parse_command()` 통과.
+
+### STT 노이즈 필터 (cherry-pick from integration_node)
+LLM 호출 전 휴리스틱 검증 — 빈 transcript / 길이<3 / 한글·영문 0개 → `action="reject"` `reason="noise"` (LLM API 호출 0건). env: `ROBOT_STT_NOISE_FILTER_ENABLED`, `ROBOT_STT_MIN_TRANSCRIPT_LEN`.
+
+### 녹음 품질 — VAD 동적 종료 + RMS 필터 + 무음 trim
+**환경**: 주변 사람 말소리 다발하는 노이즈 환경.
+
+**수정**:
+- `webrtcvad` (mode 3) + frame RMS amplitude (>800) AND 결합 — 사용자(mic 가까이, 큰 amplitude)만 인정, 원거리 발화자 거름.
+- 발화 종료 1초 무음 감지 → 즉시 녹음 중단 (이전 고정 5초 → 발화 길이 적응).
+- 사후 RMS 기반 silence trim (앞뒤 무음 제거).
+- env: `ROBOT_STT_VOICE_RMS`(800), `ROBOT_STT_VAD_SILENCE_MS`(1000), `ROBOT_STT_RECORD_SECONDS_MAX`(8).
+- 필요 패키지: `pip install webrtcvad` (미설치 시 고정 시간 녹음 fallback).
+
+### Out-of-scope reject 핸들링 (cherry-pick + monolithic 적용)
+"거울 어디있어?", "지금 기분 어때?" 같은 도메인 외 발화 → `action="reject"` `reason="out_of_scope"`. server.py monolithic 모드도 reject 분기 추가 (UI 안내 메시지: "처리할 수 없는 명령입니다").
+
+### info action — 날씨/시간/인사/자기소개 응답
+**새 기능**: "오늘 날씨 어때?", "지금 몇 시야?", "안녕 두비야", "너 뭐 할 수 있어?" 등 정보 질의 응답.
+
+**구현**:
+- LLM이 `action="info"` + `info_type` ("weather"|"time"|"greeting"|"identity") 분류.
+- 백엔드 handler가 응답 생성 → `phase="info_response"` + `message` 설정 → 브라우저 `maybeSpeakState`가 TTS 자동 재생.
+- 날씨: **공공데이터포털 (data.go.kr) 단기예보(getVilageFcst) API** 사용. 한국 15개 주요 도시 격자 좌표 매핑 (서울/부산/대구/인천/광주/대전/울산/세종/수원/제주/춘천/강릉/전주/포항/창원).
+- env: `KMA_API_KEY`, `ROBOT_WEATHER_DEFAULT_CITY`(서울).
+- 키 발급: https://www.data.go.kr/data/15084084/openapi.do → "활용신청".
+
+### Refresh 정밀도 — 명시 settle polling + z clamp
+**문제**: 매 item 전 refresh 시 robot이 ORIGIN_POS에 완전히 settle되기 전 fresh frame 캡처 → camera-pose vs robot-pose 불일치 → transform bias xy 30~100mm + z 18~25mm.
+
+**수정**:
+- `refresh_remaining_plan`이 movel(ORIGIN) 후 `_get_current_pose()` xy 오차 < 5mm 될 때까지 polling (최대 3s) → robot이 ORIGIN 도달한 후에만 fresh detection 요청.
+- SIM 한정 obj.z clamp 0~20mm — depth 5%ile이 노이즈 픽셀 잡아 obj.z가 50mm+로 튀는 경우 차단.
+- env: `ROBOT_SORT_REFRESH_Z_MAX_MM`(20), `ROBOT_SORT_REFRESH_Z_MIN_MM`(0).
+
+### Drop transit pre-rotate via-point
+**문제**: drop bin (특히 reach 600mm+ + 손목 회전 큰 위치)에서 ORIGIN seed로도 LMA가 한 번에 못 풀어 `IK failed (rc=-101)`.
+
+**수정**: ORIGIN xy 경유 후 **ORIGIN xy + bin orientation으로 손목만 먼저 회전** (xy 유지). 회전과 translation 분리 → LMA가 각 step 단순 풀이.
+
+### SIM 모션 속도 ↑ 시연 임팩트
+`ROBOT_SORT_VEL` 80→100, `ROBOT_SORT_ACC` 80→100, `ROBOT_SORT_PICK_VEL` 40→50, `ROBOT_SORT_PICK_ACC` 40→50. 전체 sort 사이클 ~20% 단축.
+
+### Web 카메라 스트림 최적화
+**문제**: `/api/camera/color.mjpeg`, `/api/camera/depth.mjpeg` 화면 뚝뚝 끊김.
+
+**수정**:
+- JPEG 인코딩을 `STREAM_FPS`(15Hz)로 throttle (이전 카메라 30Hz마다 매번 인코딩 → 50% 부하 절감).
+- JPEG 품질 82→70 (데이터 ~30% 감소).
+- 해상도 1280×720 → 800px 다운샘플 (CPU 부하 60%↓).
+- env: `ROBOT_STREAM_FPS`, `ROBOT_JPEG_QUALITY`, `ROBOT_STREAM_MAX_WIDTH`.
+
+### Pick verb "잡아줘/집어줘/들어줘" sort 분류 (cherry-pick)
+단발 pick 의도는 LLM이 `action="sort"` + 단일 target으로 출력, target_selector가 raw_text 키워드("잡/집/들/가져")로 단발 pick 분기.
+
+### "남기고" exclude 룰 명확화 (cherry-pick)
+- "X 남기고" (count 없음) → `exclude=[X]` (X 모두 보존)
+- "X N개 남기고" → `keep=[{selector:X, count:N}]` (X N개만 보존)
+
+---
+
+**현재 버전**: 2026-05-11 12:55 KST — `yun` 브랜치
+**baseline**: 9fcdebcf (2026-05-08 README 팀 셋업 가이드)
+**누적 commits since baseline**: ~50건 (motion 안정성 + STT 정확도 + info action + Gazebo 시연 튜닝)
