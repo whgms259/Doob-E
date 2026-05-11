@@ -75,22 +75,34 @@ export ROS_DOMAIN_ID=74
 
 ## 3. YOLO 모델 파일
 
-현재 웹 서버는 `robot_web/best.pt`가 있으면 이 모델을 기본으로 사용합니다.
+YOLO 추론은 `robot_web/server.py`가 아니라 **`vision_node`** 가 담당합니다. 가중치는 두 개를 사용합니다.
+
+| 파일 | 모델 종류 | 기본 경로 | env 오버라이드 |
+|---|---|---|---|
+| `obb_best.pt` | 객체 탐지 (OBB, 너트/볼트 등) | `vision_node/vision_node/models/obb_best.pt` | `ROBOT_YOLO_MODEL` |
+| `pose_best.pt` | 도구 keypoint (Pose) | `vision_node/vision_node/models/pose_best.pt` | `ROBOT_POSE_MODEL` |
+
+가중치 파일(`*.pt`)은 GitHub에 올리지 않습니다 (`.gitignore`). 최초 클론 후 위 표의 두 파일을 받아 `vision_node/vision_node/models/` 폴더에 넣어야 합니다 — 다운로드 링크는 README 최상단 안내 블록의 Notion 링크를 참고하세요.
+
+기본 경로가 비어 있을 때의 fallback 순서(`vision_node.py` 기준):
 
 ```text
-~/doobE/src/robot_web/best.pt
+ROBOT_YOLO_MODEL (env) -> obb_best.pt -> best.pt (legacy) -> ~/.config/Ultralytics/yoloe-26l-seg.pt
+ROBOT_POSE_MODEL (env) -> pose_best.pt
 ```
 
-이 파일은 GitHub에 올리지 않습니다. `.gitignore`에 `*.pt`가 포함되어 있습니다.
-
-다른 위치의 모델을 직접 지정하려면:
+다른 위치의 모델을 직접 지정해서 vision_node를 실행하려면:
 
 ```bash
-cd ~/doobE/src/robot_web
-ROBOT_YOLO_MODEL=/path/to/best.pt \
-ROBOT_YOLO_SET_CLASSES=0 \
-ROBOT_YOLO_LABEL_SCHEMA=sungyu_nut \
-python3 server.py
+ROBOT_YOLO_MODEL=/path/to/obb_best.pt \
+ROBOT_POSE_MODEL=/path/to/pose_best.pt \
+ros2 run vision_node vision_node
+```
+
+`obb_best.pt` / `best.pt`를 쓰면 라벨 스키마는 자동으로 `sungyu_nut`이 됩니다. 다른 모델을 쓰면서 동일 스키마로 강제하고 싶을 때만 명시:
+
+```bash
+ROBOT_YOLO_LABEL_SCHEMA=sungyu_nut ros2 run vision_node vision_node
 ```
 
 `sungyu_nut` 라벨 예시:
@@ -101,6 +113,8 @@ B_H_N -> blue hexagon nut
 Y_R_N -> yellow square nut
 HAND  -> ignored
 ```
+
+> 참고: `robot_web/server.py`에도 과거 호환용 `ROBOT_YOLO_MODEL` 경로 변수가 남아 있지만, 현재 detection 결과는 `vision_node`가 발행하는 `/vision/detected_objects`를 통해 들어옵니다. 모델 교체는 `vision_node` 쪽에서 합니다.
 
 ## 4. 실행 순서
 
