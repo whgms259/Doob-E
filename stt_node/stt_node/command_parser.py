@@ -101,7 +101,45 @@ JSON만 출력. 추가 설명·주석 금지.
 """
 
 
+# STT 도메인 특화 오인식 정규화 — STT prompt biasing이 1차 방어선이지만,
+# 변형 발화나 환경 노이즈로 여전히 발생할 수 있는 패턴을 사후 보정.
+# 순서: 긴 패턴 먼저 (예: "몽키 스패너" 처리 후 "스패너" 단독 처리).
+TRANSCRIPT_SUBSTITUTIONS = [
+    # wake word 변형 (biasing으로 대부분 해결됐지만 백업)
+    ("두피야", "두비야"), ("두리야", "두비야"),
+    ("투비야", "두비야"), ("도비야", "두비야"), ("투기야", "두비야"),
+    # 몽키스패너 변형 — 모두 '몽키'로 통일
+    ("몽키스패너", "몽키"), ("몽키스페너", "몽키"), ("몽키 스패너", "몽키"),
+    ("스패너", "몽키"),
+    # 옛 공구명
+    ("펜치", "플라이어"),
+    # 너트 오인식
+    ("노트", "너트"), ("넙트", "너트"),
+    # 볼트 오인식 (보트는 단독 단어로만 — 다른 단어 침범 안 함, 도메인 narrow)
+    ("보트", "볼트"), ("포트", "볼트"), ("보드", "볼트"),
+    # 카테고리/색상 오인식
+    ("공고", "공구"), ("빨강색", "빨간색"), ("파랑색", "파란색"),
+]
+
+
+def normalize_transcript(text: str) -> str:
+    """STT 출력의 도메인 오인식을 정규화. 변환된 텍스트 반환.
+
+    Why: STT prompt biasing이 1차 해결하지만 wake word 변형이나 모호한
+    발화에서 여전히 노트/보트/스패너 등이 등장 가능. 확정적 치환으로 LLM이
+    의미 회복하기 전에 정규화.
+    """
+    result = text
+    for wrong, right in TRANSCRIPT_SUBSTITUTIONS:
+        result = result.replace(wrong, right)
+    return result
+
+
 def parse_command(raw_text: str) -> dict:
+    normalized = normalize_transcript(raw_text)
+    if normalized != raw_text:
+        print(f"[command_parser] transcript normalized: {raw_text!r} → {normalized!r}")
+
     client = OpenAI()
     response = client.chat.completions.create(
         model="gpt-4o",
@@ -109,7 +147,7 @@ def parse_command(raw_text: str) -> dict:
         response_format={"type": "json_object"},
         messages=[
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": raw_text},
+            {"role": "user", "content": normalized},
         ],
     )
     llm_payload = json.loads(response.choices[0].message.content)
@@ -117,12 +155,20 @@ def parse_command(raw_text: str) -> dict:
     return {
         "topic": "/system/command",
         "command_id": f"cmd_{uuid.uuid4().hex[:4]}",
-        "raw_text": raw_text,
+        "raw_text": normalized,
         **llm_payload,
     }
 
 
 if __name__ == "__main__":
-    dummy_stt = "모양에 따라 볼트, 너트를 각각 정리해주고 공구 또한 공구통에 정리해줘."
-    payload = parse_command(dummy_stt)
-    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    test_cases = [
+        "모양에 따라 볼트, 너트를 각각 정리해주고 공구 또한 공구통에 정리해줘.",
+        "두피야 빨간 노트 정리해줘",   # 너트 오인식 + wake word 변형
+        "투비야 보트 두 개 남기고 정리해줘",  # 볼트 오인식 + wake word 변형
+        "두비야 스패너 정리해줘",       # 몽키스패너 줄임말
+        "두비야 펜치 잡아줘",           # 옛 공구명
+    ]
+    for tc in test_cases:
+        print(f"\n입력: {tc}")
+        payload = parse_command(tc)
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
