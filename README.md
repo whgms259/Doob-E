@@ -164,9 +164,9 @@ ros2 launch doobe_bringup all.launch.py dry_run:=false execute_pick:=true execut
 | `ROBOT_GRIP_USE_STATUS_FLAG` | 1 | RG `get_status()` bit 1(grip detected) 하드웨어 신호도 함께 검사. width·flag 모두 OK여야 verified (0=width 단독, 이전 동작) |
 | `ROBOT_GRIP_CLOSE_TIMEOUT_SEC` | 2.0 | close/open 명령 후 busy 플래그(bit 0)=0까지 polling timeout. RG2 110mm 닫는 데 ~1초 |
 | `ROBOT_GRIP_CLOSE_POLL_SEC` | 0.05 | busy polling 간격 |
-| `ROBOT_GRIP_RETRY_MAX` | 1 | 미파지 시 vision 재선택 후 재시도 횟수 (0=즉시 skip) |
-| `ROBOT_GRIP_RETRY_MATCH_RADIUS_MM` | 60 | 같은 객체 재선택 위한 위치 매칭 반경 |
-| `ROBOT_GRIP_RETRY_VISION_WAIT_SEC` | 0.4 | retry 진입 시 새 vision frame 수신 대기 |
+| `ROBOT_GRIP_RETRY_MAX` | 2 | 미파지 시 vision 재선택 후 재시도 횟수 (0=즉시 skip) |
+| `ROBOT_GRIP_RETRY_MATCH_RADIUS_MM` | 100 | 같은 객체 재선택 위한 위치 매칭 반경 (mm) |
+| `ROBOT_GRIP_RETRY_VISION_WAIT_SEC` | 0.8 | retry 진입 시 새 vision frame 수신 대기 (vision fps=5 → ~4프레임) |
 
 ### HAND 감지 안전 정지 (예외처리 #A)
 | 변수 | default | 의미 |

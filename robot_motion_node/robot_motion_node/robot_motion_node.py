@@ -206,9 +206,12 @@ TOOLCHARGER_PORT = os.environ.get("ROBOT_TOOLCHARGER_PORT", "502")
 # 한도 초과 또는 매칭 객체 없으면 sort skip / pick error.
 GRIP_VERIFY_ENABLED = os.environ.get("ROBOT_GRIP_VERIFY_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
 GRIP_MIN_WIDTH_MM = float(os.environ.get("ROBOT_GRIP_MIN_WIDTH_MM", "10.0"))
-GRIP_RETRY_MAX = int(os.environ.get("ROBOT_GRIP_RETRY_MAX", "1"))
-GRIP_RETRY_MATCH_RADIUS_MM = float(os.environ.get("ROBOT_GRIP_RETRY_MATCH_RADIUS_MM", "60.0"))
-GRIP_RETRY_VISION_WAIT_SEC = float(os.environ.get("ROBOT_GRIP_RETRY_VISION_WAIT_SEC", "0.4"))
+# 2회 재시도 — 1회는 일시 occlusion·timing에 약함. 2회로 안정성 ↑.
+GRIP_RETRY_MAX = int(os.environ.get("ROBOT_GRIP_RETRY_MAX", "2"))
+# 100mm 반경 — 떨어진 객체가 굴러간 거리 커버 (이전 60mm는 대부분 케이스 부족).
+GRIP_RETRY_MATCH_RADIUS_MM = float(os.environ.get("ROBOT_GRIP_RETRY_MATCH_RADIUS_MM", "100.0"))
+# vision fps=5 → 200ms 간격. 0.8s = 4프레임 보장 (이전 0.4s는 1프레임 불확실).
+GRIP_RETRY_VISION_WAIT_SEC = float(os.environ.get("ROBOT_GRIP_RETRY_VISION_WAIT_SEC", "0.8"))
 # close_gripper 비동기 — busy(bit 0)=0까지 polling. RG2 110mm/s ≈ full close ~1초.
 GRIP_CLOSE_TIMEOUT_SEC = float(os.environ.get("ROBOT_GRIP_CLOSE_TIMEOUT_SEC", "2.0"))
 GRIP_CLOSE_POLL_SEC = float(os.environ.get("ROBOT_GRIP_CLOSE_POLL_SEC", "0.05"))
@@ -788,40 +791,78 @@ class RobotMotionNode(DoobENode):
 
         매칭 기준: category 필수, color/shape/name은 obj에 있을 때만 비교.
         위치 근사: robot_base_coordinates 우선, 없으면 coordinates. radius 안에서 가장 가까운 것.
+
+        매칭 실패 시 진단 dump — 후보 N개 중 어느 단계에서 탈락했는지 카운트 + selector
+        통과한 후보의 가장 가까운 거리 출력. 다음 fix 방향(radius 늘릴지·매칭 완화할지) 판별용.
         """
-        if not self.last_vision:
-            return None
-        candidates = self.last_vision.get("objects") or []
-        if not candidates:
-            return None
         target_cat = obj.get("category")
         target_color = obj.get("color")
         target_shape = obj.get("shape")
         target_name = obj.get("name")
+        selector_str = "/".join(str(v) for v in [target_color, target_cat, target_shape, target_name] if v)
+
+        if not self.last_vision:
+            self.get_logger().warn(f"grip retry 매칭: vision frame 없음 (selector={selector_str})")
+            return None
+        candidates = self.last_vision.get("objects") or []
+        if not candidates:
+            self.get_logger().warn(f"grip retry 매칭: vision 후보 0개 (selector={selector_str})")
+            return None
+
         obj_coords = obj.get("robot_base_coordinates") or obj.get("coordinates") or {}
         obj_x, obj_y = obj_coords.get("x"), obj_coords.get("y")
 
+        # 탈락 카운트 — 진단용
+        miss = {"cat": 0, "color": 0, "shape": 0, "name": 0, "coord": 0, "out_of_radius": 0}
+        nearest_selector_match_dist = float("inf")  # selector 통과 후보 중 가장 가까운 거리
         best, best_dist = None, float("inf")
+
         for cand in candidates:
             if cand.get("category") != target_cat:
+                miss["cat"] += 1
                 continue
             if target_color and cand.get("color") != target_color:
+                miss["color"] += 1
                 continue
             if target_shape and cand.get("shape") != target_shape:
+                miss["shape"] += 1
                 continue
             if target_name and cand.get("name") != target_name:
+                miss["name"] += 1
                 continue
             cc = cand.get("robot_base_coordinates") or cand.get("coordinates") or {}
             cx, cy = cc.get("x"), cc.get("y")
             if None in (cx, cy, obj_x, obj_y):
+                miss["coord"] += 1
                 continue
             try:
                 dist = ((float(cx) - float(obj_x)) ** 2 + (float(cy) - float(obj_y)) ** 2) ** 0.5
             except (TypeError, ValueError):
+                miss["coord"] += 1
                 continue
+            if dist < nearest_selector_match_dist:
+                nearest_selector_match_dist = dist
             if dist < GRIP_RETRY_MATCH_RADIUS_MM and dist < best_dist:
                 best, best_dist = cand, dist
-        return best
+
+        if best is not None:
+            self.get_logger().info(
+                f"grip retry 매칭 OK: {selector_str} dist={best_dist:.1f}mm (radius={GRIP_RETRY_MATCH_RADIUS_MM:.0f}mm)"
+            )
+            return best
+
+        # 매칭 실패 dump — radius 초과한 selector 통과 후보가 있다면 거리 표시.
+        radius_note = (
+            f"closest_selector_match={nearest_selector_match_dist:.1f}mm (radius={GRIP_RETRY_MATCH_RADIUS_MM:.0f}mm 초과)"
+            if nearest_selector_match_dist != float("inf")
+            else "selector 통과 후보 0개 (모두 cat/color/shape/name 미일치)"
+        )
+        self.get_logger().warn(
+            f"grip retry 매칭 실패: selector={selector_str} 후보={len(candidates)}개 "
+            f"탈락[cat={miss['cat']} color={miss['color']} shape={miss['shape']} name={miss['name']} coord={miss['coord']}] "
+            f"{radius_note}"
+        )
+        return None
 
     def _verify_grip(self, object_id: str = "") -> Tuple[bool, float]:
         """close 후 그리퍼 폭 측정해 객체가 잡혔는지 검증. (verified, width_mm).
