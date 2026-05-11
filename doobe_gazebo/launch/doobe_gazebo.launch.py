@@ -90,12 +90,12 @@ def generate_launch_description():
             'ROBOT_PICK_Z_OFFSET_MM':        '25',
             'ROBOT_APPROACH_OFFSET_MM':      '100',
             # SIM 모션 속도 — sim_dsr_shim이 vel(mm/s)로 duration 계산.
-            # 이전 20/10은 너무 느려서 시연 답답함. motion_node default(90/40)에 근접한
-            # 80/40으로 올려 transit 213mm을 ~2.7s에 처리. 너무 빨라 jerky하면 낮추세요.
-            'ROBOT_SORT_VEL':                '80.0',
-            'ROBOT_SORT_ACC':                '80.0',
-            'ROBOT_SORT_PICK_VEL':           '40.0',
-            'ROBOT_SORT_PICK_ACC':           '40.0',
+            # 80/40에서 100/50으로 +25% 상향 (시연 임팩트 ↑). 너무 빠르면 컨트롤러 lag
+            # 누적되어 IK seed 오염 가능 — convergence err 0.05 rad+ 보이면 다시 80/40으로.
+            'ROBOT_SORT_VEL':                '100.0',
+            'ROBOT_SORT_ACC':                '100.0',
+            'ROBOT_SORT_PICK_VEL':           '50.0',
+            'ROBOT_SORT_PICK_ACC':           '50.0',
             # SIM-safe sort pick: pick_pose.z = obj.z + 40. 끝단 바닥 충돌 방지 추가 마진.
             # 계산: pick_pose.z = obj.z + 40 → descend -15 → attach_link = obj.z + 25
             # → fingertip = attach_link - 15 = obj.z + 10 (너트 top 위 +10mm 안전 마진).
