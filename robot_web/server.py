@@ -81,12 +81,12 @@ TTS_INSTRUCTIONS = os.environ.get(
 TTS_MAX_CHARS = int(os.environ.get("ROBOT_TTS_MAX_CHARS", "160"))
 
 # info action — 날씨/시간/인사/자기소개 응답용.
-# 공공데이터포털 (data.go.kr) "단기예보 ((구) 동네예보) 조회서비스" 사용.
-# 발급: https://www.data.go.kr/data/15084084/openapi.do → 활용신청 (승인 후 즉시 사용)
-# 마이페이지 → 활용 → 신청내역에서 승인 여부 확인 필요.
+# 공공데이터포털 (data.go.kr) "단기예보 ((구) 동네예보) 조회서비스" — getVilageFcst endpoint.
+# 발급: https://www.data.go.kr/data/15084084/openapi.do → 활용신청 (즉시 승인)
+# 단기예보: 발표시각 02/05/08/11/14/17/20/23 (3시간), 매 발표는 3일치 예보.
 KMA_API_KEY = os.environ.get("KMA_API_KEY", "")
 WEATHER_DEFAULT_CITY = os.environ.get("ROBOT_WEATHER_DEFAULT_CITY", "서울")
-KMA_API_URL = "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getUltraSrtNcst"
+KMA_API_URL = "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getVilageFcst"
 
 # 주요 한국 도시 → 기상청 격자 좌표 (nx, ny).
 # 출처: 기상청 격자좌표 변환표 (서비스 매뉴얼).
@@ -113,6 +113,12 @@ KMA_PTY_LABELS = {
     "0": "강수 없음", "1": "비", "2": "비/눈", "3": "눈",
     "4": "소나기", "5": "빗방울", "6": "빗방울/눈날림", "7": "눈날림",
 }
+
+# SKY (하늘상태) 코드 → 한국어
+KMA_SKY_LABELS = {"1": "맑음", "3": "구름많음", "4": "흐림"}
+
+# 단기예보 발표시각 (3시간 간격, 발표 ~10분 후 조회 가능)
+KMA_VILAGE_BASE_HOURS = [2, 5, 8, 11, 14, 17, 20, 23]
 # Default: workspace-internal calibration (src/calibration/T_gripper2camera.npy).
 # Override with ROBOT_GRIPPER_TO_CAMERA env when using a different calibration.
 _DEFAULT_CALIB_PATH = os.path.abspath(
@@ -1575,22 +1581,31 @@ def load_openai_client():
 # ---- info action handlers --------------------------------------------------
 
 def _kma_base_datetime():
-    """기상청 단기예보 실황 API의 base_date/base_time 계산.
+    """단기예보 (getVilageFcst) API의 base_date/base_time 계산.
 
-    실황은 매시각 HH00에 생성되지만 약 HH40부터 조회 가능.
-    현재 시각이 HH40 이전이면 1시간 전 데이터를 조회해야 안전.
+    발표시각: 02, 05, 08, 11, 14, 17, 20, 23시. 각 발표 후 ~15분 이후 조회 가능.
+    현재 시각보다 작거나 같은 발표시각 중 가장 최근 것을 선택.
     """
-    now = time.localtime()
-    if now.tm_min < 45:
-        # 1시간 이전 데이터 사용 (안전 마진)
-        epoch = time.time() - 3600
-        prev = time.localtime(epoch)
-        base_date = f"{prev.tm_year}{prev.tm_mon:02d}{prev.tm_mday:02d}"
-        base_time = f"{prev.tm_hour:02d}00"
-    else:
-        base_date = f"{now.tm_year}{now.tm_mon:02d}{now.tm_mday:02d}"
-        base_time = f"{now.tm_hour:02d}00"
-    return base_date, base_time
+    now_epoch = time.time() - 15 * 60   # 15분 안전 마진
+    now = time.localtime(now_epoch)
+    hour = now.tm_hour
+    # 현재 시각 이하 가장 큰 발표시각
+    base_hour = None
+    for bh in reversed(KMA_VILAGE_BASE_HOURS):
+        if bh <= hour:
+            base_hour = bh
+            break
+    if base_hour is None:
+        # 오늘 02시 발표 전 (00~01:15) → 어제 23시 발표 사용
+        yesterday = time.localtime(now_epoch - 86400)
+        return (
+            f"{yesterday.tm_year}{yesterday.tm_mon:02d}{yesterday.tm_mday:02d}",
+            "2300",
+        )
+    return (
+        f"{now.tm_year}{now.tm_mon:02d}{now.tm_mday:02d}",
+        f"{base_hour:02d}00",
+    )
 
 
 def _resolve_grid(city_query: str):
@@ -1604,7 +1619,7 @@ def _resolve_grid(city_query: str):
 
 
 def _info_weather(city_query: str) -> str:
-    """기상청 초단기실황 API로 현재 날씨 조회. API key 없거나 실패 시 안내."""
+    """기상청 단기예보(getVilageFcst) API로 현재시각 가장 가까운 예보 슬롯 조회."""
     if not KMA_API_KEY:
         return "날씨 API 키가 설정되지 않았습니다. 환경변수 KMA_API_KEY를 등록해 주세요."
 
@@ -1615,10 +1630,10 @@ def _info_weather(city_query: str) -> str:
         import urllib.parse
         import urllib.request
         import urllib.error
-        # data.go.kr: serviceKey 파라미터
+        # 단기예보는 각 발표마다 3일치 항목이 많음. numOfRows 넉넉히.
         params = urllib.parse.urlencode({
             "serviceKey": KMA_API_KEY,
-            "numOfRows": 10,
+            "numOfRows": 1000,
             "pageNo": 1,
             "dataType": "JSON",
             "base_date": base_date,
@@ -1627,13 +1642,13 @@ def _info_weather(city_query: str) -> str:
             "ny": ny,
         })
         url = f"{KMA_API_URL}?{params}"
-        with urllib.request.urlopen(url, timeout=5) as resp:
+        with urllib.request.urlopen(url, timeout=8) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")[:300]
         print(f"[robot_web] KMA HTTP {exc.code}: {body}")
         if exc.code == 401:
-            return "날씨 API 키가 인증 실패. apihub.kma.go.kr에서 단기예보 서비스 활용신청 확인 필요."
+            return "날씨 API 키 인증 실패. data.go.kr 단기예보 서비스 활용신청 승인 확인 필요."
         return "날씨 정보를 가져오지 못했어요."
     except Exception as exc:
         print(f"[robot_web] KMA weather API failed: {exc}")
@@ -1652,31 +1667,64 @@ def _info_weather(city_query: str) -> str:
             print(f"[robot_web] KMA empty items: code={err_code} msg={err_msg}")
             return "날씨 정보를 받지 못했어요. (API 응답 비어 있음)"
 
-        # 카테고리별 값 수집 (T1H=기온, REH=습도, RN1=강수량, PTY=강수형태, WSD=풍속)
-        values = {item["category"]: item["obsrValue"] for item in items}
-        temp = values.get("T1H")
-        humidity = values.get("REH")
-        pty = values.get("PTY", "0")
-        wind = values.get("WSD")
-        rain = values.get("RN1")
+        # 현재 시각에 가장 가까운 fcstDate+fcstTime 슬롯 찾기
+        now = time.localtime()
+        today_str = f"{now.tm_year}{now.tm_mon:02d}{now.tm_mday:02d}"
+        target_hour = now.tm_hour
+        # 예보는 매시각 (HH00) 단위. 현재 시각 이상의 가장 가까운 slot.
+        slot_candidates = sorted({
+            (item["fcstDate"], item["fcstTime"])
+            for item in items
+            if item.get("fcstDate") and item.get("fcstTime")
+        })
+        target_slot = None
+        for date, hhmm in slot_candidates:
+            if date > today_str or (date == today_str and int(hhmm[:2]) >= target_hour):
+                target_slot = (date, hhmm)
+                break
+        if target_slot is None and slot_candidates:
+            target_slot = slot_candidates[-1]
+        if target_slot is None:
+            return "예보 슬롯을 찾지 못했어요."
+        fcst_date, fcst_time = target_slot
 
+        # 해당 슬롯의 카테고리별 값
+        slot_values = {
+            item["category"]: item["fcstValue"]
+            for item in items
+            if item.get("fcstDate") == fcst_date and item.get("fcstTime") == fcst_time
+        }
+        temp = slot_values.get("TMP")           # 기온 °C
+        sky = slot_values.get("SKY")            # 하늘상태 (1/3/4)
+        pty = slot_values.get("PTY", "0")       # 강수형태
+        humidity = slot_values.get("REH")       # 습도 %
+        wind = slot_values.get("WSD")           # 풍속 m/s
+        pop = slot_values.get("POP")            # 강수확률 %
+
+        sky_label = KMA_SKY_LABELS.get(str(sky), "")
         pty_label = KMA_PTY_LABELS.get(str(pty), "")
-        parts = [f"지금 {city_name} 날씨는"]
+
+        # 메시지 조립
+        hour_label = f"{int(fcst_time[:2])}시"
+        date_label = "오늘" if fcst_date == today_str else fcst_date
+        prefix = f"{date_label} {hour_label} 기준 {city_name} 날씨는"
+
+        parts = [prefix]
         if pty_label and pty_label != "강수 없음":
             parts.append(f"{pty_label},")
+        elif sky_label:
+            parts.append(f"{sky_label},")
         if temp is not None:
             parts.append(f"기온 {temp}도")
         if humidity is not None:
             parts.append(f", 습도 {humidity}퍼센트")
+        if pop is not None and int(float(pop)) > 0:
+            parts.append(f", 강수확률 {pop}퍼센트")
         if wind is not None and float(wind) >= 3.0:
             parts.append(f", 풍속 {wind}m/s")
-        if rain is not None and float(rain) > 0:
-            parts.append(f", 1시간 강수량 {rain}mm")
-        if pty_label == "강수 없음":
-            parts.append(", 강수 없음")
         return " ".join(parts).replace(" ,", ",") + "입니다."
     except Exception as exc:
-        print(f"[robot_web] KMA weather parse failed: {exc} data={data}")
+        print(f"[robot_web] KMA weather parse failed: {exc}")
         return "날씨 정보를 해석하지 못했어요."
 
 

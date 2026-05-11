@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""기상청 단기예보 실황 API 동작 확인 스크립트.
+"""기상청 단기예보(getVilageFcst) API 동작 확인 스크립트.
 
 사용:
     python3 test_kma_weather.py             # default 서울
     python3 test_kma_weather.py 부산
     python3 test_kma_weather.py "대전" "광주" "제주"
 
-env: KMA_API_KEY 필요 (decoded key). ~/doobE/src/stt_node/stt_node/.env 자동 로드.
+env: KMA_API_KEY 필요 (data.go.kr decoded key). ~/doobE/src/stt_node/stt_node/.env 자동 로드.
 """
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-# stt_node/.env 자동 로드
 try:
     from dotenv import load_dotenv
     _env_path = Path(__file__).parent.parent / "stt_node" / ".env"
@@ -30,7 +29,7 @@ except ImportError:
     print("[env] python-dotenv not installed — relying on shell env")
 
 KMA_API_KEY = os.environ.get("KMA_API_KEY", "")
-KMA_API_URL = "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getUltraSrtNcst"
+KMA_API_URL = "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getVilageFcst"
 
 CITY_GRID = {
     "서울": (60, 127), "seoul": (60, 127),
@@ -54,33 +53,39 @@ PTY_LABELS = {
     "0": "강수 없음", "1": "비", "2": "비/눈", "3": "눈",
     "4": "소나기", "5": "빗방울", "6": "빗방울/눈날림", "7": "눈날림",
 }
+SKY_LABELS = {"1": "맑음", "3": "구름많음", "4": "흐림"}
+BASE_HOURS = [2, 5, 8, 11, 14, 17, 20, 23]
 
 
 def base_datetime():
-    now = time.localtime()
-    if now.tm_min < 45:
-        prev = time.localtime(time.time() - 3600)
-        return (
-            f"{prev.tm_year}{prev.tm_mon:02d}{prev.tm_mday:02d}",
-            f"{prev.tm_hour:02d}00",
-        )
+    now_epoch = time.time() - 15 * 60
+    now = time.localtime(now_epoch)
+    hour = now.tm_hour
+    base_hour = None
+    for bh in reversed(BASE_HOURS):
+        if bh <= hour:
+            base_hour = bh
+            break
+    if base_hour is None:
+        y = time.localtime(now_epoch - 86400)
+        return f"{y.tm_year}{y.tm_mon:02d}{y.tm_mday:02d}", "2300"
     return (
         f"{now.tm_year}{now.tm_mon:02d}{now.tm_mday:02d}",
-        f"{now.tm_hour:02d}00",
+        f"{base_hour:02d}00",
     )
 
 
 def fetch_weather(city: str):
-    city_lower = city.lower().strip()
-    if city_lower not in CITY_GRID:
-        print(f"[skip] '{city}': 격자 좌표 없음 (지원: {', '.join(sorted(set(k for k in CITY_GRID if not k[0].isascii())))})")
+    key = city.lower().strip()
+    if key not in CITY_GRID:
+        print(f"[skip] '{city}': 격자 좌표 없음")
         return
-    nx, ny = CITY_GRID[city_lower]
+    nx, ny = CITY_GRID[key]
     base_date, base_time = base_datetime()
 
     params = urllib.parse.urlencode({
         "serviceKey": KMA_API_KEY,
-        "numOfRows": 10,
+        "numOfRows": 1000,
         "pageNo": 1,
         "dataType": "JSON",
         "base_date": base_date,
@@ -94,7 +99,7 @@ def fetch_weather(city: str):
     print(f"GET {url[:120]}...")
 
     try:
-        with urllib.request.urlopen(url, timeout=8) as resp:
+        with urllib.request.urlopen(url, timeout=10) as resp:
             raw = resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")[:500]
@@ -104,71 +109,82 @@ def fetch_weather(city: str):
         print(f"[ERROR] HTTP failed: {exc}")
         return
 
-    # JSON 또는 XML (에러 시 XML 반환되기도 함)
     if raw.lstrip().startswith("<"):
-        print(f"[ERROR] non-JSON response (XML 가능성):")
-        print(raw[:500])
+        print(f"[ERROR] non-JSON response (XML):\n{raw[:500]}")
         return
 
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        print(f"[ERROR] JSON parse failed: {exc}")
-        print(raw[:500])
+        print(f"[ERROR] JSON parse failed: {exc}\n{raw[:500]}")
         return
 
     header = data.get("response", {}).get("header", {})
-    code = header.get("resultCode", "?")
-    msg = header.get("resultMsg", "")
-    print(f"resultCode={code} resultMsg={msg}")
+    print(f"resultCode={header.get('resultCode')} msg={header.get('resultMsg')}")
 
-    items = (
-        data.get("response", {})
-            .get("body", {})
-            .get("items", {})
-            .get("item", [])
-    )
+    items = data.get("response", {}).get("body", {}).get("items", {}).get("item", [])
+    print(f"total items: {len(items)}")
     if not items:
-        print("[WARN] items 비어 있음")
         return
 
-    values = {item["category"]: item["obsrValue"] for item in items}
-    print(f"raw values: {values}")
+    # 현재시각 이상 가장 가까운 fcstDate+fcstTime
+    now = time.localtime()
+    today_str = f"{now.tm_year}{now.tm_mon:02d}{now.tm_mday:02d}"
+    target_hour = now.tm_hour
+    slot_candidates = sorted({
+        (it["fcstDate"], it["fcstTime"])
+        for it in items if it.get("fcstDate") and it.get("fcstTime")
+    })
+    target_slot = None
+    for d, t in slot_candidates:
+        if d > today_str or (d == today_str and int(t[:2]) >= target_hour):
+            target_slot = (d, t)
+            break
+    if target_slot is None:
+        target_slot = slot_candidates[-1]
 
-    temp = values.get("T1H")
-    humidity = values.get("REH")
-    pty = values.get("PTY", "0")
-    wind = values.get("WSD")
-    rain = values.get("RN1")
+    fdate, ftime = target_slot
+    slot_values = {
+        it["category"]: it["fcstValue"]
+        for it in items if it.get("fcstDate") == fdate and it.get("fcstTime") == ftime
+    }
+    print(f"target slot: {fdate} {ftime} → {slot_values}")
+
+    temp = slot_values.get("TMP")
+    sky = slot_values.get("SKY")
+    pty = slot_values.get("PTY", "0")
+    humidity = slot_values.get("REH")
+    wind = slot_values.get("WSD")
+    pop = slot_values.get("POP")
+
+    sky_label = SKY_LABELS.get(str(sky), "")
     pty_label = PTY_LABELS.get(str(pty), "")
 
-    parts = [f"지금 {city} 날씨는"]
+    hour_label = f"{int(ftime[:2])}시"
+    date_label = "오늘" if fdate == today_str else fdate
+    parts = [f"{date_label} {hour_label} 기준 {city} 날씨는"]
     if pty_label and pty_label != "강수 없음":
         parts.append(f"{pty_label},")
+    elif sky_label:
+        parts.append(f"{sky_label},")
     if temp is not None:
         parts.append(f"기온 {temp}도")
     if humidity is not None:
         parts.append(f", 습도 {humidity}퍼센트")
+    if pop is not None and int(float(pop)) > 0:
+        parts.append(f", 강수확률 {pop}퍼센트")
     if wind is not None and float(wind) >= 3.0:
         parts.append(f", 풍속 {wind}m/s")
-    if rain is not None and float(rain) > 0:
-        parts.append(f", 1시간 강수량 {rain}mm")
-    if pty_label == "강수 없음":
-        parts.append(", 강수 없음")
     msg = " ".join(parts).replace(" ,", ",") + "입니다."
     print(f"\n→ TTS output: {msg}")
 
 
 def main(argv):
     if not KMA_API_KEY:
-        print("[ERROR] KMA_API_KEY 환경변수 없음. .env에 등록했는지 확인.", file=sys.stderr)
+        print("[ERROR] KMA_API_KEY 환경변수 없음", file=sys.stderr)
         return 1
-
-    key_preview = KMA_API_KEY[:8] + "..." + KMA_API_KEY[-4:]
-    print(f"[env] KMA_API_KEY={key_preview} (len={len(KMA_API_KEY)})")
-
-    cities = argv if argv else ["서울"]
-    for city in cities:
+    print(f"[env] KMA_API_KEY={KMA_API_KEY[:8]}...{KMA_API_KEY[-4:]} (len={len(KMA_API_KEY)})")
+    for city in (argv if argv else ["서울"]):
         fetch_weather(city)
     return 0
 
