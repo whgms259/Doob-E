@@ -137,7 +137,7 @@ env로 prefix해서 launch 시 동적 조정 가능. 적정값 발견 시 [`robo
 ### Pick descend 깊이 (selector 기반 매칭 — 더 구체적인 selector 우선)
 하드코딩 default ([robot_motion_node.py](robot_motion_node/robot_motion_node/robot_motion_node.py)의 `DEFAULT_DESCEND_OVERRIDES`):
 ```
-red_bolt:     -20 mm    # 빨간 볼트만 (헤드 두께 차이로 얕게)
+red_bolt:     -15 mm    # 빨간 볼트만 (헤드 두께 차이로 얕게)
 bolt:         -30 mm    # 빨강 외 모든 볼트
 nut:          -17 mm    # 모든 너트
 tool_box_end: -15 mm    # 박스엔드만 더 얕게 (그립 깊이 깊음)
