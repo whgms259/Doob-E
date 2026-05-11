@@ -1553,6 +1553,16 @@ def write_wav_temp(audio):
     return tmp_path
 
 
+STT_DOMAIN_PROMPT = (
+    "두비야, 정리해줘, 잡아줘, 들어줘, 정지, 멈춰, 스톱. "
+    "색상: 빨간색, 파란색, 초록색. "
+    "물건: 너트, 볼트, 공구. "
+    "모양: 정사각형, 육각형, 십자. "
+    "공구: 망치, 드라이버, 펜치, 박스렌치, 몽키스패너. "
+    "수량: 1개, 2개, 3개 남기고. 빼고 정리해줘."
+)
+
+
 def transcribe_audio(OpenAI, audio):
     client = OpenAI()
     tmp_path = write_wav_temp(audio)
@@ -1562,6 +1572,7 @@ def transcribe_audio(OpenAI, audio):
                 model="gpt-4o-transcribe",
                 file=audio_file,
                 language="ko",
+                prompt=STT_DOMAIN_PROMPT,
             )
         return response.text
     finally:

@@ -135,13 +135,27 @@ class STTNode(DoobENode):
 
     # ---- transcription ---------------------------------------------------
 
+    STT_DOMAIN_PROMPT = (
+        "두비야, 정리해줘, 잡아줘, 들어줘, 정지, 멈춰, 스톱. "
+        "색상: 빨간색, 파란색, 초록색. "
+        "물건: 너트, 볼트, 공구. "
+        "모양: 정사각형, 육각형, 십자. "
+        "공구: 망치, 드라이버, 펜치, 박스렌치, 몽키스패너. "
+        "수량: 1개, 2개, 3개 남기고. 빼고 정리해줘."
+    )
+
     def _transcribe(self, wav_path: str) -> str:
-        """Upload wav to OpenAI for STT and return the transcript."""
+        """Upload wav to OpenAI for STT and return the transcript.
+
+        prompt 파라미터로 도메인 어휘 bias — STT가 너트/볼트/공구/색상 등을
+        오인식하는 회귀 방어 (예: '너트' → '노트', '볼트' → '보트').
+        """
         with open(wav_path, "rb") as f:
             response = self.openai_client.audio.transcriptions.create(
                 model=self.stt_model,
                 file=f,
                 language=self.stt_language,
+                prompt=self.STT_DOMAIN_PROMPT,
             )
         return response.text
 
