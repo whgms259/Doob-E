@@ -102,7 +102,7 @@ PICK_DESCEND_MM = float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM", "-20.0"))
 # ---------------------------------------------------------------------------
 DEFAULT_DESCEND_OVERRIDES: List[Tuple[str, float]] = [
     # 2026-05-08 시연 검증값
-    ("red_bolt",     -20.0),  # 빨간 볼트 (다른 볼트보다 얕게 — 헤드 두께 차이)
+    ("red_bolt",     -18.0),  # 빨간 볼트 — depth camera 빨간색 인식 편차 실측 캘리브
     ("bolt",         -30.0),  # 빨강 외 모든 볼트
     ("nut",          -17.0),  # 모든 너트
     ("tool_box_end", -15.0),  # 박스엔드만 더 얕게 (다른 도구보다 그립 깊이 깊음, 2026-05-08)
@@ -200,6 +200,27 @@ GRIPPER_ENABLED = os.environ.get("ROBOT_GRIPPER_ENABLED", "1").lower() not in {"
 GRIPPER_NAME = os.environ.get("ROBOT_GRIPPER_NAME", "rg2")
 TOOLCHARGER_IP = os.environ.get("ROBOT_TOOLCHARGER_IP", "192.168.1.1")
 TOOLCHARGER_PORT = os.environ.get("ROBOT_TOOLCHARGER_PORT", "502")
+
+# 그리퍼 파지 검증 (예외처리 #B): close 후 get_width 측정 → 임계 미만이면 미파지로 판정.
+# 미파지 시 vision 새 frame 받아 같은 selector + 위치 근사 객체 매칭 → 새 좌표로 재시도.
+# 한도 초과 또는 매칭 객체 없으면 sort skip / pick error.
+GRIP_VERIFY_ENABLED = os.environ.get("ROBOT_GRIP_VERIFY_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
+GRIP_MIN_WIDTH_MM = float(os.environ.get("ROBOT_GRIP_MIN_WIDTH_MM", "10.0"))
+# 2회 재시도 — 1회는 일시 occlusion·timing에 약함. 2회로 안정성 ↑.
+GRIP_RETRY_MAX = int(os.environ.get("ROBOT_GRIP_RETRY_MAX", "2"))
+# 100mm 반경 — 떨어진 객체가 굴러간 거리 커버 (이전 60mm는 대부분 케이스 부족).
+GRIP_RETRY_MATCH_RADIUS_MM = float(os.environ.get("ROBOT_GRIP_RETRY_MATCH_RADIUS_MM", "100.0"))
+# vision fps=5 → 200ms 간격. 0.8s = 4프레임 보장 (이전 0.4s는 1프레임 불확실).
+GRIP_RETRY_VISION_WAIT_SEC = float(os.environ.get("ROBOT_GRIP_RETRY_VISION_WAIT_SEC", "0.8"))
+# retry recovery 자세 — True면 home_posx로 복귀 (그리퍼·팔이 객체 시야 가리지 않음 → vision 확보 ↑).
+# False면 이전 동작 (현재 xy에서 transit_z만 lift). 1회 retry당 motion 시간 ↑하지만 매칭 성공률 ↑.
+GRIP_RETRY_HOME_RECOVERY = os.environ.get("ROBOT_GRIP_RETRY_HOME_RECOVERY", "1").lower() not in {"0", "false", "no", "off"}
+# close_gripper 비동기 — busy(bit 0)=0까지 polling. RG2 110mm/s ≈ full close ~1초.
+GRIP_CLOSE_TIMEOUT_SEC = float(os.environ.get("ROBOT_GRIP_CLOSE_TIMEOUT_SEC", "2.0"))
+GRIP_CLOSE_POLL_SEC = float(os.environ.get("ROBOT_GRIP_CLOSE_POLL_SEC", "0.05"))
+# get_status() bit 1 = "internal- or external grip detected" (하드웨어 판정).
+# True면 width 검증과 결합 — flag·width 모두 일관되어야 verified.
+GRIP_USE_STATUS_FLAG = os.environ.get("ROBOT_GRIP_USE_STATUS_FLAG", "1").lower() not in {"0", "false", "no", "off"}
 
 # Sort label mapping (verbatim from former sort_node)
 COLOR_CODE = {"red": "R", "blue": "B", "green": "G"}
@@ -586,6 +607,15 @@ class RobotMotionNode(DoobENode):
         self.status_pub = self.create_publisher(String, "/robot/status", 10)
         self.create_subscription(String, "/robot/target_candidate", self.on_target_candidate, 10)
         self.create_subscription(String, "/robot/sort_task", self.on_sort_task, 10)
+        # vision 캐시 — grip retry 시점에 새 frame 받아 같은 객체 재선택 위함.
+        self.last_vision: Optional[Dict[str, Any]] = None
+        self.create_json_subscription("/vision/detected_objects", self._on_vision)
+        # 안전 일시정지 (예외처리 #A): /robot/safety hand_detected=True 받으면 다음 motion
+        # step 직전 wait. /system/safety_resume 받으면 해제. 동기 blocking이라 step 사이에
+        # 만 effect — 진정한 mid-flight cancel은 P3 (#9 가제보 검증 후).
+        self.safety_paused: bool = False
+        self.create_json_subscription("/robot/safety", self._on_safety)
+        self.create_json_subscription("/system/safety_resume", self._on_safety_resume)
 
         # Queues + busy guard. Pick has lower priority than sort but FIFO between same kind.
         self.pending_candidates: List[Dict[str, Any]] = []
@@ -724,6 +754,8 @@ class RobotMotionNode(DoobENode):
     def _move_linear(self, pose, vel=None, acc=None, relative=False):
         if not self.dsr_api:
             raise RuntimeError(self.dsr_error or "DSR API unavailable")
+        # 안전 정지 polling — 매 movel 직전 (예외처리 #A).
+        self._wait_if_paused()
         posx = self.dsr_api["posx"]
         v = SORT_VELOCITY if vel is None else vel
         a = SORT_ACCEL if acc is None else acc
@@ -737,13 +769,207 @@ class RobotMotionNode(DoobENode):
         if not self.gripper:
             raise RuntimeError(self.gripper_error or "gripper unavailable")
         self.gripper.close_gripper()
-        time.sleep(0.8)
+        self._wait_gripper_idle(GRIP_CLOSE_TIMEOUT_SEC, "close")
 
     def _open_gripper(self):
         if not self.gripper:
             raise RuntimeError(self.gripper_error or "gripper unavailable")
         self.gripper.open_gripper()
-        time.sleep(0.8)
+        self._wait_gripper_idle(GRIP_CLOSE_TIMEOUT_SEC, "open")
+
+    def _wait_gripper_idle(self, timeout_sec: float, action: str) -> None:
+        """그리퍼 motion 완료 polling — get_status() bit 0(busy)=0까지 대기.
+
+        모션 명령(close/open/move)이 비동기 — 명령 즉시 return하므로 jaw 이동 중에
+        width 측정하면 잘못된 값. busy=0될 때까지 polling 후 추가 settle 짧게.
+        timeout 초과 시 안전상 그냥 진행 (이전 sleep-only 동작과 동일).
+        """
+        deadline = time.monotonic() + timeout_sec
+        last_busy = None
+        try:
+            while time.monotonic() < deadline:
+                status = self.gripper.get_status()
+                busy = bool(status[0]) if status else False
+                last_busy = busy
+                if not busy:
+                    time.sleep(0.05)                  # settle (modbus 읽기 직후 안정화)
+                    return
+                time.sleep(GRIP_CLOSE_POLL_SEC)
+            self.get_logger().warn(
+                f"gripper {action}: busy polling timeout ({timeout_sec:.1f}s, last_busy={last_busy})"
+            )
+        except Exception as exc:                       # noqa: BLE001
+            # status 읽기 실패 시 fallback — 이전 동작(고정 sleep) 유지.
+            self.get_logger().warn(f"gripper {action}: status polling 실패 ({exc}) — 0.8s sleep fallback")
+            time.sleep(0.8)
+
+    def _on_vision(self, payload: Dict[str, Any]) -> None:
+        """vision frame 캐시. grip retry 시점에 새 frame 사용 위함."""
+        self.last_vision = payload
+
+    def _on_safety(self, payload: Dict[str, Any]) -> None:
+        """/robot/safety 구독 — hand_detected=True면 다음 step 직전 wait 활성."""
+        new_paused = bool(payload.get("hand_detected"))
+        if new_paused != self.safety_paused:
+            self.safety_paused = new_paused
+            self.get_logger().warn(
+                f"safety pause {'ENABLED — 다음 motion step 직전 일시정지' if new_paused else 'CLEARED'}"
+            )
+
+    def _on_safety_resume(self, payload: Dict[str, Any]) -> None:
+        """/system/safety_resume 구독 — paused 플래그 즉시 해제. paused 상태 wait loop 탈출."""
+        self.safety_paused = False
+        self.get_logger().info(
+            f"safety resume received (source={payload.get('source', 'unknown')}) — 작업 재개"
+        )
+
+    def _wait_if_paused(self) -> None:
+        """모든 motion step 직전에 호출. paused 플래그 True면 resume까지 spin loop.
+
+        DSR API의 동기 blocking 특성상 step *내부* cancel은 못 함. step 사이에서만 멈춤.
+        """
+        if not self.safety_paused:
+            return
+        self.get_logger().warn("⏸ HAND 감지 — motion paused. resume 신호 대기 중...")
+        while self.safety_paused and rclpy.ok():
+            rclpy.spin_once(self, timeout_sec=0.1)
+        self.get_logger().info("▶ resume — 다음 step 진행")
+
+    def _find_refreshed_object(self, obj: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """vision 갱신본에서 같은 selector + 위치 근사 객체 찾기.
+
+        매칭 기준: category 필수, color/shape/name은 obj에 있을 때만 비교.
+        위치 근사: robot_base_coordinates 우선, 없으면 coordinates. radius 안에서 가장 가까운 것.
+
+        매칭 실패 시 진단 dump — 후보 N개 중 어느 단계에서 탈락했는지 카운트 + selector
+        통과한 후보의 가장 가까운 거리 출력. 다음 fix 방향(radius 늘릴지·매칭 완화할지) 판별용.
+        """
+        target_cat = obj.get("category")
+        target_color = obj.get("color")
+        target_shape = obj.get("shape")
+        target_name = obj.get("name")
+        selector_str = "/".join(str(v) for v in [target_color, target_cat, target_shape, target_name] if v)
+
+        if not self.last_vision:
+            self.get_logger().warn(f"grip retry 매칭: vision frame 없음 (selector={selector_str})")
+            return None
+        candidates = self.last_vision.get("objects") or []
+        if not candidates:
+            self.get_logger().warn(f"grip retry 매칭: vision 후보 0개 (selector={selector_str})")
+            return None
+
+        obj_coords = obj.get("robot_base_coordinates") or obj.get("coordinates") or {}
+        obj_x, obj_y = obj_coords.get("x"), obj_coords.get("y")
+
+        # 탈락 카운트 — 진단용
+        miss = {"cat": 0, "color": 0, "shape": 0, "name": 0, "coord": 0, "out_of_radius": 0}
+        nearest_selector_match_dist = float("inf")  # selector 통과 후보 중 가장 가까운 거리
+        best, best_dist = None, float("inf")
+
+        for cand in candidates:
+            if cand.get("category") != target_cat:
+                miss["cat"] += 1
+                continue
+            if target_color and cand.get("color") != target_color:
+                miss["color"] += 1
+                continue
+            if target_shape and cand.get("shape") != target_shape:
+                miss["shape"] += 1
+                continue
+            if target_name and cand.get("name") != target_name:
+                miss["name"] += 1
+                continue
+            cc = cand.get("robot_base_coordinates") or cand.get("coordinates") or {}
+            cx, cy = cc.get("x"), cc.get("y")
+            if None in (cx, cy, obj_x, obj_y):
+                miss["coord"] += 1
+                continue
+            try:
+                dist = ((float(cx) - float(obj_x)) ** 2 + (float(cy) - float(obj_y)) ** 2) ** 0.5
+            except (TypeError, ValueError):
+                miss["coord"] += 1
+                continue
+            if dist < nearest_selector_match_dist:
+                nearest_selector_match_dist = dist
+            if dist < GRIP_RETRY_MATCH_RADIUS_MM and dist < best_dist:
+                best, best_dist = cand, dist
+
+        if best is not None:
+            self.get_logger().info(
+                f"grip retry 매칭 OK: {selector_str} dist={best_dist:.1f}mm (radius={GRIP_RETRY_MATCH_RADIUS_MM:.0f}mm)"
+            )
+            return best
+
+        # 매칭 실패 dump — radius 초과한 selector 통과 후보가 있다면 거리 표시.
+        radius_note = (
+            f"closest_selector_match={nearest_selector_match_dist:.1f}mm (radius={GRIP_RETRY_MATCH_RADIUS_MM:.0f}mm 초과)"
+            if nearest_selector_match_dist != float("inf")
+            else "selector 통과 후보 0개 (모두 cat/color/shape/name 미일치)"
+        )
+        self.get_logger().warn(
+            f"grip retry 매칭 실패: selector={selector_str} 후보={len(candidates)}개 "
+            f"탈락[cat={miss['cat']} color={miss['color']} shape={miss['shape']} name={miss['name']} coord={miss['coord']}] "
+            f"{radius_note}"
+        )
+        return None
+
+    def _verify_grip(self, object_id: str = "") -> Tuple[bool, float]:
+        """close 후 그리퍼 폭 측정해 객체가 잡혔는지 검증. (verified, width_mm).
+
+        gripper 비활성·검증 비활성·측정 실패 시 안전상 True 반환 (파지 검증 통과 간주 →
+        기존 흐름 그대로). 명시적 임계 미만일 때만 False 반환.
+        """
+        if not GRIP_VERIFY_ENABLED:
+            return True, -1.0
+        if not self.gripper:
+            return True, -1.0
+        try:
+            width = float(self.gripper.get_width())
+        except Exception as exc:                     # noqa: BLE001
+            self.get_logger().warn(f"grip 측정 실패 (안전상 통과 간주): {exc}")
+            return True, -1.0
+        # width 검증 + RG 하드웨어 grip detected flag (bit 1) 결합.
+        # 두 신호 모두 OK여야 verified — 한쪽만 OK인 경우 빈 그리퍼·물체 미파지 가능.
+        width_ok = width > GRIP_MIN_WIDTH_MM
+        flag_ok = True
+        flag_str = "n/a"
+        if GRIP_USE_STATUS_FLAG:
+            try:
+                status = self.gripper.get_status()
+                flag_ok = bool(status[1]) if status and len(status) > 1 else False
+                flag_str = "True" if flag_ok else "False"
+            except Exception as exc:                  # noqa: BLE001
+                # status 읽기 실패 시 width 단독으로 결정 (안전상 검증 진행).
+                self.get_logger().warn(f"grip status 측정 실패 — width 단독 판정: {exc}")
+                flag_ok = True
+                flag_str = "err"
+        verified = width_ok and flag_ok
+        self.get_logger().info(
+            f"grip verify: {object_id} width={width:.1f}mm threshold={GRIP_MIN_WIDTH_MM:.1f}mm "
+            f"grip_flag={flag_str} → {'OK' if verified else 'FAIL (객체 미파지)'}"
+        )
+        return verified, width
+
+    def _recover_for_retry(self, vel: float, acc: float) -> None:
+        """grip retry 시 vision 확보용 회피 자세 이동 (그리퍼 open 포함).
+
+        home_recovery=True (default): 그리퍼·팔이 객체 시야를 가리지 않도록 home_posx로
+          안전 복귀 (transit_z 경유 저공비행 회피). vision 매칭 성공률 ↑.
+        home_recovery=False: 이전 동작 — 현재 xy에서 transit_z만 lift (motion 짧음, 시야 가림 가능).
+        """
+        self._open_gripper()
+        if not GRIP_RETRY_HOME_RECOVERY:
+            current = self._get_current_pose()
+            lift = transit_lift_pose(current, self.transit_z, reset_c=self.home_posx[5])
+            self._move_linear(lift, vel=vel, acc=acc)
+            return
+        # home recovery: transit_z 경유 → home XY → home POSX (return_home과 동일 안전 패턴).
+        current = self._get_current_pose()
+        lift = transit_lift_pose(current, self.transit_z)
+        self._move_linear(lift, vel=vel, acc=acc)
+        home_at_transit = transit_lift_pose(self.home_posx, self.transit_z)
+        self._move_linear(home_at_transit, vel=vel, acc=acc)
+        self._move_linear(self.home_posx, vel=vel, acc=acc)
 
     # ---- Auto-return home (post-task standby) -------------------------
 
@@ -866,6 +1092,48 @@ class RobotMotionNode(DoobENode):
         try:
             self._move_linear(pick_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL)
             self._close_gripper()
+            verified, grip_width = self._verify_grip(object_id)
+            # 파지 실패 시 vision 새 frame으로 재선택 후 재시도.
+            retry_count = 0
+            while not verified and retry_count < GRIP_RETRY_MAX:
+                retry_count += 1
+                # 그리퍼 open + 회피 자세 (default home_posx) — 시야 가림 회피.
+                self._recover_for_retry(vel=PICK_VELOCITY, acc=PICK_ACCEL)
+                time.sleep(GRIP_RETRY_VISION_WAIT_SEC)
+                refreshed = self._find_refreshed_object(candidate)
+                if refreshed is None:
+                    self.get_logger().warn(f"pick retry {retry_count}: vision 매칭 객체 없음")
+                    break
+                try:
+                    new_base, src = self._resolve_base_coords_from_candidate(refreshed)
+                except Exception as exc:                     # noqa: BLE001
+                    self.get_logger().warn(f"pick retry {retry_count}: base 변환 실패 ({exc})")
+                    break
+                pick_pose = make_pick_descent_pose(new_base, robot_pose)
+                self.publish_status(
+                    state="moving", phase="approach_path",
+                    current_target_id=object_id,
+                    message=f"{korean_label} 재접근 중 ({retry_count}/{GRIP_RETRY_MAX})",
+                    raw_text=raw_text, target=refreshed, target_pose_preview=preview,
+                    task_progress={"current": 1, "total": 1},
+                )
+                self._move_linear(pick_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL)
+                self._close_gripper()
+                verified, grip_width = self._verify_grip(object_id)
+            if not verified:
+                self._open_gripper()
+                current = self._get_current_pose()
+                lift_pose = transit_lift_pose(current, self.transit_z)
+                self._move_linear(lift_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL)
+                self.publish_status(
+                    state="error",
+                    error={"type": "grip_failed", "recoverable": True, "retry": retry_count},
+                    current_target_id=object_id,
+                    message=f"{korean_label} 파지 실패 ({retry_count}회 재시도, width={grip_width:.1f}mm). 다시 시도해주세요.",
+                    raw_text=raw_text, target=candidate, target_pose_preview=preview,
+                    task_progress={"current": 1, "total": 1},
+                )
+                return
             # 안전 transit 고도로 lift — 객체 위 100mm가 아니라 절대 transit_z
             current = self._get_current_pose()
             lift_pose = transit_lift_pose(current, self.transit_z)
@@ -1278,6 +1546,54 @@ class RobotMotionNode(DoobENode):
         self._move_linear([0, 0, descend_mm, 0, 0, 0], relative=True,
                           vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
         self._close_gripper()
+        verified, grip_width = self._verify_grip(object_id)
+        # 파지 실패 시 vision 새 frame으로 같은 객체 재선택 후 재시도.
+        retry_count = 0
+        while not verified and retry_count < GRIP_RETRY_MAX:
+            retry_count += 1
+            # 그리퍼 open + 회피 자세 (default home_posx) — 시야 가림 회피.
+            self._recover_for_retry(vel=SORT_VELOCITY, acc=SORT_ACCEL)
+            time.sleep(GRIP_RETRY_VISION_WAIT_SEC)   # 새 vision frame 수신 대기
+            refreshed = self._find_refreshed_object(obj)
+            if refreshed is None:
+                self.get_logger().warn(
+                    f"grip retry {retry_count}: vision에서 매칭 객체 못 찾음 — skip"
+                )
+                break
+            try:
+                new_base, src = self._resolve_base_coords_from_obj(refreshed)
+            except Exception as exc:                     # noqa: BLE001
+                self.get_logger().warn(f"grip retry {retry_count}: base 변환 실패 ({exc}) — skip")
+                break
+            pick_pose = [new_base["x"], new_base["y"], new_base["z"], pick_pose[3], pick_pose[4], pick_pose[5]]
+            self.publish_status(
+                state="moving", phase="approach_path",
+                current_target_id=object_id,
+                message=f"{korean_label} 재접근 중 ({retry_count}/{GRIP_RETRY_MAX})",
+                raw_text=raw_text, target=refreshed, target_pose_preview=preview,
+                task_progress={"current": completed, "total": total},
+            )
+            approach_xy = transit_lift_pose(pick_pose, self.transit_z, reset_c=self.home_posx[5])
+            self._move_linear(approach_xy, vel=SORT_VELOCITY, acc=SORT_ACCEL)
+            self._move_linear(pick_pose, vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
+            self._move_linear([0, 0, descend_mm, 0, 0, 0], relative=True,
+                              vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
+            self._close_gripper()
+            verified, grip_width = self._verify_grip(object_id)
+        if not verified:
+            self._open_gripper()
+            current = self._get_current_pose()
+            lift = transit_lift_pose(current, self.transit_z, reset_c=self.home_posx[5])
+            self._move_linear(lift, vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
+            self.publish_status(
+                state="moving", phase="item_done",
+                current_target_id=object_id,
+                message=f"{korean_label} 파지 실패 ({retry_count}회 재시도) — 건너뜀 (width={grip_width:.1f}mm)",
+                raw_text=raw_text, target=obj, target_pose_preview=preview,
+                task_progress={"current": index, "total": total},
+                error={"type": "grip_failed", "recoverable": True, "retry": retry_count},
+            )
+            return
         # transit 고도로 lift — 절대 Z (저공비행 회피)
         current = self._get_current_pose()
         lift = transit_lift_pose(current, self.transit_z)

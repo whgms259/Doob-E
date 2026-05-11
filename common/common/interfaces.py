@@ -34,6 +34,7 @@ class CommandAction(str, Enum):
     SORT = "sort"
     DELIVER = "deliver"
     STOP = "stop"
+    REJECT = "reject"   # out_of_scope·noise 등 LLM이 처리 거부 — 시스템은 무동작
 
 
 class PrimaryCriteria(str, Enum):
@@ -151,7 +152,7 @@ class KeepRule:
 @dataclass
 class Command:
     raw_text: str
-    action: str                                    # "sort" | "deliver" | "stop"
+    action: str                                    # "sort" | "deliver" | "stop" | "reject"
     command_id: str = ""
     primary_criteria: Optional[str] = None         # "shape" | "color" | None
     targets: List[str] = field(default_factory=list)
@@ -159,6 +160,7 @@ class Command:
     keep: List[KeepRule] = field(default_factory=list)
     destinations: Optional[Dict[str, Any]] = None
     tool_names: List[str] = field(default_factory=list)   # action="deliver"일 때 비치할 도구
+    reason: Optional[str] = None                   # action="reject"일 때 사유 ("out_of_scope" 등)
     topic: str = "/system/command"
 
     def to_dict(self) -> Dict[str, Any]:
@@ -173,6 +175,7 @@ class Command:
             "keep": [k.to_dict() for k in self.keep],
             "destinations": self.destinations,
             "tool_names": list(self.tool_names),
+            "reason": self.reason,
         }
 
     @classmethod
@@ -187,6 +190,7 @@ class Command:
             keep=[KeepRule.from_dict(k) for k in payload.get("keep") or []],
             destinations=payload.get("destinations"),
             tool_names=list(payload.get("tool_names") or []),
+            reason=payload.get("reason"),
         )
 
 
@@ -331,7 +335,8 @@ class AudioFormat:
 @dataclass
 class WakeWordEvent:
     wake_word: str                                  # "두비" | "두비야"
-    audio_path: Optional[str]                       # absolute path; None when recording failed
+    audio_path: Optional[str]                       # absolute path; None when recording failed or stage="listening"
+    stage: str = "recorded"                         # "listening"(감지 직후, audio 없음) | "recorded"(녹음 완료)
     duration_sec: float = 5.0
     audio_format: AudioFormat = field(default_factory=AudioFormat)
     timestamp: str = field(default_factory=now_iso)
@@ -343,6 +348,7 @@ class WakeWordEvent:
             "timestamp": self.timestamp,
             "wake_word": self.wake_word,
             "audio_path": self.audio_path,
+            "stage": self.stage,
             "audio_format": self.audio_format.to_dict(),
             "duration_sec": self.duration_sec,
         }
@@ -353,6 +359,63 @@ class WakeWordEvent:
             timestamp=payload.get("timestamp") or now_iso(),
             wake_word=str(payload["wake_word"]),
             audio_path=payload.get("audio_path"),
+            stage=str(payload.get("stage") or "recorded"),
             audio_format=AudioFormat.from_dict(payload.get("audio_format") or {}),
             duration_sec=float(payload.get("duration_sec", 5.0)),
+        )
+
+
+@dataclass
+class SafetyEvent:
+    """``/robot/safety`` payload — vision_node·safety_monitor가 publish, motion·web_bridge가 구독.
+
+    예외처리 #A (HAND 감지) 시작점. 추후 #C (이동 중 놓침), #E (외력 감지)도 같은 토픽 위에서.
+    """
+    hand_detected: bool = False                          # vision_node가 HAND 클래스 감지 시 True
+    alerts: List[str] = field(default_factory=list)      # 자유 문자열 알림 목록 (UI 표시용)
+    source: str = "vision"                               # "vision" | "safety_monitor" 등 발행 노드 식별
+    timestamp: str = field(default_factory=now_iso)
+    topic: str = "/robot/safety"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "topic": self.topic,
+            "timestamp": self.timestamp,
+            "hand_detected": self.hand_detected,
+            "alerts": list(self.alerts),
+            "source": self.source,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Dict[str, Any]) -> "SafetyEvent":
+        return cls(
+            timestamp=payload.get("timestamp") or now_iso(),
+            hand_detected=bool(payload.get("hand_detected", False)),
+            alerts=list(payload.get("alerts") or []),
+            source=str(payload.get("source") or "vision"),
+        )
+
+
+@dataclass
+class SafetyResume:
+    """``/system/safety_resume`` payload — 사용자가 UI 재개 버튼 누르거나 motion이 자체 판단해
+    paused 상태에서 빠져나올 때. motion이 구독해 paused 플래그 클리어 + 보존된 paused_at 위치에서
+    이어 진행.
+    """
+    timestamp: str = field(default_factory=now_iso)
+    source: str = "user"                                 # "user" | "auto" 등
+    topic: str = "/system/safety_resume"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "topic": self.topic,
+            "timestamp": self.timestamp,
+            "source": self.source,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Dict[str, Any]) -> "SafetyResume":
+        return cls(
+            timestamp=payload.get("timestamp") or now_iso(),
+            source=str(payload.get("source") or "user"),
         )

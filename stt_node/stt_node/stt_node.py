@@ -48,6 +48,13 @@ class STTNode(DoobENode):
         self.stt_model = os.environ.get("OPENAI_MODEL_STT", "gpt-4o-transcribe")
         self.stt_language = os.environ.get("OPENAI_STT_LANGUAGE", "ko")
 
+        # 잡음·짧은 transcript 거부 (예외처리 #H): LLM 호출 전 휴리스틱 검증.
+        # 빈 transcript / 너무 짧음 / 한글 0개는 reject publish (LLM API 호출 0).
+        self.noise_filter_enabled = os.environ.get(
+            "ROBOT_STT_NOISE_FILTER_ENABLED", "1"
+        ).lower() not in {"0", "false", "no", "off"}
+        self.min_transcript_len = int(os.environ.get("ROBOT_STT_MIN_TRANSCRIPT_LEN", "3"))
+
         self.command_pub = self.create_json_publisher("/system/command")
         self.create_json_subscription("/voice/wake_word", self._on_wake_event)
 
@@ -106,8 +113,8 @@ class STTNode(DoobENode):
         delete_audio(audio_path)
 
         text = (transcript or "").strip()
-        if not text:
-            self.get_logger().warning("empty transcript — skipping parse")
+        if not self._is_likely_command(text):
+            self._publish_reject(text, reason="noise")
             return
 
         self.get_logger().info(f"transcript: {text}")
@@ -131,6 +138,46 @@ class STTNode(DoobENode):
             f"published /system/command: action={command.action} "
             f"targets={command.targets} exclude={command.exclude} "
             f"keep_count={len(command.keep)}"
+        )
+
+    # ---- noise filter (예외처리 #H) -------------------------------------
+
+    def _is_likely_command(self, text: str) -> bool:
+        """LLM 호출 가치가 있는 transcript인지 휴리스틱 검증.
+
+        False 케이스: 빈 문자열, 너무 짧음, 한글·영어 문자 0개 (특수문자·숫자만).
+        반환 True면 정상 command_parser 흐름. False면 reject publish + LLM 호출 skip.
+        """
+        if not self.noise_filter_enabled:
+            return bool(text)
+        if not text or len(text) < self.min_transcript_len:
+            return False
+        # 한글 음절 또는 영어 알파벳 1개 이상 — 특수문자·숫자만이면 거부
+        has_meaningful = any(
+            ('가' <= c <= '힣') or c.isalpha()
+            for c in text
+        )
+        return has_meaningful
+
+    def _publish_reject(self, raw_text: str, reason: str) -> None:
+        """잡음·짧은 transcript에 대해 reject command publish — LLM 호출 0."""
+        import uuid
+        payload = {
+            "topic": "/system/command",
+            "command_id": f"cmd_{uuid.uuid4().hex[:4]}",
+            "raw_text": raw_text,
+            "action": "reject",
+            "reason": reason,
+            "primary_criteria": None,
+            "targets": [],
+            "exclude": [],
+            "keep": [],
+            "destinations": None,
+            "tool_names": [],
+        }
+        self.publish_json(self.command_pub, payload)
+        self.get_logger().info(
+            f"reject (noise filter): reason={reason} text='{raw_text}' — LLM 호출 skip"
         )
 
     # ---- transcription ---------------------------------------------------

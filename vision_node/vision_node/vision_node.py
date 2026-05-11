@@ -51,7 +51,7 @@ from .label_parser import (
     parse_detection_label,
 )
 from .obb_utils import normalize_grasp_yaw_deg
-from .yolo_detector import bbox_iou, extract_pose_detections, extract_yolo_detections
+from .yolo_detector import bbox_containment, bbox_iou, extract_pose_detections, extract_yolo_detections
 
 
 # ---------------------------------------------------------------------------
@@ -124,6 +124,18 @@ class VisionNode(DoobENode):
         # OBB·Pose 양쪽 모델에 같은 값 적용.
         self.yolo_conf = float(os.environ.get("ROBOT_YOLO_CONF", "0.25"))
         self.yolo_iou = float(os.environ.get("ROBOT_YOLO_IOU", "0.7"))
+        # Phantom duplicate suppression (예외처리 #D): 학습 데이터에 잘린 도구 모습이
+        # 포함돼 한 객체에 여러 bbox가 나오는 케이스 (예: 멍키 전체 + jaw 헤드만).
+        # 작은 박스가 큰 박스에 X% 이상 포함되면 작은 쪽 drop. tool 카테고리 default —
+        # nut/bolt는 작업대에 같은 종류 여러 개 가능하지만 80%+ 포함은 사실상 phantom.
+        self.dedup_enabled = os.environ.get("ROBOT_VISION_DEDUP_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
+        # default 0.7 — cross-class case에서 0.8보다 약간의 박스 어긋남도 잡음.
+        # 같은 class containment는 보통 1.0에 가까우니 0.7→0.8 차이 영향 0.
+        self.dedup_containment = float(os.environ.get("ROBOT_VISION_DEDUP_CONTAINMENT", "0.7"))
+        self.dedup_tool_only = os.environ.get("ROBOT_VISION_DEDUP_TOOL_ONLY", "1").lower() not in {"0", "false", "no", "off"}
+        # 예외처리 #A — HAND 감지 안전 정지 토글. false positive 다발 시 임시 비활성화 가능.
+        # disabled면 hand_now 항상 False → /robot/safety publish 안 일어남 → motion 평소대로 진행.
+        self.hand_safety_enabled = os.environ.get("ROBOT_HAND_SAFETY_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
         self.yolo_set_classes_env = os.environ.get("ROBOT_YOLO_SET_CLASSES", "auto")
         _model_basename = os.path.basename(self.yolo_model_path)
         self.yolo_label_schema = os.environ.get(
@@ -146,6 +158,10 @@ class VisionNode(DoobENode):
 
         # ---- ROS I/O ----
         self.vision_pub = self.create_json_publisher("/vision/detected_objects")
+        # Safety publisher (예외처리 #A) — HAND 클래스 감지 시 motion에 알림.
+        # state change 시점에만 publish (매 frame 아님) — motion·UI 부담 ↓.
+        self.safety_pub = self.create_json_publisher("/robot/safety")
+        self.last_hand_detected: bool = False
 
         # Heavy imports deferred to instantiation so unit tests of helper
         # modules don't require cv_bridge / ultralytics installed.
@@ -305,6 +321,21 @@ class VisionNode(DoobENode):
         for result in obb_results:
             obb_detections.extend(extract_yolo_detections(result))
 
+        # HAND 감지 (예외처리 #A): label_parser가 is_hand=True로 표시한 detection 검사.
+        # state 전환(나타남↔사라짐) 시점에만 /robot/safety publish — 매 frame X.
+        # hand_safety_enabled=False면 강제 False → publish 0, motion 평소대로 진행.
+        hand_now = self.hand_safety_enabled and any(
+            parse_detection_label(d.get("class_name")).get("is_hand")
+            for d in obb_detections
+        )
+        if hand_now != self.last_hand_detected:
+            self._publish_safety(hand_now)
+            self.last_hand_detected = hand_now
+
+        # Phantom duplicate suppression — 같은 class 안에서 작은 박스가 큰 박스에
+        # 80%+ 포함되면 drop. 학습 데이터의 잘린 도구 모습으로 인한 중복 제거.
+        obb_detections = self._dedup_phantom(obb_detections)
+
         # Pose detections — tools only, with keypoints attached.
         pose_detections: List[Dict[str, Any]] = []
         for result in pose_results:
@@ -347,6 +378,66 @@ class VisionNode(DoobENode):
         """True iff the OBB class label matches one of the 5 pose-model tools."""
         parsed = parse_detection_label(cls_name)
         return parsed.get("category") == "tool"
+
+    def _publish_safety(self, hand_detected: bool) -> None:
+        """HAND 감지 state 변경 시 /robot/safety publish."""
+        from common.interfaces import SafetyEvent
+        alerts = ["사람 손 감지 — 작업 일시정지"] if hand_detected else []
+        event = SafetyEvent(
+            hand_detected=hand_detected,
+            alerts=alerts,
+            source="vision",
+        )
+        self.publish_json(self.safety_pub, event.to_dict())
+        self.get_logger().info(
+            f"safety: hand_detected={'TRUE (정지)' if hand_detected else 'FALSE (해제)'}"
+        )
+
+    def _dedup_phantom(self, detections: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """같은 (또는 호환되는) class끼리 작은 박스가 큰 박스에 X% 이상 포함되면 drop.
+
+        커버 케이스:
+          1) Same class — 멍키 전체 + jaw 헤드만 잡힌 phantom (학습 잘림 데이터)
+          2) Cross-class within tool category — 멍키 0.85 + driver 0.27 같은 false positive
+             (둘 다 tool이라 같은 객체에 두 class 잡힘. confidence 낮은 쪽 drop)
+        nut/bolt는 cross-class 검사 안 함 (다른 색의 nut가 같은 위치에 있을 일 없음).
+
+        정렬 우선순위: confidence 높은 것 먼저 keep — cross-class case에 정확.
+        """
+        if not self.dedup_enabled or len(detections) < 2:
+            return detections
+        # confidence 높은 것 먼저 — cross-class에서 신뢰성 높은 detection을 reference로
+        sorted_d = sorted(detections, key=lambda d: -float(d.get("confidence") or 0))
+
+        kept: List[Dict[str, Any]] = []
+        for det in sorted_d:
+            det_is_tool = self._is_tool_class(det.get("class_name"))
+            if self.dedup_tool_only and not det_is_tool:
+                kept.append(det)
+                continue
+            phantom = False
+            for kept_det in kept:
+                kept_is_tool = self._is_tool_class(kept_det.get("class_name"))
+                same_class = kept_det.get("class_name") == det.get("class_name")
+                # 매칭 대상: same class always / cross-class는 둘 다 tool인 경우만.
+                if not same_class and not (det_is_tool and kept_is_tool):
+                    continue
+                if self.dedup_tool_only and not kept_is_tool:
+                    continue
+                ratio = bbox_containment(det, kept_det)
+                if ratio >= self.dedup_containment:
+                    phantom = True
+                    self.get_logger().info(
+                        f"phantom dedup: drop {det.get('class_name')} "
+                        f"(conf={float(det.get('confidence') or 0):.2f}) vs "
+                        f"{kept_det.get('class_name')} "
+                        f"(conf={float(kept_det.get('confidence') or 0):.2f}) "
+                        f"containment={ratio:.2f}"
+                    )
+                    break
+            if not phantom:
+                kept.append(det)
+        return kept
 
     @staticmethod
     def _normalize_tool_name(cls_name: Optional[str]) -> str:

@@ -109,6 +109,9 @@ class WebBridgeNode(DoobENode):
         # 명령 시점 baseline + recent history union으로 카메라 occlusion 시 모달 재발생 차단.
         self.sort_baseline_snapshots: List[Dict[str, Any]] = []
         self.last_baseline_command_id: Optional[str] = None
+        # 한 번 sort_requested(=충분) 판정된 command_id는 그 이후 sort_pending_items로
+        # 다시 가지 않음 — 진행 중 카메라 occlusion으로 모달이 다시 뜨는 현상 차단.
+        self.cleared_command_id: Optional[str] = None
 
         # ---- ROS topic I/O ----
         # Listen everywhere. Mirror into APP_STATE; refresh dialog state when relevant.
@@ -120,6 +123,14 @@ class WebBridgeNode(DoobENode):
 
         # Manual /api/command injection republishes here for target_selector to consume
         self.command_pub = self.create_json_publisher("/system/command")
+
+        # 마이크 락 — wake_word_node 구독. manual(UI 토글) || auto(robot 동작 중) → locked.
+        self.mic_lock_pub = self.create_json_publisher("/system/mic_locked")
+        self.mic_muted_manual: bool = os.environ.get(
+            "ROBOT_MIC_MUTED_ON_START", "0"
+        ).lower() in {"1", "true", "yes", "on"}
+        self.mic_muted_auto: bool = False
+        self._publish_mic_lock()
 
         # ---- camera frames + MJPEG (RealSense) ----
         self.bridge = None
@@ -165,6 +176,7 @@ class WebBridgeNode(DoobENode):
         if action == "stop":
             self.sort_baseline_snapshots = []
             self.last_baseline_command_id = None
+            self.cleared_command_id = None
             return
 
         if action in ("sort", "deliver") and command_id != self.last_baseline_command_id:
@@ -172,6 +184,7 @@ class WebBridgeNode(DoobENode):
             current = self.app_state.read_section("vision")
             self.sort_baseline_snapshots = recent or ([current] if current else [])
             self.last_baseline_command_id = command_id
+            self.cleared_command_id = None
 
         self._refresh_dialog_state()
 
@@ -187,6 +200,35 @@ class WebBridgeNode(DoobENode):
         # Robot status from action/sort overwrites the dialog-derived state once
         # physical motion begins. This is the desired behaviour from server.py.
         self.app_state.update("robot", payload)
+        # 자동 마이크 락: state ∈ {moving, picking, placing, error}일 때 락. idle / 미응답은 unlock.
+        state = payload.get("state")
+        new_auto = state in {"moving", "picking", "placing", "error"}
+        if new_auto != self.mic_muted_auto:
+            self.mic_muted_auto = new_auto
+            self._publish_mic_lock()
+
+    def _publish_mic_lock(self) -> None:
+        locked = self.mic_muted_manual or self.mic_muted_auto
+        payload = {
+            "topic": "/system/mic_locked",
+            "locked": locked,
+            "manual": self.mic_muted_manual,
+            "auto": self.mic_muted_auto,
+        }
+        self.publish_json(self.mic_lock_pub, payload)
+        self.app_state.update("mic", payload)
+
+    def _set_mic_lock(self, body: Dict[str, Any]) -> bool:
+        """HTTP /api/mic 콜백 — manual 락만 변경. 합산 결과(locked) 반환."""
+        if body.get("toggle"):
+            self.mic_muted_manual = not self.mic_muted_manual
+        elif "muted" in body:
+            self.mic_muted_manual = bool(body.get("muted"))
+        self.get_logger().info(
+            f"mic manual={'MUTED' if self.mic_muted_manual else 'UNMUTED'} (UI 요청)"
+        )
+        self._publish_mic_lock()
+        return self.mic_muted_manual or self.mic_muted_auto
 
     def _on_voice(self, payload: Dict[str, Any]) -> None:
         current = self.app_state.read_section("voice")
@@ -296,10 +338,18 @@ class WebBridgeNode(DoobENode):
         vision = self.app_state.read_section("vision")
         if not command or not command.get("command_id"):
             return
+        cmd_id = command.get("command_id")
+        # 충분 판정된 명령은 이후 dialog evaluation 자체 skip — keep_result 계산 + 모달 연결
+        # 모두 끊김. 이후 robot.state는 motion이 publish하는 값으로만 갱신.
+        if self.cleared_command_id == cmd_id:
+            return
         snapshots = list(self.sort_baseline_snapshots) + self.vision_history.recent()
         update = derive_dialog_state(command, vision, snapshots=snapshots)
-        if update:
-            self.app_state.patch_robot(update)
+        if not update:
+            return
+        if update.get("state") == "sort_requested":
+            self.cleared_command_id = cmd_id
+        self.app_state.patch_robot(update)
 
     # ====================================================================
     # HTTP server lifecycle
@@ -336,6 +386,7 @@ class WebBridgeNode(DoobENode):
             static_dir=share_static,
             inject_command=self._inject_command,
             connection_state=self._connection_state,
+            set_mic_lock=self._set_mic_lock,
         )
         self._http_server = ThreadingHTTPServer((HOST, PORT), handler_cls)
         self._http_thread = threading.Thread(

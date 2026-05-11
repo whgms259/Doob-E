@@ -504,7 +504,37 @@ body.admin-mode.voice-awake canvas {
 }
 
 .voice-pill {
-    transition: border-color 0.2s ease, box-shadow 0.2s ease, color 0.2s ease;
+    /* Voice pill은 <button>으로 마이크 잠금 토글도 겸함 — clickable 인지 강조. */
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 12px;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease, color 0.2s ease, background 0.2s ease;
+}
+
+button.voice-pill:hover:not(:disabled) {
+    background: #2a3540;
+}
+
+button.voice-pill:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+
+/* Status pill / 햄버거 / STOP 버튼 — button 클릭 후 텍스트 selection caret이 보이지 않도록.
+ * 시각상 "Voice: detected|" 처럼 cursor가 떠 있는 현상 차단. */
+button.voice-pill,
+button#btn-hamburger,
+button.btn-stop {
+    user-select: none;
+    -webkit-user-select: none;
+    -moz-user-select: none;
+    -ms-user-select: none;
+    caret-color: transparent;
+}
+button.voice-pill:focus,
+button#btn-hamburger:focus,
+button.btn-stop:focus {
+    outline: none;
 }
 
 body.voice-awake .voice-pill {
@@ -513,16 +543,30 @@ body.voice-awake .voice-pill {
     color: #dce5ff;
 }
 
-body.admin-mode #ui {
-    opacity: 0.16;
-    transform: translateX(-12px);
-    transition: opacity 0.25s ease, transform 0.25s ease;
+/* Mic locked: voice pill 빨간 강조 + 🔇 prefix. updateMicButton이 .mic-locked 클래스 toggle. */
+.voice-pill.mic-locked {
+    color: #ffb733;
+    border-color: rgba(255, 170, 40, 0.65);
+    background: rgba(178, 122, 0, 0.42);
+    box-shadow: 0 0 8px rgba(255, 170, 40, 0.45);
+}
+.voice-pill.mic-locked::before {
+    content: "🔇 ";
 }
 
-body.admin-mode #ui:hover,
-body.admin-mode.hand-ui-hover #ui {
-    opacity: 1;
+/* #ui 패널 — body.ui-open이면 펼침, 아니면 슬라이드 닫힘. admin/시연 무관. */
+body:not(.ui-open) #ui {
+    transform: translateX(-120%);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.22s ease, opacity 0.22s ease;
+}
+
+body.ui-open #ui {
     transform: translateX(0);
+    opacity: 1;
+    pointer-events: auto;
+    transition: transform 0.22s ease, opacity 0.22s ease;
 }
 
 body.admin-mode #status {
@@ -1008,3 +1052,51 @@ body.admin-mode #status {
 
 /* Hidden Camera for processing */
 video { display: none; }
+
+/* Hamburger toggle — admin/시연 무관 항상 visible.
+ * ☰ 클릭으로 #ui 패널 슬라이드 펼침/닫힘 (body.ui-open 클래스 토글). */
+#btn-hamburger {
+    position: fixed;                          /* dashboard 내부 stacking context 영향 회피 */
+    top: 18px; left: 18px;
+    width: 38px; height: 38px;
+    display: flex;
+    align-items: center; justify-content: center;
+    background: rgba(8, 14, 22, 0.92);        /* opacity 더 강하게 — dashboard 위에서 식별성 ↑ */
+    border: 1px solid rgba(93, 220, 255, 0.5);
+    border-radius: 10px;
+    color: white;
+    cursor: pointer;
+    font-size: 18px;
+    z-index: 9001;                            /* 다른 dashboard 요소(z-index ≤ 500)보다 항상 위 */
+    backdrop-filter: blur(18px);
+    transition: left 0.22s ease, background 0.22s ease;
+}
+body.ui-open #btn-hamburger {
+    left: 268px;
+    background: rgba(40, 55, 70, 0.92);
+}
+
+/* 햄버거가 dashboard-header 좌측을 가리는 ui-closed 상태에서만 padding 적용.
+ * ui-open이면 햄버거가 268px로 이동해 padding 불필요. */
+body:not(.ui-open) .dashboard-header {
+    padding-left: 64px;
+}
+
+/* STOP button — sits next to mic toggle. Red gradient for emergency emphasis. */
+button.btn-stop {
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 12px;
+    color: #ffd0d0;
+    border: 1px solid rgba(255, 80, 80, 0.6);
+    background: linear-gradient(180deg, rgba(180, 40, 40, 0.8) 0%, rgba(120, 20, 20, 0.85) 100%);
+    transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+button.btn-stop:hover:not(:disabled) {
+    background: linear-gradient(180deg, rgba(220, 60, 60, 0.85) 0%, rgba(160, 30, 30, 0.9) 100%);
+    box-shadow: 0 0 10px rgba(255, 80, 80, 0.5);
+}
+button.btn-stop:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}

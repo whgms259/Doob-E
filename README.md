@@ -34,9 +34,12 @@ robot_motion_node   /robot/target_candidate + /robot/sort_task → DSR M0609 모
 | # | 파일 | 위치 | 출처 |
 |---|---|---|---|
 | 1 | OpenAI API 키 (`.env`) | `src/stt_node/stt_node/.env` | 팀 슬랙·노션 |
-| 2 | YOLO 가중치 (`best.pt`, ~53MB) | `src/vision_node/vision_node/models/best.pt` | 팀 드라이브 (vision팀) |
-| 3 | wake word 분류기 (`doobE.pkl`) | `src/wake_word_node/wake_word_node/models/doobE.pkl` | 팀 드라이브 |
-| 4 | Firebase 서비스 키 | `src/robot_motion_node/robot_motion_node/serviceAccountKey.json` | 팀 슬랙·노션 (`bingsu-robot-8ee64`) |
+| 2 | YOLO **OBB** 모델 (`obb_best.pt`, ~53MB) | `src/vision_node/vision_node/models/obb_best.pt` | 팀 드라이브 (vision팀, 18-class — HAND 포함) |
+| 3 | YOLO **Pose** 모델 (`pose_best.pt`, ~53MB) | `src/vision_node/vision_node/models/pose_best.pt` | 팀 드라이브 (vision팀, 도구 5종 keypoint) |
+| 4 | wake word 분류기 (`doobE.pkl`) | `src/wake_word_node/wake_word_node/models/doobE.pkl` | 팀 드라이브 |
+| 5 | Firebase 서비스 키 | `src/robot_motion_node/robot_motion_node/serviceAccountKey.json` | 팀 슬랙·노션 (`bingsu-robot-8ee64`) |
+
+> vision_node는 **두 모델을 동시에 로드**합니다 — OBB는 객체 분류·bbox·orientation, Pose는 도구 keypoint(머리·꼬리). 자세한 절차는 [클론_후_배치파일.md](../클론_후_배치파일.md).
 
 ---
 
@@ -97,12 +100,25 @@ export ROBOT_WAKE_WORD_DEVICE=10   # python3 -m sounddevice로 인덱스 확인 
 ```text
 두비야
 작업대 정리해줘                    → 모든 객체를 카테고리별 정리통으로
-빨간 너트 정리해줘                 → 빨간 너트만 (다른 색 너트는 제외)
-초록 볼트 2개 남기고 정리해줘      → 초록 볼트 2개 보존, 나머지 정리
-망치만 정리해줘                    → 망치만 (다른 도구는 제외)
-빨간 볼트 잡아줘                   → 단발 pick: 빨간 볼트 1개 들고 home 복귀
-정지                              → 즉시 중단
+빨간 볼트 정리해줘                 → targets=["red_bolt"] (selector-based)
+초록 너트 정리해줘                 → targets=["green_nut"]
+빨간 볼트 빼고 정리해줘            → exclude=["red_bolt"]
+초록 볼트 2개 남기고 정리해줘      → keep=[{selector:"green_bolt",count:2}]
+망치만 정리해줘                    → targets=["tool_hammer"]
+빨간 볼트 잡아줘                   → 단발 pick: 1개 들고 home 복귀
+
+# deliver (공구 비치) — 작업 의도에서 도구 추론
+내일 못질해야해                    → action=deliver, tool_names=["hammer"]
+나사 풀어야 해서 드라이버 비치해줘  → action=deliver, tool_names=["driver"]
+작업할 거 준비해줘                 → action=deliver, tool_names=[5종 모두]
+
+정지 / 스톱                        → 즉시 중단 (idle/pending 상태에서 home 복귀)
 ```
+
+UI 컨트롤:
+- 헤더 ⏹ STOP 버튼: 음성 "두비야 멈춰"와 동등
+- 헤더 Voice pill 클릭: 마이크 락 수동 토글 (로봇 동작 중에는 자동 락)
+- 좌상단 ☰ 햄버거: 컨트롤 패널 펼침/닫음
 
 ---
 
@@ -121,10 +137,11 @@ env로 prefix해서 launch 시 동적 조정 가능. 적정값 발견 시 [`robo
 ### Pick descend 깊이 (selector 기반 매칭 — 더 구체적인 selector 우선)
 하드코딩 default ([robot_motion_node.py](robot_motion_node/robot_motion_node/robot_motion_node.py)의 `DEFAULT_DESCEND_OVERRIDES`):
 ```
-red_bolt: -20 mm    # 빨간 볼트만
-bolt:     -30 mm    # 빨강 외 모든 볼트
-nut:      -17 mm    # 모든 너트
-tool:     -15 mm    # 모든 도구
+red_bolt:     -18 mm    # 빨간 볼트만 (depth camera 빨간색 인식 편차 실측 캘리브)
+bolt:         -30 mm    # 빨강 외 모든 볼트
+nut:          -17 mm    # 모든 너트
+tool_box_end: -15 mm    # 박스엔드만 더 얕게 (그립 깊이 깊음)
+tool:         -30 mm    # 박스엔드 외 모든 도구
 ```
 env 패턴: `ROBOT_SORT_PICK_DESCEND_MM_<selector>` 형식 (selector는 `parse_selector` 문법 — `red_bolt`, `yellow_square_nut`, `tool_hammer` 등):
 ```bash
@@ -139,12 +156,50 @@ ros2 launch doobe_bringup all.launch.py dry_run:=false execute_pick:=true execut
 | `ROBOT_YOLO_CONF` | 0.25 | 인식률 낮을 때 0.20 또는 0.15 시도 |
 | `ROBOT_YOLO_IOU` | 0.7 | NMS IoU. 인접 객체 흡수 줄이려면 0.5 |
 
+### 그리퍼 파지 검증 + 재시도 (예외처리 #B)
+| 변수 | default | 의미 |
+|---|---|---|
+| `ROBOT_GRIP_VERIFY_ENABLED` | 1 | close 후 width 측정해 미파지 검증 (0=비활성화) |
+| `ROBOT_GRIP_MIN_WIDTH_MM` | 10.0 | 임계값 미만이면 미파지로 판정 |
+| `ROBOT_GRIP_USE_STATUS_FLAG` | 1 | RG `get_status()` bit 1(grip detected) 하드웨어 신호도 함께 검사. width·flag 모두 OK여야 verified (0=width 단독, 이전 동작) |
+| `ROBOT_GRIP_CLOSE_TIMEOUT_SEC` | 2.0 | close/open 명령 후 busy 플래그(bit 0)=0까지 polling timeout. RG2 110mm 닫는 데 ~1초 |
+| `ROBOT_GRIP_CLOSE_POLL_SEC` | 0.05 | busy polling 간격 |
+| `ROBOT_GRIP_RETRY_MAX` | 2 | 미파지 시 vision 재선택 후 재시도 횟수 (0=즉시 skip) |
+| `ROBOT_GRIP_RETRY_MATCH_RADIUS_MM` | 100 | 같은 객체 재선택 위한 위치 매칭 반경 (mm) |
+| `ROBOT_GRIP_RETRY_VISION_WAIT_SEC` | 0.8 | retry 진입 시 새 vision frame 수신 대기 (vision fps=5 → ~4프레임) |
+| `ROBOT_GRIP_RETRY_HOME_RECOVERY` | 1 | retry 시 home_posx로 복귀 후 vision 재확보 (그리퍼·팔이 객체 시야 가림 회피). 0=이전 동작(현재 xy에서 transit_z만 lift, motion 짧지만 시야 가림 가능) |
+
+### HAND 감지 안전 정지 (예외처리 #A)
+| 변수 | default | 의미 |
+|---|---|---|
+| `ROBOT_HAND_SAFETY_ENABLED` | 1 | vision_node가 HAND 감지 시 `/robot/safety` publish (0=비활성, motion 평소대로 진행) |
+
+launch arg로도 동일 토글 가능 — false positive 다발 시 임시 회피용:
+```bash
+ros2 launch doobe_bringup all.launch.py hand_safety:=false   # HAND 감지 끔
+ros2 launch doobe_bringup all.launch.py hand_safety:=true    # 기본 (감지 켬)
+```
+
+bashrc alias:
+- `letsgo` — 실전 (hand_safety:=false 기본)
+- `letsgowithhand` — HAND 감지 포함
+
+### 마이크 락 (예외처리 #10)
+| 변수 | default | 의미 |
+|---|---|---|
+| `ROBOT_MIC_MUTED_ON_START` | 0 | startup 시 마이크 잠긴 상태로 시작 |
+
+자동 락: `/robot/status.state ∈ {moving, picking, placing, error}` 진입 시 자동 잠금. UI Voice pill 클릭으로 수동 토글 가능 (`/api/mic` POST).
+
 ### 기타
 | 변수 | default | 의미 |
 |---|---|---|
 | `ROBOT_MOTION_RETURN_HOME` | 1 | 작업 종료 후 기준좌표 자동 복귀 (0=비활성화) |
 | `ROBOT_MOTION_TRANSIT_Z_MM` | 425.07 | pick 후 lift 절대 Z (Firebase 복귀좌표 fallback) |
 | `ROBOT_BIN_POSITIONS_JSON` | (없음) | Firebase 대신 로컬 JSON에서 정리통 좌표 사용 |
+| `ROBOT_DELIVER_X_START_OFFSET_MM` | 100 | deliver(도구 비치) 첫 도구 X 오프셋 (home.x 기준) |
+| `ROBOT_DELIVER_X_SPACING_MM` | 100 | deliver 도구 간격 |
+| `ROBOT_DELIVER_Z_MM` | 0 | deliver 드롭 Z (책상 위) |
 
 ---
 
@@ -168,12 +223,12 @@ bashrc alias 권장: `alias dhome='ros2 run doobe_bringup robot_home'`
 
 | 노드 | 발행 | 구독 |
 |---|---|---|
-| `wake_word_node` | `/voice/wake_word` | — |
+| `wake_word_node` | `/voice/wake_word` | `/system/mic_locked` |
 | `stt_node` | `/system/command` | `/voice/wake_word` |
 | `vision_node` | `/vision/detected_objects` | `/camera/*` |
 | `target_selector_node` | `/robot/target_candidate`, `/robot/sort_task` | `/system/command`, `/vision/detected_objects`, `/robot/status` |
-| `robot_motion_node` | `/robot/status` | `/robot/target_candidate`, `/robot/sort_task` |
-| `web_bridge_node` | `/system/command` (manual injection) | 위 모든 토픽 + `/camera/*` + HTTP `:8000` |
+| `robot_motion_node` | `/robot/status` | `/robot/target_candidate`, `/robot/sort_task`, `/vision/detected_objects` (grip retry용) |
+| `web_bridge_node` | `/system/command` (manual injection), `/system/mic_locked` | 위 모든 토픽 + `/camera/*` + HTTP `:8000` |
 
 JSON 페이로드 스키마는 [INTERFACES.md](INTERFACES.md) 참고.
 

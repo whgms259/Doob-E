@@ -269,14 +269,99 @@ LLM(gpt-4o)이 사용자 발화에서 작업 내용을 파악, 필요한 공구�
 
 **필드:**
 - `wake_word`: 매칭된 wake word (`"두비"` | `"두비야"`)
-- `audio_path`: 5초 녹음 wav 파일 절대 경로. **파일 소유권은 stt_node로 이양** — stt_node가 처리 후 삭제
+- `stage`: 처리 단계 — `"listening"`(감지 직후, 녹음 시작) | `"recorded"`(녹음 완료, audio_path 포함). UI 즉시 갱신용
+- `audio_path`: 5초 녹음 wav 파일 절대 경로. `stage="listening"`이면 null. **파일 소유권은 stt_node로 이양** — stt_node가 처리 후 삭제
 - `audio_format`: 녹음 포맷 (현재 16kHz mono PCM 16-bit LE 고정)
 - `duration_sec`: 녹음 길이 (현재 5초 고정, 추후 VAD 도입 시 가변)
 
+**Two-stage publish (UI 직관성):**
+- 감지 직후 → `stage="listening", audio_path=null` publish → web_bridge가 즉시 받아 voice pill 갱신
+- 5초 녹음 후 → `stage="recorded", audio_path=...` publish → stt_node가 STT 처리
+
 **규칙:**
 - `wake_word_node`는 마이크를 **단독 점유**. 다른 노드는 마이크에 접근하지 않음.
-- 녹음 실패 시 `audio_path: null`, stt_node는 받아도 무시.
+- 녹음 실패 시 `audio_path: null` (stage="recorded"여도), stt_node는 받아도 무시.
+- `stt_node`는 `audio_path is None`이면 자동 skip — listening 메시지 무해.
 - `wake_word_node`는 best-effort로 1시간 이상 된 `/tmp/doobe_wake_*.wav` 파일을 정리 (cleanup hook).
+
+---
+
+## 5-2. 노드 내부 계약 — `/system/mic_locked` (예외처리 #10)
+
+**범위:** wake_word 마이크 잠금 상태 전파 — 로봇 동작 중 모터 소음·외부 발화로 인한 wake word 오감지 차단.
+
+**발신:** `web_bridge_node` → **수신:** `wake_word_node`
+
+```json
+{
+  "topic": "/system/mic_locked",
+  "locked": true,
+  "manual": false,
+  "auto": true
+}
+```
+
+**필드:**
+- `locked`: 합산 잠금 상태 (`manual || auto`). `wake_word_node`는 이 값만 보면 됨
+- `manual`: 사용자가 UI Voice pill 클릭으로 수동 토글한 상태
+- `auto`: `/robot/status.state ∈ {moving, picking, placing, error}` 진입 시 자동 잠금 — `web_bridge_node`가 `_on_robot` 콜백에서 갱신
+
+**규칙:**
+- `wake_word_node`는 wake word 감지돼도 `locked=true`면 publish skip (녹음·STT 호출 0).
+- 사용자 수동 unlock 시도해도 자동 락 활성 중이면 `locked` 유지 (안전 우선).
+- 새 sort/deliver 명령 진입 시 `cleared_command_id` 등 web_bridge dialog state와 별개 — 마이크 락은 robot.state 의존.
+
+**HTTP 인터페이스:**
+- `POST /api/mic` body `{"toggle": true}` 또는 `{"muted": bool}` → `manual` 토글, 응답 `{"ok": true, "mic_muted": <합산>}`.
+
+---
+
+## 5-3. 노드 내부 계약 — `/robot/safety` (예외처리 #A)
+
+**범위:** vision_node가 HAND 클래스 감지 시 motion에 알림. 추후 #C(이동 중 놓침)·#E(외력감지)도 같은 토픽 위에서 확장.
+
+**발신:** `vision_node` (#A) → **수신:** `robot_motion_node`, `web_bridge_node`
+
+```json
+{
+  "topic": "/robot/safety",
+  "timestamp": "2026-05-10T08:00:00Z",
+  "hand_detected": true,
+  "alerts": ["사람 손 감지 — 작업 일시정지"],
+  "source": "vision"
+}
+```
+
+**필드:**
+- `hand_detected`: HAND 클래스 감지 여부. **state 전환 시점에만 publish** (매 frame X) — motion·UI 부담 ↓
+- `alerts`: UI 표시용 자유 문자열 배열
+- `source`: 발행 노드 식별 (`"vision"` / `"safety_monitor"` 등)
+
+**규칙:**
+- vision_node는 매 frame `hand_detected` 결과를 마지막 publish값과 비교, 변경된 경우에만 publish
+- motion은 `hand_detected=true` 받으면 다음 motion step (movel) 직전에 wait flag set. **DSR API 동기 blocking이라 진정한 mid-flight cancel은 P3 (#9 가제보 후)** — 현재는 step 사이에서만 effect
+- web_bridge가 구독해 UI Safety 모달 표시
+
+---
+
+## 5-4. 노드 내부 계약 — `/system/safety_resume`
+
+**범위:** 사용자 UI "재개" 버튼 또는 자동 판단으로 paused 상태에서 빠져나올 때.
+
+**발신:** `web_bridge_node` (UI 버튼) → **수신:** `robot_motion_node`
+
+```json
+{
+  "topic": "/system/safety_resume",
+  "timestamp": "2026-05-10T08:00:30Z",
+  "source": "user"
+}
+```
+
+**규칙:**
+- motion이 `_wait_if_paused()` 폴링 루프에서 이 토픽 수신 시 `safety_paused=False`로 즉시 해제
+- 사용자가 "손을 치웠습니다. 재개" 버튼 누르면 web_bridge가 publish
+- vision의 HAND 사라짐(`hand_detected=false` /robot/safety) 자동으로는 resume **안 함** — 사용자 명시적 확인 후 재개가 안전 (HAND 사라진 게 잠깐 가려진 것일 수 있음)
 
 ---
 
@@ -286,12 +371,12 @@ LLM(gpt-4o)이 사용자 발화에서 작업 내용을 파악, 필요한 공구�
 
 | 노드 | 발행 | 구독 |
 |---|---|---|
-| `wake_word_node` | `/voice/wake_word` | — |
+| `wake_word_node` | `/voice/wake_word` | `/system/mic_locked` |
 | `stt_node` | `/system/command` | `/voice/wake_word` |
-| `vision_node` | `/vision/detected_objects` | `/camera/*` (외부) |
+| `vision_node` | `/vision/detected_objects`, `/robot/safety` (HAND) | `/camera/*` (외부) |
 | `target_selector_node` | `/robot/target_candidate`, `/robot/sort_task` | `/system/command`, `/vision/detected_objects`, `/robot/status` |
-| `robot_motion_node` | `/robot/status` | `/robot/target_candidate`, `/robot/sort_task` |
-| `web_bridge_node` | `/system/command` (manual injection) | 위 모든 토픽 + `/camera/*` + HTTP `:8000` |
+| `robot_motion_node` | `/robot/status` | `/robot/target_candidate`, `/robot/sort_task`, `/vision/detected_objects` (grip retry용), `/robot/safety`, `/system/safety_resume` |
+| `web_bridge_node` | `/system/command` (manual injection), `/system/mic_locked`, `/system/safety_resume` | 위 모든 토픽 + `/camera/*` + HTTP `:8000` |
 
 > `robot_motion_node`는 단일 motion 노드 — pick(들어줘) + sort(정리해줘)를 mutual-exclusion으로 처리. 한 로봇 = 한 motion 노드 원칙. 단발 pick은 `_execute_pick`(approach→close→transit lift)에서 종료, sort는 `_execute_pick`+`_deliver_to`(drop_high→drop→open) 루프로 N개 처리.
 

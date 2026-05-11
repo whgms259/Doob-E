@@ -73,6 +73,19 @@ def derive_dialog_state(
         "raw_text": command.get("raw_text", ""),
     }
 
+    # Reject: 처리 불가 명령. message만 안내 (state는 motion이 publish하는 값 유지).
+    if command.get("action") == "reject":
+        reason_label = {
+            "out_of_scope": "처리할 수 없는 명령입니다",
+            "ambiguous": "명령이 모호합니다",
+            "noise": "잘못 들었습니다",
+        }.get(command.get("reason"), "처리할 수 없는 명령입니다")
+        return {
+            **base,
+            "message": f"{reason_label}. (입력: \"{command.get('raw_text', '')}\")",
+            "current_target_id": None,
+        }
+
     # ---- Sort branch ----------------------------------------------------
     if is_sort_command(command) and not is_pick_command(command):
         stable_vision = make_stable_sort_vision(command, vision, snapshots)
