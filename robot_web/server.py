@@ -1154,6 +1154,24 @@ def refresh_robot_target():
         "raw_text": command.get("raw_text", robot.get("raw_text", "")),
     })
 
+    # Reject: 처리 불가 명령 (out_of_scope / noise / ambiguous).
+    # robot 무동작, UI에 안내 메시지만 표시.
+    if command.get("action") == "reject":
+        reason_label = {
+            "out_of_scope": "처리할 수 없는 명령입니다",
+            "ambiguous": "명령이 모호합니다",
+            "noise": "잘못 들었습니다",
+        }.get(command.get("reason"), "처리할 수 없는 명령입니다")
+        raw = command.get("raw_text", "")
+        robot.update({
+            "message": f"{reason_label}. (입력: \"{raw}\")",
+            "current_target_id": None,
+            "target": None,
+        })
+        ACTIVE_COMMAND_CONSUMED = True
+        update_state("robot", robot)
+        return
+
     if is_sort_command(command) and not is_pick_command(command):
         stable_vision = make_stable_sort_vision(command, vision)
         keep_result = apply_keep_selection(stable_vision, command, locked_kept_ids=None)
