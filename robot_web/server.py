@@ -17,6 +17,9 @@ COLOR_IMAGE_TOPIC = os.environ.get("ROBOT_COLOR_TOPIC", "/camera/camera/color/im
 DEPTH_IMAGE_TOPIC = os.environ.get("ROBOT_DEPTH_TOPIC", "/camera/camera/aligned_depth_to_color/image_raw")
 CAMERA_INFO_TOPIC = os.environ.get("ROBOT_CAMERA_INFO_TOPIC", "/camera/camera/color/camera_info")
 STREAM_FPS = float(os.environ.get("ROBOT_STREAM_FPS", "15"))
+JPEG_QUALITY = int(os.environ.get("ROBOT_JPEG_QUALITY", "70"))
+# 0 = no resize (원본 해상도). 일반적으로 1280×720이라 800으로 줄이면 부하 60%↓
+STREAM_MAX_WIDTH = int(os.environ.get("ROBOT_STREAM_MAX_WIDTH", "800"))
 YOLO_ENABLED = os.environ.get("ROBOT_YOLO_ENABLED", "1").lower() not in {"0", "false", "no", "off"}
 # Yun이 검증한 모델 우선순위 — medium(53MB)이 nano(6MB)보다 정확도 높음.
 # integration_node 베이스에서 best.pt 단독 lookup으로 회귀돼 nano를 우선 잡으며
@@ -2346,17 +2349,29 @@ def start_ros_bridge():
             LAST_SIM_HEARTBEAT = time.time()
 
         def encode_jpeg(self, image):
-            ok, buffer = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+            # 송출 해상도 다운샘플 (큰 이미지 → CPU 부하 ↓)
+            if STREAM_MAX_WIDTH > 0 and image.shape[1] > STREAM_MAX_WIDTH:
+                scale = STREAM_MAX_WIDTH / image.shape[1]
+                new_w = STREAM_MAX_WIDTH
+                new_h = int(image.shape[0] * scale)
+                image = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+            ok, buffer = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY])
             if not ok:
                 return None
             return buffer.tobytes()
 
         def on_color_image(self, msg):
+            # 카메라 메시지는 30Hz로 들어오지만 송출 스트림은 STREAM_FPS (기본 15) 제한.
+            # 매 메시지 인코딩하면 CPU 낭비 — interval 미만이면 raw frame만 갱신하고 인코딩 skip.
             if not self.bridge:
                 return
             try:
                 image = self.bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
                 self.color_frame = image
+                now = time.time()
+                if now - getattr(self, "_color_last_encode", 0.0) < 1.0 / STREAM_FPS:
+                    return
+                self._color_last_encode = now
                 frame = self.encode_jpeg(image)
                 if frame:
                     update_frame("color", frame)
@@ -2371,6 +2386,10 @@ def start_ros_bridge():
             try:
                 depth = self.bridge.imgmsg_to_cv2(msg, desired_encoding="passthrough")
                 self.depth_frame = depth
+                now = time.time()
+                if now - getattr(self, "_depth_last_encode", 0.0) < 1.0 / STREAM_FPS:
+                    return
+                self._depth_last_encode = now
                 colorized = self.colorize_depth(depth)
                 self.draw_detections(colorized)
                 frame = self.encode_jpeg(colorized)
