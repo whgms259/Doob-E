@@ -1048,6 +1048,10 @@ class RobotMotionNode(DoobENode):
             self.get_logger().warn(f"Refresh: home 복귀 실패 — 기존 좌표 유지 ({exc})")
             return
 
+        # movel은 3s timeout으로 settling 미완료 가능. fresh frame 캡처 vs _get_current_pose
+        # 시점 불일치로 transform bias (~15~20mm xy/z) 발생하던 회귀 방어 — 짧은 settle.
+        time.sleep(0.5)
+
         # 2. phase=observing 발행 — UI에 재감지 시점 알림 (server YOLO도 unpause 예외 트리거)
         self.publish_status(
             state="moving", phase="observing",
