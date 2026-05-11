@@ -80,6 +80,17 @@ TTS_INSTRUCTIONS = os.environ.get(
 )
 TTS_MAX_CHARS = int(os.environ.get("ROBOT_TTS_MAX_CHARS", "160"))
 
+# stt_node/.env를 server.py 시작 시점에 미리 로드 — KMA_API_KEY 같이 모듈 로드 타임에
+# 읽는 env vars가 빈 값으로 굳지 않게 함. (이전엔 load_stt_tools() 첫 호출 시점에야
+# .env가 들어와서 그 전에 읽힌 KMA_API_KEY가 ""이었음.)
+try:
+    from dotenv import load_dotenv as _early_load_dotenv
+    if os.path.exists(STT_ENV_FILE):
+        _early_load_dotenv(STT_ENV_FILE)
+        print(f"[robot_web] early .env loaded: {STT_ENV_FILE}")
+except ImportError:
+    pass
+
 # info action — 날씨/시간/인사/자기소개 응답용.
 # 공공데이터포털 (data.go.kr) "단기예보 ((구) 동네예보) 조회서비스" — getVilageFcst endpoint.
 # 발급: https://www.data.go.kr/data/15084084/openapi.do → 활용신청 (즉시 승인)
