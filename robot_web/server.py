@@ -1527,9 +1527,26 @@ def synthesize_speech(text):
         Path(tmp_path).unlink(missing_ok=True)
 
 
+# 녹음 품질 파라미터 — VAD 동적 종료 + RMS amplitude 검증 + 무음 trim.
+# 노이즈 환경(주변 사람 말소리)에선 VAD 단독으론 부족 — VAD가 음성 vs 무음만
+# 구분하고 발화자를 식별 못함. 사용자는 mic 가까이 있어 amplitude(RMS)가 크고,
+# 주변 발화자는 멀어 amplitude 작음 → AND 결합으로 사용자 발화만 추출.
+STT_RECORD_SECONDS_MAX = float(os.environ.get("ROBOT_STT_RECORD_SECONDS_MAX", "8.0"))
+STT_RECORD_SECONDS_MIN = float(os.environ.get("ROBOT_STT_RECORD_SECONDS_MIN", "1.0"))
+STT_VAD_SILENCE_MS = int(os.environ.get("ROBOT_STT_VAD_SILENCE_MS", "1000"))
+STT_VAD_MODE = int(os.environ.get("ROBOT_STT_VAD_MODE", "3"))  # 0~3, 3=most aggressive
+# Frame RMS가 이 값 미만이면 VAD가 speech라 해도 무시 (원거리 발화자 거름)
+# 16-bit int16 PCM: 무음 ~50, 일반 대화 ~500, 가까운 발화 ~2000+. 환경 맞춰 조정.
+STT_VOICE_RMS_THRESHOLD = float(os.environ.get("ROBOT_STT_VOICE_RMS", "800.0"))
+STT_TRIM_RMS_THRESHOLD = float(os.environ.get("ROBOT_STT_TRIM_RMS", "400.0"))
+STT_TRIM_PADDING_MS = int(os.environ.get("ROBOT_STT_TRIM_PADDING_MS", "150"))
+
+
 def record_fixed_seconds(sd, np):
-    sample_count = int(STT_SAMPLE_RATE * STT_RECORD_SECONDS)
-    print(f"[robot_web] Recording command for {STT_RECORD_SECONDS:.1f}s on device={STT_DEVICE}")
+    """webrtcvad 없을 때 fallback — 고정 시간 녹음. STT_RECORD_SECONDS_MAX 사용."""
+    duration = STT_RECORD_SECONDS_MAX
+    sample_count = int(STT_SAMPLE_RATE * duration)
+    print(f"[robot_web] Recording (fixed {duration:.1f}s) on device={STT_DEVICE}")
     audio = sd.rec(
         sample_count,
         samplerate=STT_SAMPLE_RATE,
@@ -1539,6 +1556,125 @@ def record_fixed_seconds(sd, np):
     )
     sd.wait()
     return np.asarray(audio, dtype=np.int16).reshape(-1)
+
+
+def record_with_vad(sd, np):
+    """webrtcvad + RMS amplitude로 동적 녹음 — 노이즈 환경 (주변 발화자) 대응.
+
+    프레임이 'user speech'로 인정되려면 다음 두 조건 모두 통과:
+      - webrtcvad.is_speech == True (음성 활동 감지)
+      - frame RMS > STT_VOICE_RMS_THRESHOLD (mic에 가까운 발화)
+
+    user는 wake word 직후라 mic 가까이 → 큰 amplitude. 주변 발화자는 거리 멀어
+    amplitude 작음 → VAD가 speech라 해도 RMS 컷오프로 제외.
+
+    flow:
+      1. 30ms 프레임 단위로 input stream 읽기
+      2. 매 프레임 (VAD AND RMS) 검사 → user-speech 여부
+      3. 첫 user-speech 프레임 이후 silence_ms 연속 silence → 종료
+      4. MAX 도달 → 종료
+      5. MIN 미만이면 종료 안 함 (시작 무음 동안 조기 종료 방어)
+    """
+    import webrtcvad
+    vad = webrtcvad.Vad(STT_VAD_MODE)
+    frame_ms = 30
+    frame_samples = int(STT_SAMPLE_RATE * frame_ms / 1000)
+    max_frames = int(STT_RECORD_SECONDS_MAX * 1000 / frame_ms)
+    min_frames = int(STT_RECORD_SECONDS_MIN * 1000 / frame_ms)
+    silence_threshold = int(STT_VAD_SILENCE_MS / frame_ms)
+
+    print(
+        f"[robot_web] Recording (VAD mode={STT_VAD_MODE}, "
+        f"rms_threshold={STT_VOICE_RMS_THRESHOLD:.0f}, "
+        f"max={STT_RECORD_SECONDS_MAX:.1f}s, silence_stop={STT_VAD_SILENCE_MS}ms) "
+        f"on device={STT_DEVICE}"
+    )
+
+    chunks = []
+    voiced_seen = False
+    consecutive_silence = 0
+    stop_reason = "max_reached"
+
+    stream = sd.InputStream(
+        samplerate=STT_SAMPLE_RATE, channels=1, dtype="int16",
+        blocksize=frame_samples, device=STT_DEVICE,
+    )
+    stream.start()
+    try:
+        for i in range(max_frames):
+            data, _ = stream.read(frame_samples)
+            frame = np.asarray(data, dtype=np.int16).reshape(-1)
+            chunks.append(frame.copy())
+            vad_speech = vad.is_speech(frame.tobytes(), STT_SAMPLE_RATE)
+            frame_rms = float(np.sqrt(np.mean(frame.astype(np.float64) ** 2)))
+            is_user_speech = vad_speech and frame_rms > STT_VOICE_RMS_THRESHOLD
+            if is_user_speech:
+                voiced_seen = True
+                consecutive_silence = 0
+            else:
+                consecutive_silence += 1
+            if voiced_seen and consecutive_silence >= silence_threshold and (i + 1) >= min_frames:
+                stop_reason = "silence_after_voice"
+                break
+    finally:
+        stream.stop()
+        stream.close()
+
+    audio = np.concatenate(chunks).astype(np.int16) if chunks else np.zeros(0, dtype=np.int16)
+    if not voiced_seen:
+        print(
+            f"[robot_web] Recording done: {len(audio)/STT_SAMPLE_RATE:.2f}s "
+            f"({stop_reason}, no_user_voice — RMS 임계값 미달, "
+            f"환경 조정 시 ROBOT_STT_VOICE_RMS 낮춰)"
+        )
+    else:
+        print(f"[robot_web] Recording done: {len(audio)/STT_SAMPLE_RATE:.2f}s ({stop_reason})")
+    return audio
+
+
+def trim_silence(audio, np):
+    """녹음 audio의 앞/뒤 무음을 RMS energy threshold로 제거.
+
+    short command ('정지')처럼 짧은 발화에서 STT 정확도 향상. trim 후 padding_ms
+    여유 추가해서 첫 음절/마지막 음절 안 짤리도록.
+    """
+    sr = STT_SAMPLE_RATE
+    frame_ms = 20
+    frame_samples = int(sr * frame_ms / 1000)
+    n_frames = len(audio) // frame_samples
+    if n_frames == 0:
+        return audio
+    frames = audio[:n_frames * frame_samples].reshape(n_frames, frame_samples)
+    rms = np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1))
+    voiced = rms > STT_TRIM_RMS_THRESHOLD
+    if not voiced.any():
+        # 전체 무음 — 원본 그대로 (STT가 empty transcript 반환)
+        return audio
+    start_frame = int(np.argmax(voiced))
+    end_frame = n_frames - int(np.argmax(voiced[::-1]))
+    pad = int(sr * STT_TRIM_PADDING_MS / 1000)
+    start_sample = max(0, start_frame * frame_samples - pad)
+    end_sample = min(len(audio), end_frame * frame_samples + pad)
+    trimmed = audio[start_sample:end_sample]
+    original_sec = len(audio) / sr
+    trimmed_sec = len(trimmed) / sr
+    if abs(original_sec - trimmed_sec) > 0.05:
+        print(f"[robot_web] Silence trimmed: {original_sec:.2f}s → {trimmed_sec:.2f}s")
+    return trimmed
+
+
+def record_command_audio(sd, np):
+    """VAD 가용 시 동적 녹음 + 무음 trim. 미가용 시 고정 시간 녹음 + trim fallback."""
+    try:
+        import webrtcvad  # noqa: F401
+        audio = record_with_vad(sd, np)
+    except ImportError:
+        print(
+            "[robot_web] webrtcvad 미설치 — 고정 시간 녹음으로 fallback. "
+            "동적 종료 사용하려면 `pip install webrtcvad` 후 server 재시작."
+        )
+        audio = record_fixed_seconds(sd, np)
+    return trim_silence(audio, np)
 
 
 def write_wav_temp(audio):
@@ -1586,7 +1722,7 @@ def capture_and_parse_command():
     try:
         parse_command, OpenAI, np, sd = load_stt_tools()
         update_voice_state("recording")
-        audio = record_fixed_seconds(sd, np)
+        audio = record_command_audio(sd, np)
         if not len(audio):
             update_voice_state("error", error="empty_audio")
             return
