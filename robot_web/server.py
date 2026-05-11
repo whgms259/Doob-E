@@ -81,11 +81,12 @@ TTS_INSTRUCTIONS = os.environ.get(
 TTS_MAX_CHARS = int(os.environ.get("ROBOT_TTS_MAX_CHARS", "160"))
 
 # info action — 날씨/시간/인사/자기소개 응답용.
-# 한국 기상청 단기예보 실황 API (data.go.kr).
-# 발급: https://www.data.go.kr/data/15084084/openapi.do — "단기예보 ((구) 동네예보)"
+# 기상청 API Hub (apihub.kma.go.kr) 단기예보 실황 API 사용.
+# 발급: https://apihub.kma.go.kr → 회원가입 → 단기예보 서비스 "활용신청"
+# (data.go.kr와 별개 포털. 키 64자 hex 형태가 API Hub 표준)
 KMA_API_KEY = os.environ.get("KMA_API_KEY", "")
 WEATHER_DEFAULT_CITY = os.environ.get("ROBOT_WEATHER_DEFAULT_CITY", "서울")
-KMA_API_URL = "http://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getUltraSrtNcst"
+KMA_API_URL = "https://apihub.kma.go.kr/api/typ02/openApi/VilageFcstInfoService_2.0/getUltraSrtNcst"
 
 # 주요 한국 도시 → 기상청 격자 좌표 (nx, ny).
 # 출처: 기상청 격자좌표 변환표 (서비스 매뉴얼).
@@ -1613,8 +1614,10 @@ def _info_weather(city_query: str) -> str:
     try:
         import urllib.parse
         import urllib.request
+        import urllib.error
+        # API Hub: authKey 파라미터 사용 (data.go.kr의 serviceKey와 다름)
         params = urllib.parse.urlencode({
-            "serviceKey": KMA_API_KEY,
+            "authKey": KMA_API_KEY,
             "numOfRows": 10,
             "pageNo": 1,
             "dataType": "JSON",
@@ -1626,6 +1629,12 @@ def _info_weather(city_query: str) -> str:
         url = f"{KMA_API_URL}?{params}"
         with urllib.request.urlopen(url, timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")[:300]
+        print(f"[robot_web] KMA HTTP {exc.code}: {body}")
+        if exc.code == 401:
+            return "날씨 API 키가 인증 실패. apihub.kma.go.kr에서 단기예보 서비스 활용신청 확인 필요."
+        return "날씨 정보를 가져오지 못했어요."
     except Exception as exc:
         print(f"[robot_web] KMA weather API failed: {exc}")
         return "날씨 정보를 가져오지 못했어요."
