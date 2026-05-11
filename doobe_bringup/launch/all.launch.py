@@ -19,7 +19,7 @@ Phase 2 통합 검증용. server.py와 동등한 동작을 하는지 비교 가�
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.conditions import UnlessCondition
+from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -48,7 +48,7 @@ def generate_launch_description():
     )
     motion_safety = DeclareLaunchArgument(
         "motion_safety", default_value="false",
-        description="true면 robot_motion_node가 /robot/safety를 실제 motion pause로 반영",
+        description="true면 safety_pause_node가 /robot/safety를 Doosan move_pause/resume으로 반영",
     )
 
     # ---- env propagation for action/sort scripts ----
@@ -126,8 +126,21 @@ def generate_launch_description():
             "ROBOT_MOTION_DRY_RUN": dry_run_value,
             "ROBOT_ENABLE_PICK": execute_pick_value,
             "ROBOT_EXECUTE_SORT": execute_sort_value,
-            "ROBOT_MOTION_SAFETY_ENABLED": motion_safety_value,
+            # Immediate HAND pause is owned by safety_pause_node.
+            # Keep robot_motion_node's old step-bound pause disabled to avoid
+            # trapping the synchronous movel/mwait flow in a second pause loop.
+            "ROBOT_MOTION_SAFETY_ENABLED": "false",
         },
+    )
+
+    # 6b. safety_pause_node — HAND 감지 즉시 Doosan move_pause/resume 서비스 호출.
+    #     robot_motion_node가 mwait 중이어도 별도 프로세스라 안전 이벤트를 처리할 수 있음.
+    safety_pause_node = Node(
+        package="robot_motion_node",
+        executable="safety_pause_node",
+        name="safety_pause_node",
+        output="screen",
+        condition=IfCondition(motion_safety_value),
     )
 
     return LaunchDescription([
@@ -139,4 +152,5 @@ def generate_launch_description():
         web_bridge_node,
         telemetry_node,
         robot_motion,
+        safety_pause_node,
     ])

@@ -23,6 +23,7 @@ setup(
     entry_points={
         'console_scripts': [
             'robot_motion_node = robot_motion_node.robot_motion_node:main',
+            'safety_pause_node = robot_motion_node.safety_pause_node:main',
         ],
     },
 )
