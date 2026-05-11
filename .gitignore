@@ -28,3 +28,9 @@ mobileclip2_b.ts
 
 # Sort debug snapshots
 robot_web/snapshots/
+
+# colcon 산출물 — 항상 워크스페이스 루트(doobE/)에서 빌드해야 함.
+# src/에서 실수로 colcon build 실행 시 여기 생기므로 차단.
+build/
+install/
+log/
