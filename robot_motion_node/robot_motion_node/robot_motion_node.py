@@ -102,7 +102,7 @@ PICK_DESCEND_MM = float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM", "-20.0"))
 # ---------------------------------------------------------------------------
 DEFAULT_DESCEND_OVERRIDES: List[Tuple[str, float]] = [
     # 2026-05-08 시연 검증값
-    ("red_bolt",     -15.0),  # 빨간 볼트 — depth camera의 빨간색 인식률 차이로 측정 z가 실제보다 낮게 잡혀 깊게 들어가는 경향, 보정값
+    ("red_bolt",     -22.0),  # 빨간 볼트 — depth camera 빨간색 인식 편차 실측 캘리브 (-15mm 너무 얕아 미파지 잦음, -22mm로 보정)
     ("bolt",         -30.0),  # 빨강 외 모든 볼트
     ("nut",          -17.0),  # 모든 너트
     ("tool_box_end", -15.0),  # 박스엔드만 더 얕게 (다른 도구보다 그립 깊이 깊음, 2026-05-08)
