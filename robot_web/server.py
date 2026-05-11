@@ -79,6 +79,11 @@ TTS_INSTRUCTIONS = os.environ.get(
     "한국어로 짧고 자연스럽게 말하세요. 정비소 도우미 로봇처럼 낮고 차분한 남성 톤을 유지하세요.",
 )
 TTS_MAX_CHARS = int(os.environ.get("ROBOT_TTS_MAX_CHARS", "160"))
+
+# info action — 날씨/시간/인사/자기소개 응답용. OpenWeatherMap API key는 .env 또는 env.
+WEATHER_API_KEY = os.environ.get("OPENWEATHER_API_KEY", "")
+WEATHER_DEFAULT_CITY = os.environ.get("ROBOT_WEATHER_DEFAULT_CITY", "Seoul")
+WEATHER_API_URL = "https://api.openweathermap.org/data/2.5/weather"
 # Default: workspace-internal calibration (src/calibration/T_gripper2camera.npy).
 # Override with ROBOT_GRIPPER_TO_CAMERA env when using a different calibration.
 _DEFAULT_CALIB_PATH = os.path.abspath(
@@ -1154,6 +1159,26 @@ def refresh_robot_target():
         "raw_text": command.get("raw_text", robot.get("raw_text", "")),
     })
 
+    # Info: 정보 질의 (날씨/시간/인사/자기소개). robot 무동작, 응답 텍스트를 robot.message에
+    # 담고 phase="info_response"로 표시 → 브라우저 maybeSpeakState가 TTS 자동 재생.
+    if command.get("action") == "info":
+        try:
+            answer = handle_info_command(command)
+        except Exception as exc:
+            print(f"[robot_web] info handler failed: {exc}")
+            answer = "정보를 가져오는 중 문제가 발생했어요."
+        print(f"[robot_web] info reply: type={command.get('info_type')} answer={answer!r}")
+        robot.update({
+            "state": "idle",
+            "phase": "info_response",
+            "message": answer,
+            "current_target_id": None,
+            "target": None,
+        })
+        ACTIVE_COMMAND_CONSUMED = True
+        update_state("robot", robot)
+        return
+
     # Reject: 처리 불가 명령 (out_of_scope / noise / ambiguous).
     # robot 무동작, UI에 안내 메시지만 표시.
     if command.get("action") == "reject":
@@ -1517,6 +1542,78 @@ def load_openai_client():
     from openai import OpenAI
     return OpenAI()
 
+
+# ---- info action handlers --------------------------------------------------
+
+def _info_weather(city_query: str) -> str:
+    """OpenWeatherMap에서 현재 날씨 조회. API key 없거나 실패 시 안내 메시지 반환."""
+    if not WEATHER_API_KEY:
+        return "날씨 API 키가 설정되지 않았습니다. 환경변수 OPENWEATHER_API_KEY를 등록해 주세요."
+    city = (city_query or "").strip() or WEATHER_DEFAULT_CITY
+    try:
+        import urllib.parse
+        import urllib.request
+        params = urllib.parse.urlencode({
+            "q": city,
+            "appid": WEATHER_API_KEY,
+            "units": "metric",
+            "lang": "kr",
+        })
+        url = f"{WEATHER_API_URL}?{params}"
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        print(f"[robot_web] weather API failed: {exc}")
+        return "날씨 정보를 가져오지 못했어요."
+
+    try:
+        city_kr = data.get("name") or city
+        temp = round(float(data["main"]["temp"]))
+        feels = round(float(data["main"]["feels_like"]))
+        desc = data["weather"][0].get("description", "")
+        humidity = data["main"].get("humidity")
+        msg = f"지금 {city_kr} 날씨는 {desc}, 기온 {temp}도 (체감 {feels}도)"
+        if humidity is not None:
+            msg += f", 습도 {humidity}퍼센트"
+        return msg + "입니다."
+    except Exception as exc:
+        print(f"[robot_web] weather parse failed: {exc} data={data}")
+        return "날씨 정보를 해석하지 못했어요."
+
+
+def _info_time() -> str:
+    now = time.localtime()
+    weekday = ["월", "화", "수", "목", "금", "토", "일"][now.tm_wday]
+    return f"지금은 {now.tm_mon}월 {now.tm_mday}일 {weekday}요일, {now.tm_hour}시 {now.tm_min}분입니다."
+
+
+def _info_greeting() -> str:
+    return "안녕하세요, 정비소 도우미 두비입니다. 무엇을 도와드릴까요?"
+
+
+def _info_identity() -> str:
+    return (
+        "저는 정비소 도우미 두비예요. "
+        "볼트, 너트, 공구를 인식해서 정리하고, 원하는 물건을 집어 드릴 수 있어요. "
+        "예를 들어 빨간 너트 정리해줘, 망치 잡아줘 같은 명령을 하시면 돼요."
+    )
+
+
+def handle_info_command(command: dict) -> str:
+    """action='info' 처리 — info_type별 응답 텍스트 반환."""
+    info_type = (command.get("info_type") or "").strip().lower()
+    if info_type == "weather":
+        return _info_weather(command.get("info_query") or "")
+    if info_type == "time":
+        return _info_time()
+    if info_type == "greeting":
+        return _info_greeting()
+    if info_type == "identity":
+        return _info_identity()
+    return "잘 알아듣지 못했어요. 다시 말씀해 주시겠어요?"
+
+
+# ---- TTS -----------------------------------------------------------------
 
 def synthesize_speech(text):
     if not TTS_ENABLED:

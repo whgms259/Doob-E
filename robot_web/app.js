@@ -372,6 +372,7 @@ function getRobotReply(robot) {
     if (robot.state === "moving" && phase === "approach_planned") return "대상을 잡겠습니다.";
     if (robot.state === "idle" && phase === "waiting_target") return robot.message || "조건에 맞는 대상을 찾는 중입니다.";
     if (robot.state === "idle" && phase === "picked") return "집기 완료했습니다.";
+    if (robot.state === "idle" && phase === "info_response") return robot.message;
     if (robot.state === "error") return robot.message || "로봇 동작 중 오류가 발생했습니다.";
     return null;
 }

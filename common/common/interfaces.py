@@ -151,7 +151,7 @@ class KeepRule:
 @dataclass
 class Command:
     raw_text: str
-    action: str                                    # "sort" | "stop" | "reject"
+    action: str                                    # "sort" | "stop" | "info" | "reject"
     command_id: str = ""
     primary_criteria: Optional[str] = None         # "shape" | "color" | None
     targets: List[str] = field(default_factory=list)
@@ -160,6 +160,8 @@ class Command:
     destinations: Optional[Dict[str, Any]] = None
     tool_names: List[str] = field(default_factory=list)   # 미사용 (deliver action 미통합), 호환성 위해 유지
     reason: Optional[str] = None                   # action="reject"일 때 사유 ("out_of_scope" 등)
+    info_type: Optional[str] = None                # action="info"일 때 카테고리 ("weather"|"time"|"greeting"|"identity")
+    info_query: Optional[str] = None               # action="info"일 때 부가 검색어 (예: 도시명)
     topic: str = "/system/command"
 
     def to_dict(self) -> Dict[str, Any]:
@@ -175,6 +177,8 @@ class Command:
             "destinations": self.destinations,
             "tool_names": list(self.tool_names),
             "reason": self.reason,
+            "info_type": self.info_type,
+            "info_query": self.info_query,
         }
 
     @classmethod
@@ -190,6 +194,8 @@ class Command:
             destinations=payload.get("destinations"),
             tool_names=list(payload.get("tool_names") or []),
             reason=payload.get("reason"),
+            info_type=payload.get("info_type"),
+            info_query=payload.get("info_query"),
         )
 
 
