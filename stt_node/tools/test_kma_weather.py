@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -29,7 +30,7 @@ except ImportError:
     print("[env] python-dotenv not installed — relying on shell env")
 
 KMA_API_KEY = os.environ.get("KMA_API_KEY", "")
-KMA_API_URL = "http://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getUltraSrtNcst"
+KMA_API_URL = "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getUltraSrtNcst"
 
 CITY_GRID = {
     "서울": (60, 127), "seoul": (60, 127),
@@ -95,6 +96,10 @@ def fetch_weather(city: str):
     try:
         with urllib.request.urlopen(url, timeout=8) as resp:
             raw = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")[:500]
+        print(f"[ERROR] HTTP {exc.code}\n  body: {body}")
+        return
     except Exception as exc:
         print(f"[ERROR] HTTP failed: {exc}")
         return
