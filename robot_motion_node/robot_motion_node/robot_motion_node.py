@@ -222,6 +222,10 @@ GRIP_CLOSE_POLL_SEC = float(os.environ.get("ROBOT_GRIP_CLOSE_POLL_SEC", "0.05"))
 # True면 width 검증과 결합 — flag·width 모두 일관되어야 verified.
 GRIP_USE_STATUS_FLAG = os.environ.get("ROBOT_GRIP_USE_STATUS_FLAG", "1").lower() not in {"0", "false", "no", "off"}
 
+# Motion safety pause. 실물 시연 안정성을 위해 기본 OFF.
+# true일 때만 /robot/safety hand_detected=True를 motion pause로 반영.
+MOTION_SAFETY_ENABLED = os.environ.get("ROBOT_MOTION_SAFETY_ENABLED", "0").lower() not in {"0", "false", "no", "off"}
+
 # Sort label mapping (verbatim from former sort_node)
 COLOR_CODE = {"red": "R", "blue": "B", "green": "G"}
 SHAPE_CODE = {"square": "R", "hexagon": "H", "cross": "C"}
@@ -610,9 +614,8 @@ class RobotMotionNode(DoobENode):
         # vision 캐시 — grip retry 시점에 새 frame 받아 같은 객체 재선택 위함.
         self.last_vision: Optional[Dict[str, Any]] = None
         self.create_json_subscription("/vision/detected_objects", self._on_vision)
-        # 안전 일시정지 (예외처리 #A): /robot/safety hand_detected=True 받으면 다음 motion
-        # step 직전 wait. /system/safety_resume 받으면 해제. 동기 blocking이라 step 사이에
-        # 만 effect — 진정한 mid-flight cancel은 P3 (#9 가제보 검증 후).
+        # 안전 일시정지 (예외처리 #A): MOTION_SAFETY_ENABLED일 때만
+        # /robot/safety hand_detected=True를 다음 motion step 직전 wait로 반영.
         self.safety_paused: bool = False
         self.create_json_subscription("/robot/safety", self._on_safety)
         self.create_json_subscription("/system/safety_resume", self._on_safety_resume)
@@ -809,6 +812,11 @@ class RobotMotionNode(DoobENode):
 
     def _on_safety(self, payload: Dict[str, Any]) -> None:
         """/robot/safety 구독 — hand_detected=True면 다음 step 직전 wait 활성."""
+        if not MOTION_SAFETY_ENABLED:
+            if self.safety_paused:
+                self.safety_paused = False
+                self.get_logger().warn("safety pause CLEARED — ROBOT_MOTION_SAFETY_ENABLED=0")
+            return
         new_paused = bool(payload.get("hand_detected"))
         if new_paused != self.safety_paused:
             self.safety_paused = new_paused
@@ -828,7 +836,7 @@ class RobotMotionNode(DoobENode):
 
         DSR API의 동기 blocking 특성상 step *내부* cancel은 못 함. step 사이에서만 멈춤.
         """
-        if not self.safety_paused:
+        if not MOTION_SAFETY_ENABLED or not self.safety_paused:
             return
         self.get_logger().warn("⏸ HAND 감지 — motion paused. resume 신호 대기 중...")
         while self.safety_paused and rclpy.ok():

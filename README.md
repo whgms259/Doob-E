@@ -172,12 +172,15 @@ ros2 launch doobe_bringup all.launch.py dry_run:=false execute_pick:=true execut
 ### HAND 감지 안전 정지 (예외처리 #A)
 | 변수 | default | 의미 |
 |---|---|---|
-| `ROBOT_HAND_SAFETY_ENABLED` | 1 | vision_node가 HAND 감지 시 `/robot/safety` publish (0=비활성, motion 평소대로 진행) |
+| `ROBOT_HAND_SAFETY_ENABLED` | 0 | vision_node가 HAND 감지 시 `/robot/safety` publish (0=비활성, motion 평소대로 진행) |
+| `ROBOT_MOTION_SAFETY_ENABLED` | 0 | robot_motion_node가 `/robot/safety`를 실제 일시정지로 반영 (0=무시) |
+
+웹 MediaPipe 손 추적은 기본 자동 시작하지 않음. 필요 시 웹 UI의 `Hand Debug` 버튼으로 수동 실행.
 
 launch arg로도 동일 토글 가능 — false positive 다발 시 임시 회피용:
 ```bash
-ros2 launch doobe_bringup all.launch.py hand_safety:=false   # HAND 감지 끔
-ros2 launch doobe_bringup all.launch.py hand_safety:=true    # 기본 (감지 켬)
+ros2 launch doobe_bringup all.launch.py hand_safety:=false   # 기본, HAND 감지 끔
+ros2 launch doobe_bringup all.launch.py hand_safety:=true motion_safety:=true    # HAND 감지 안전 정지 켬
 ```
 
 bashrc alias:
