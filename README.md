@@ -167,6 +167,7 @@ ros2 launch doobe_bringup all.launch.py dry_run:=false execute_pick:=true execut
 | `ROBOT_GRIP_RETRY_MAX` | 2 | 미파지 시 vision 재선택 후 재시도 횟수 (0=즉시 skip) |
 | `ROBOT_GRIP_RETRY_MATCH_RADIUS_MM` | 100 | 같은 객체 재선택 위한 위치 매칭 반경 (mm) |
 | `ROBOT_GRIP_RETRY_VISION_WAIT_SEC` | 0.8 | retry 진입 시 새 vision frame 수신 대기 (vision fps=5 → ~4프레임) |
+| `ROBOT_GRIP_RETRY_HOME_RECOVERY` | 1 | retry 시 home_posx로 복귀 후 vision 재확보 (그리퍼·팔이 객체 시야 가림 회피). 0=이전 동작(현재 xy에서 transit_z만 lift, motion 짧지만 시야 가림 가능) |
 
 ### HAND 감지 안전 정지 (예외처리 #A)
 | 변수 | default | 의미 |

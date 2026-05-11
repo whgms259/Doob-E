@@ -212,6 +212,9 @@ GRIP_RETRY_MAX = int(os.environ.get("ROBOT_GRIP_RETRY_MAX", "2"))
 GRIP_RETRY_MATCH_RADIUS_MM = float(os.environ.get("ROBOT_GRIP_RETRY_MATCH_RADIUS_MM", "100.0"))
 # vision fps=5 → 200ms 간격. 0.8s = 4프레임 보장 (이전 0.4s는 1프레임 불확실).
 GRIP_RETRY_VISION_WAIT_SEC = float(os.environ.get("ROBOT_GRIP_RETRY_VISION_WAIT_SEC", "0.8"))
+# retry recovery 자세 — True면 home_posx로 복귀 (그리퍼·팔이 객체 시야 가리지 않음 → vision 확보 ↑).
+# False면 이전 동작 (현재 xy에서 transit_z만 lift). 1회 retry당 motion 시간 ↑하지만 매칭 성공률 ↑.
+GRIP_RETRY_HOME_RECOVERY = os.environ.get("ROBOT_GRIP_RETRY_HOME_RECOVERY", "1").lower() not in {"0", "false", "no", "off"}
 # close_gripper 비동기 — busy(bit 0)=0까지 polling. RG2 110mm/s ≈ full close ~1초.
 GRIP_CLOSE_TIMEOUT_SEC = float(os.environ.get("ROBOT_GRIP_CLOSE_TIMEOUT_SEC", "2.0"))
 GRIP_CLOSE_POLL_SEC = float(os.environ.get("ROBOT_GRIP_CLOSE_POLL_SEC", "0.05"))
@@ -901,6 +904,27 @@ class RobotMotionNode(DoobENode):
         )
         return verified, width
 
+    def _recover_for_retry(self, vel: float, acc: float) -> None:
+        """grip retry 시 vision 확보용 회피 자세 이동 (그리퍼 open 포함).
+
+        home_recovery=True (default): 그리퍼·팔이 객체 시야를 가리지 않도록 home_posx로
+          안전 복귀 (transit_z 경유 저공비행 회피). vision 매칭 성공률 ↑.
+        home_recovery=False: 이전 동작 — 현재 xy에서 transit_z만 lift (motion 짧음, 시야 가림 가능).
+        """
+        self._open_gripper()
+        if not GRIP_RETRY_HOME_RECOVERY:
+            current = self._get_current_pose()
+            lift = transit_lift_pose(current, self.transit_z, reset_c=self.home_posx[5])
+            self._move_linear(lift, vel=vel, acc=acc)
+            return
+        # home recovery: transit_z 경유 → home XY → home POSX (return_home과 동일 안전 패턴).
+        current = self._get_current_pose()
+        lift = transit_lift_pose(current, self.transit_z)
+        self._move_linear(lift, vel=vel, acc=acc)
+        home_at_transit = transit_lift_pose(self.home_posx, self.transit_z)
+        self._move_linear(home_at_transit, vel=vel, acc=acc)
+        self._move_linear(self.home_posx, vel=vel, acc=acc)
+
     # ---- Auto-return home (post-task standby) -------------------------
 
     def _return_to_home(self, *, raw_text: str = "", task_progress=None):
@@ -1027,10 +1051,8 @@ class RobotMotionNode(DoobENode):
             retry_count = 0
             while not verified and retry_count < GRIP_RETRY_MAX:
                 retry_count += 1
-                self._open_gripper()
-                current = self._get_current_pose()
-                lift_pose = transit_lift_pose(current, self.transit_z)
-                self._move_linear(lift_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL)
+                # 그리퍼 open + 회피 자세 (default home_posx) — 시야 가림 회피.
+                self._recover_for_retry(vel=PICK_VELOCITY, acc=PICK_ACCEL)
                 time.sleep(GRIP_RETRY_VISION_WAIT_SEC)
                 refreshed = self._find_refreshed_object(candidate)
                 if refreshed is None:
@@ -1483,10 +1505,8 @@ class RobotMotionNode(DoobENode):
         retry_count = 0
         while not verified and retry_count < GRIP_RETRY_MAX:
             retry_count += 1
-            self._open_gripper()
-            current = self._get_current_pose()
-            lift = transit_lift_pose(current, self.transit_z, reset_c=self.home_posx[5])
-            self._move_linear(lift, vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
+            # 그리퍼 open + 회피 자세 (default home_posx) — 시야 가림 회피.
+            self._recover_for_retry(vel=SORT_VELOCITY, acc=SORT_ACCEL)
             time.sleep(GRIP_RETRY_VISION_WAIT_SEC)   # 새 vision frame 수신 대기
             refreshed = self._find_refreshed_object(obj)
             if refreshed is None:
