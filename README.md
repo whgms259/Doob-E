@@ -2,6 +2,8 @@
 
 Doob-E는 두산로보틱스 M0609 + RealSense + YOLO + wake word + STT/LLM + TTS + ROS2를 연결한 정비소 도우미 로봇 시스템입니다.
 
+처음 실행하는 팀원은 [TEAMMATE_QUICKSTART.md](TEAMMATE_QUICKSTART.md)를 먼저 보면 됩니다.
+
 핵심 기능:
 
 - 웹 UI (포트 8000): RealSense 실시간 화면, YOLO 감지 결과, 명령·로봇 상태 모니터
