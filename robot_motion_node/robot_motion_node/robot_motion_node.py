@@ -81,6 +81,13 @@ SORT_PICK_VELOCITY = float(os.environ.get("ROBOT_SORT_PICK_VEL", "40.0"))
 SORT_PICK_ACCEL = float(os.environ.get("ROBOT_SORT_PICK_ACC", "40.0"))
 PICK_DESCEND_MM = float(os.environ.get("ROBOT_SORT_PICK_DESCEND_MM", "-20.0"))
 
+# Pick Z 안전 하한 — depth 카메라 오인식으로 그리퍼가 작업대 표면을 짚어 외력감지(SAFE_STOP) 발동하는
+# 케이스 방어망. ENABLED=1일 때 최종 pick z(robot base 좌표계)가 FLOOR_MM 미만으로 못 내려감.
+# floor 값: 빈 그리퍼로 작업대 jaw 접지 z 실측 + 안전 마진 1mm. 2026-05-12 실측 241.63mm.
+# ENABLED=0(default)이면 클램프 비활성 — 회귀 안전망.
+PICK_Z_FLOOR_ENABLED = os.environ.get("ROBOT_PICK_Z_FLOOR_ENABLED", "0").lower() not in {"0", "false", "no", "off"}
+PICK_Z_FLOOR_MM = float(os.environ.get("ROBOT_PICK_Z_FLOOR_MM", "241.63"))
+
 
 # ===========================================================================
 # Pick descend calibration — 객체 종류별 그리퍼 진입 깊이 (mm, 음수 = 하강)
@@ -453,6 +460,49 @@ def make_pick_descent_pose(base_coords: Dict[str, float], robot_pose: List[float
     ]
 
 
+def clamp_pose_z_to_floor(pose: List[float]) -> Tuple[List[float], bool, float]:
+    """절대 pose의 z를 PICK_Z_FLOOR_MM으로 클램프.
+
+    Returns ``(clamped_pose, fired, original_z)``:
+      - ``clamped_pose``: z만 floor 위로 보정된 새 리스트 (입력 비파괴)
+      - ``fired``: 클램프 발동 여부 (True면 z 변경됨)
+      - ``original_z``: 클램프 전 z (로깅용)
+
+    ENABLED=0이면 무조건 입력 그대로 반환.
+    """
+    original_z = float(pose[2])
+    if not PICK_Z_FLOOR_ENABLED:
+        return list(pose), False, original_z
+    if original_z >= PICK_Z_FLOOR_MM:
+        return list(pose), False, original_z
+    clamped = list(pose)
+    clamped[2] = PICK_Z_FLOOR_MM
+    return clamped, True, original_z
+
+
+def clamp_relative_descend(current_z: float, desired_relative_z: float) -> Tuple[float, bool, float]:
+    """relative 하강량을 floor 기준으로 클램프.
+
+    pre: ``current_z`` = 현재 robot pose z, ``desired_relative_z`` = 의도한 상대 하강(보통 음수).
+    post: ``(clamped_relative, fired, would_be_z)``.
+      - ``clamped_relative``: 실제로 보낼 상대 z (current_z + 이 값 >= floor 보장)
+      - ``fired``: 클램프 발동 여부
+      - ``would_be_z``: 클램프 전 도달 예정이었던 절대 z (로깅용)
+
+    ENABLED=0이면 desired 그대로, fired=False.
+    이미 current_z < floor면 추가 하강 0으로 clamp (방어).
+    """
+    would_be_z = current_z + desired_relative_z
+    if not PICK_Z_FLOOR_ENABLED:
+        return desired_relative_z, False, would_be_z
+    if would_be_z >= PICK_Z_FLOOR_MM:
+        return desired_relative_z, False, would_be_z
+    clamped_relative = PICK_Z_FLOOR_MM - current_z
+    if clamped_relative > 0.0:
+        clamped_relative = 0.0
+    return clamped_relative, True, would_be_z
+
+
 def transit_lift_pose(
     current_pose: List[float],
     transit_z_mm: float,
@@ -718,6 +768,26 @@ class RobotMotionNode(DoobENode):
         else:
             self.dsr_api["movel"](posx(pose), vel=v, acc=a)
         self.dsr_api["mwait"]()
+
+    def _safe_move_to_pick_pose(self, pose, *, vel=None, acc=None, context: str = "") -> None:
+        """절대 pick pose 이동 — PICK_Z_FLOOR_MM으로 z 클램프 후 _move_linear."""
+        clamped, fired, orig_z = clamp_pose_z_to_floor(pose)
+        if fired:
+            self.get_logger().warn(
+                f"pick z clamp (abs): {context} orig_z={orig_z:.2f} < floor={PICK_Z_FLOOR_MM:.2f} → using floor"
+            )
+        self._move_linear(clamped, vel=vel, acc=acc)
+
+    def _safe_descend_relative(self, descend_mm: float, *, vel=None, acc=None, context: str = "") -> None:
+        """relative 하강 — current_z + descend_mm이 floor 미만이면 클램프 후 _move_linear."""
+        current = self._get_current_pose()
+        clamped, fired, would_be = clamp_relative_descend(current[2], descend_mm)
+        if fired:
+            self.get_logger().warn(
+                f"pick z clamp (rel): {context} would_be_z={would_be:.2f} < floor={PICK_Z_FLOOR_MM:.2f} "
+                f"→ descend {descend_mm:.2f}→{clamped:.2f}mm"
+            )
+        self._move_linear([0, 0, clamped, 0, 0, 0], relative=True, vel=vel, acc=acc)
 
     def _close_gripper(self):
         if not self.gripper:
@@ -1044,7 +1114,10 @@ class RobotMotionNode(DoobENode):
             task_progress={"current": 1, "total": 1},
         )
         try:
-            self._move_linear(pick_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL)
+            self._safe_move_to_pick_pose(
+                pick_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL,
+                context=f"pick id={object_id}",
+            )
             self._close_gripper()
             verified, grip_width = self._verify_grip(object_id)
             # 파지 실패 시 vision 새 frame으로 재선택 후 재시도.
@@ -1071,7 +1144,10 @@ class RobotMotionNode(DoobENode):
                     raw_text=raw_text, target=refreshed, target_pose_preview=preview,
                     task_progress={"current": 1, "total": 1},
                 )
-                self._move_linear(pick_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL)
+                self._safe_move_to_pick_pose(
+                    pick_pose, vel=PICK_VELOCITY, acc=PICK_ACCEL,
+                    context=f"pick retry id={object_id} attempt={retry_count}",
+                )
                 self._close_gripper()
                 verified, grip_width = self._verify_grip(object_id)
             if not verified:
@@ -1487,8 +1563,11 @@ class RobotMotionNode(DoobENode):
             task_progress={"current": completed, "total": total},
         )
         self._move_linear(approach_xy, vel=SORT_VELOCITY, acc=SORT_ACCEL)
-        # pick_pose로 하강
-        self._move_linear(pick_pose, vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
+        # pick_pose로 하강 (z floor 클램프 적용)
+        self._safe_move_to_pick_pose(
+            pick_pose, vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL,
+            context=f"sort id={object_id}",
+        )
         # picking — 그리퍼 닫는 중. 카테고리별 descend.
         self.publish_status(
             state="picking",
@@ -1497,8 +1576,10 @@ class RobotMotionNode(DoobENode):
             raw_text=raw_text, target=obj, target_pose_preview=preview,
             task_progress={"current": completed, "total": total},
         )
-        self._move_linear([0, 0, descend_mm, 0, 0, 0], relative=True,
-                          vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
+        self._safe_descend_relative(
+            descend_mm, vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL,
+            context=f"sort id={object_id} descend={descend_mm:.2f}",
+        )
         self._close_gripper()
         verified, grip_width = self._verify_grip(object_id)
         # 파지 실패 시 vision 새 frame으로 같은 객체 재선택 후 재시도.
@@ -1529,9 +1610,14 @@ class RobotMotionNode(DoobENode):
             )
             approach_xy = transit_lift_pose(pick_pose, self.transit_z, reset_c=self.home_posx[5])
             self._move_linear(approach_xy, vel=SORT_VELOCITY, acc=SORT_ACCEL)
-            self._move_linear(pick_pose, vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
-            self._move_linear([0, 0, descend_mm, 0, 0, 0], relative=True,
-                              vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL)
+            self._safe_move_to_pick_pose(
+                pick_pose, vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL,
+                context=f"sort retry id={object_id} attempt={retry_count}",
+            )
+            self._safe_descend_relative(
+                descend_mm, vel=SORT_PICK_VELOCITY, acc=SORT_PICK_ACCEL,
+                context=f"sort retry id={object_id} attempt={retry_count} descend={descend_mm:.2f}",
+            )
             self._close_gripper()
             verified, grip_width = self._verify_grip(object_id)
         if not verified:

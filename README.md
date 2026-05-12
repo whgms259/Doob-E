@@ -169,6 +169,16 @@ ros2 launch doobe_bringup all.launch.py dry_run:=false execute_pick:=true execut
 | `ROBOT_GRIP_RETRY_VISION_WAIT_SEC` | 0.8 | retry 진입 시 새 vision frame 수신 대기 (vision fps=5 → ~4프레임) |
 | `ROBOT_GRIP_RETRY_HOME_RECOVERY` | 1 | retry 시 home_posx로 복귀 후 vision 재확보 (그리퍼·팔이 객체 시야 가림 회피). 0=이전 동작(현재 xy에서 transit_z만 lift, motion 짧지만 시야 가림 가능) |
 
+### Pick Z 안전 하한 (depth 오인식 방어망, 발전시킬사항 #16)
+depth 카메라 색상별 인식 편차로 base.z가 낮게 측정될 때 그리퍼가 작업대 표면을 짚어 외력감지(SAFE_STOP, 노란불) 발동 케이스 방어. 최종 pick z(robot base 좌표계)가 FLOOR_MM 미만으로 못 내려감.
+
+| 변수 | default | 의미 |
+|---|---|---|
+| `ROBOT_PICK_Z_FLOOR_ENABLED` | 0 | 클램프 활성화 (0=비활성, 회귀 안전망) |
+| `ROBOT_PICK_Z_FLOOR_MM` | 241.63 | 절대 z 하한 (robot base 좌표계 mm). 2026-05-12 실측: 빈 그리퍼 jaw 작업대 접지 z + 1mm 마진 |
+
+발동 시 로그 예: `pick z clamp (abs): sort id=red_bolt_3 orig_z=237.50 < floor=241.63 → using floor`. selector별 발동 빈도 통계 → 향후 descend 캘리브 피드백.
+
 ### HAND 감지 안전 정지 (예외처리 #A)
 | 변수 | default | 의미 |
 |---|---|---|
